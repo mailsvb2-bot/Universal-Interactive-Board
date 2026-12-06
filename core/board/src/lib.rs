@@ -1,6 +1,10 @@
 //! Pure document operations. No network, UI or platform effects.
 use std::collections::BTreeMap;
 
+pub mod coordinates;
+pub mod input;
+pub mod ink;
+
 pub const MAX_POINTS: usize = 16_384;
 pub const MAX_STROKES: usize = 10_000;
 pub const MAX_TOTAL_POINTS: usize = 1_000_000;
