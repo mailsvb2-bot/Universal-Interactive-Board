@@ -1,0 +1,21 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {RoomConnection} from "./network.js";
+
+test("browser-native timers retain global receiver on connect, handshake and close", async()=>{
+  const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout;
+  let next=0;
+  const timers=new Map();
+  globalThis.setTimeout=function(fn,ms){assert.equal(this,globalThis);timers.set(++next,{fn,ms});return next;};
+  globalThis.clearTimeout=function(id){assert.equal(this,globalThis);timers.delete(id);};
+  try{
+    const sent=[];
+    const socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+    const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket});
+    c.connect("a".repeat(64));socket.onopen();
+    assert.equal(sent[0],"a".repeat(64));
+    await c.message(socket,"paired-editor",c.generation);
+    assert.equal(c.paired,true);assert.equal(sent[1],"replay");
+    c.close();assert.equal(timers.size,0);
+  }finally{globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
+});
