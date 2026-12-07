@@ -182,6 +182,10 @@ impl Gateway {
     /// Browser and console invitations share the exact same bounded registry.
     /// The caller must already have authenticated the local operator.
     pub fn browser_invitation(&self, role: Role) -> Result<String, Error> {
+        self.browser_invitation_with_peer(role).map(|(url, _)| url)
+    }
+
+    pub fn browser_invitation_with_peer(&self, role: Role) -> Result<(String, u128), Error> {
         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
         let peer = state.next_browser_peer;
         state.next_browser_peer = peer.checked_add(1).ok_or(Error::Protocol)?;
@@ -190,7 +194,7 @@ impl Gateway {
             .issue(peer, role, self.now(), INVITE_TTL, LEASE)
             .map_err(|_| Error::Unauthorized)?;
         let token: String = invite.secret().iter().map(|b| format!("{b:02x}")).collect();
-        Ok(format!("{}/#pair={token}", self.origin))
+        Ok((format!("{}/#pair={token}", self.origin), peer))
     }
 
     pub fn origin(&self) -> &str {

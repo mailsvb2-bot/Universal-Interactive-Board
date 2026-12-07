@@ -187,11 +187,11 @@ impl Boards {
         self.load(id, entry)
     }
 
-    pub fn invitation(&self, id: &str, gateway: &Gateway, role: Role) -> Result<String> {
-        let url = gateway
-            .browser_invitation(role)
+    pub fn invitation(&self, id: &str, gateway: &Gateway, role: Role) -> Result<(String, u128)> {
+        let (url, peer) = gateway
+            .browser_invitation_with_peer(role)
             .map_err(|e| format!("{e:?}"))?;
         let token = url.rsplit_once("#pair=").ok_or("invitation format")?.1;
-        Ok(format!("{}/#board={id}&pair={token}", self.origin))
+        Ok((format!("{}/#board={id}&pair={token}", self.origin), peer))
     }
 }
