@@ -183,7 +183,9 @@ impl Boards {
     }
 
     pub fn invitation(&self, id: &str, gateway: &Gateway, role: Role) -> Result<String> {
-        let url = gateway.browser_invitation(role).map_err(|e| format!("{e:?}"))?;
+        let url = gateway
+            .browser_invitation(role)
+            .map_err(|e| format!("{e:?}"))?;
         let token = url.rsplit_once("#pair=").ok_or("invitation format")?.1;
         Ok(format!("{}/#board={id}&pair={token}", self.origin))
     }

@@ -100,7 +100,10 @@ impl Invitations {
             .fill(&mut token)
             .map_err(|_| PairingError::Random)?;
         let key = hash(&token);
-        if self.pending.contains_key(&key) || self.resumes.contains_key(&key) || self.devices.contains_key(&key) {
+        if self.pending.contains_key(&key)
+            || self.resumes.contains_key(&key)
+            || self.devices.contains_key(&key)
+        {
             return Err(PairingError::Random);
         }
         self.pending.insert(
@@ -154,7 +157,14 @@ impl Invitations {
             return Err(PairingError::Capacity);
         }
         let (token, key) = self.fresh_token()?;
-        self.resumes.insert(key, Resume { peer, role, expires_ms });
+        self.resumes.insert(
+            key,
+            Resume {
+                peer,
+                role,
+                expires_ms,
+            },
+        );
         Ok(Invitation { token, expires_ms })
     }
 
@@ -185,10 +195,19 @@ impl Invitations {
             return Err(PairingError::Capacity);
         }
         let entry = self.redeem(token, now)?;
-        let expires_ms = now.checked_add(entry.lease_ms).ok_or(PairingError::Invalid)?;
+        let expires_ms = now
+            .checked_add(entry.lease_ms)
+            .ok_or(PairingError::Invalid)?;
         let transport = self.issue_continuation(entry.peer, entry.role, expires_ms, now)?;
         let (token, key) = self.fresh_token()?;
-        self.devices.insert(key, Resume { peer: entry.peer, role: entry.role, expires_ms });
+        self.devices.insert(
+            key,
+            Resume {
+                peer: entry.peer,
+                role: entry.role,
+                expires_ms,
+            },
+        );
         Ok((Invitation { token, expires_ms }, transport))
     }
 

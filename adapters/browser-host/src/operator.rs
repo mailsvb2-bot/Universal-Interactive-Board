@@ -135,9 +135,14 @@ pub fn serve(
         let Ok((id, owner, board)) = boards.create() else {
             return respond(stream, "429 Too Many Requests", "", "text/plain");
         };
-        let token = board.invite(1, Role::Editor).map_err(|e| format!("{e:?}"))?;
+        let token = board
+            .invite(1, Role::Editor)
+            .map_err(|e| format!("{e:?}"))?;
         let url = boards.invitation(&id, &board, Role::Editor)?;
-        let body = format!(r#"{{"board":"{id}","token":"{token}","invite":{}}}"#, qr_payload(&url)?);
+        let body = format!(
+            r#"{{"board":"{id}","token":"{token}","invite":{}}}"#,
+            qr_payload(&url)?
+        );
         return respond_cookie(
             stream,
             "200 OK",
@@ -169,8 +174,8 @@ pub fn serve(
                     Some(&cookie("uib_device", &device, id, 3600)),
                 );
             }
-            let Some(token) = credential(cookies, "uib_device")
-                .and_then(|key| board.browser_resume(key).ok())
+            let Some(token) =
+                credential(cookies, "uib_device").and_then(|key| board.browser_resume(key).ok())
             else {
                 return respond(stream, "401 Unauthorized", "", "text/plain");
             };
@@ -181,21 +186,27 @@ pub fn serve(
                 "application/json",
             );
         }
-        let Some(board) = credential(cookies, "uib_owner")
-            .and_then(|key| boards.authorized(id, key))
+        let Some(board) =
+            credential(cookies, "uib_owner").and_then(|key| boards.authorized(id, key))
         else {
             return respond(stream, "401 Unauthorized", "", "text/plain");
         };
         match action {
             "editor" | "viewer" => {
-                let role = if action == "editor" { Role::Editor } else { Role::Viewer };
+                let role = if action == "editor" {
+                    Role::Editor
+                } else {
+                    Role::Viewer
+                };
                 let Ok(url) = boards.invitation(id, &board, role) else {
                     return respond(stream, "429 Too Many Requests", "", "text/plain");
                 };
                 return respond(stream, "200 OK", &qr_payload(&url)?, "application/json");
             }
             "connect" => {
-                let token = board.invite(1, Role::Editor).map_err(|e| format!("{e:?}"))?;
+                let token = board
+                    .invite(1, Role::Editor)
+                    .map_err(|e| format!("{e:?}"))?;
                 return respond(
                     stream,
                     "200 OK",
@@ -208,7 +219,11 @@ pub fn serve(
                 let list = peers
                     .iter()
                     .map(|(id, role)| {
-                        let role = if *role == Role::Editor { "editor" } else { "viewer" };
+                        let role = if *role == Role::Editor {
+                            "editor"
+                        } else {
+                            "viewer"
+                        };
                         format!(r#"{{"id":"{id}","role":"{role}"}}"#)
                     })
                     .collect::<Vec<_>>()
@@ -265,5 +280,7 @@ fn qr_payload(url: &str) -> Result<String> {
         .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
         .collect();
     let url = url.replace('\\', "\\\\").replace('"', "\\\"");
-    Ok(format!(r#"{{"url":"{url}","width":{width},"modules":"{modules}","ttl":120}}"#))
+    Ok(format!(
+        r#"{{"url":"{url}","width":{width},"modules":"{modules}","ttl":120}}"#
+    ))
 }

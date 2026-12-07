@@ -167,7 +167,10 @@ impl Gateway {
             .invites
             .claim_browser(&bytes, self.now())
             .map_err(|_| Error::Unauthorized)?;
-        Ok((encode_secret(device.secret()), format!("resume:{}", encode_secret(transport.secret()))))
+        Ok((
+            encode_secret(device.secret()),
+            format!("resume:{}", encode_secret(transport.secret())),
+        ))
     }
 
     pub fn browser_resume(&self, token: &str) -> Result<String, Error> {
@@ -394,8 +397,8 @@ fn parse_secret(token: &str) -> Result<[u8; 32], Error> {
     }
     let mut bytes = [0; 32];
     for (i, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&token[i * 2..i * 2 + 2], 16)
-            .map_err(|_| Error::Unauthorized)?;
+        *byte =
+            u8::from_str_radix(&token[i * 2..i * 2 + 2], 16).map_err(|_| Error::Unauthorized)?;
     }
     Ok(bytes)
 }
