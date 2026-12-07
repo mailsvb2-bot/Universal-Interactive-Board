@@ -393,9 +393,7 @@ impl Board {
     fn refresh(&mut self, id: u128) {
         self.geometry.remove(&id);
         self.bounds.remove(&id);
-        let op = self
-            .winner(id)
-            .unwrap_or_else(|| edit::Edit::identity(id));
+        let op = self.winner(id).unwrap_or_else(|| edit::Edit::identity(id));
         if let Some(base) = self.strokes.get(&id).filter(|_| op.visible) {
             let stroke = op.project(base);
             let mut low = stroke.points[0];
