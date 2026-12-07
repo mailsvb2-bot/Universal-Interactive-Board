@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 pub mod coordinates;
 pub mod ink;
 pub mod input;
+pub mod input_profile;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod journal;
 pub mod preview;

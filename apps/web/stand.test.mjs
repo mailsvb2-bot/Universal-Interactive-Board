@@ -75,6 +75,17 @@ try {
   const rotated=await resumed.next();assert.match(rotated,/^resume:[0-9a-f]{64}$/);assert.notEqual(rotated,editorResume);
   assert.equal(await resumed.next(),"paired-editor");
   resumed.ws.send(packet);const duplicateAck=await resumed.next();assert.deepEqual(duplicateAck,ack);
+  assert(source.configureInput(0,3,4,-2,1.5));
+  assert(source.begin(4,10,20,5,0x223344ff,2,1));
+  assert.equal(source.append(4,[{x:30,y:40,time:6}]),1);
+  const shape=source.prepare(4,0);source.confirm();
+  resumed.ws.send(shape);const shapeAck=await resumed.next();
+  assert.equal(new Uint8Array(shapeAck)[1],2);
+  viewer.ws.send("replay");
+  const remoteShape=await viewer.next();target.restore(remoteShape);
+  assert.deepEqual(remoteShape,shape);assert.equal(target.count(),2);
+  assert.equal(new DataView(remoteShape).getUint32(46,true),5);
+  viewer.ws.send(shapeAck);assert.equal(await viewer.next(),"replay-end");
   const old=await connect(editorResume);
   await waitFor(()=>old.ws.readyState===3);
   resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);

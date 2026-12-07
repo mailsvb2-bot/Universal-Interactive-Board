@@ -4,7 +4,7 @@ import {Renderer} from "./renderer.js";
 import {openStorage,restoreStorage,persist,listPackets} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
-let active=null, importing=false, saving=false, failed=false, queue=[], flushScheduled=false;
+let active=null, importing=false, saving=false, failed=false, invalidStroke=false, queue=[], flushScheduled=false;
 function report(text){status.textContent=text;}
 try{
   const bridge=await BoardBridge.load(), db=await openStorage();
@@ -34,7 +34,13 @@ try{
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
   renderer.resize();
   report("Готово · локальное хранение");
-  const tools=()=>{el("retry").disabled=!failed||saving;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
+  const tools=()=>{el("retry").disabled=!failed||saving||invalidStroke;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
+  const settings=["tool","device","sensitivity","offset-x","offset-y","smooth","width","color"];
+  const lockedTools=()=>{for(const id of settings)el(id).disabled=active!==null;el("reset-calibration").disabled=active!==null;};
+  const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
+  try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
+  for(const id of settings)el(id).addEventListener("change",saveSettings);
+  el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();};
   const pos=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top,time:e.timeStamp};};
   let streaming=false,streamGeneration=0;
   function streamPreview(){
@@ -47,11 +53,12 @@ try{
   function flush(){
     flushScheduled=false;
     if(active===null||!queue.length)return true;
-    const batch=queue.splice(0,queue.length);
+    const batch=queue.splice(0,128);
     const n=bridge.append(active,batch);
     renderer.request();
-    if(n!==batch.length){if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}failed=true;tools();report("Часть координат отклонена. Отмените штрих.");el("retry").disabled=true;return false;}
+    if(n!==batch.length){if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}invalidStroke=true;failed=true;tools();report("Часть координат отклонена. Отмените штрих.");el("retry").disabled=true;return false;}
     streamPreview();
+    if(queue.length)return flush();
     return true;
   }
   function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
@@ -59,8 +66,11 @@ try{
     if(active!==null||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     const color=(parseInt(el("color").value.slice(1),16)*256+255)>>>0;
+    const selected=el("device").value;
+    const device=selected==="auto"?(e.pointerType==="pen"?1:e.pointerType==="mouse"?2:0):Number(selected);
+    if(!bridge.configureInput(device,Number(el("tool").value),Number(el("offset-x").value),Number(el("offset-y").value),Number(el("sensitivity").value))){report("Проверьте параметры калибровки");return;}
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
-    active=e.pointerId;streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
+    active=e.pointerId;invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
   });
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed)return;
@@ -68,12 +78,12 @@ try{
     if(queue.length>=128)flush();else schedule();
   });
   async function save(){
-    if(active===null||saving)return;
+    if(active===null||saving||invalidStroke)return;
     if(!flush())return;
     saving=true;failed=false;tools();report("Сохранение…");
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
-      await persist(db,packet);bridge.confirm();streaming=false;known.add(key(packet));active=null;void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
+      await persist(db,packet);bridge.confirm();streaming=false;known.add(key(packet));active=null;lockedTools();void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();}
   }
@@ -81,7 +91,7 @@ try{
   function cancel(){
     if(active===null||saving)return;
     if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}
-    queue=[];bridge.abort();bridge.cancel(active);active=null;failed=false;renderer.request();tools();report("Штрих отменён");
+    queue=[];bridge.abort();bridge.cancel(active);active=null;lockedTools();invalidStroke=false;failed=false;renderer.request();tools();report("Штрих отменён");
   }
   canvas.addEventListener("pointercancel",e=>{if(e.pointerId===active)cancel();});
   canvas.addEventListener("lostpointercapture",e=>{if(e.pointerId===active&&!saving&&!failed)cancel();});

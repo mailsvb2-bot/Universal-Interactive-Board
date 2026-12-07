@@ -41,3 +41,30 @@ test("invalid input and cancellation do not persist a stroke",async()=>{
   assert.equal(b.cancel(1),true);
   assert.equal(b.count(),0);
 });
+
+test("calibration, frozen profile, marker and canonical shapes",async()=>{
+  const b=await board();
+  assert.equal(b.configureInput(0,0,10,-4,2),true);
+  assert(b.begin(1,20,30,1,0x112233ff,3,2));
+  assert.equal(b.configureInput(1,1,0,0,1),false);
+  assert.equal(b.append(1,[{x:25,y:40,time:2}]),1);
+  let p=b.prepare(1,0),v=new DataView(p);
+  assert.equal(v.getFloat64(50,true),15);
+  assert.equal(v.getFloat64(58,true),13);
+  assert.equal(v.getFloat64(66,true),20);
+  assert.equal(v.getFloat64(74,true),23);
+  b.confirm();
+  assert.equal(b.configureInput(1,1,0,0,1),true);
+  assert(b.begin(2,1,2,3,0x112233ff,8,1));
+  p=b.prepare(2,0);assert.equal(new Uint8Array(p)[37],96);b.confirm();
+  for(const [tool,count] of [[2,2],[3,5],[4,97]]){
+    assert(b.configureInput(2,tool,0,0,1));
+    assert(b.begin(3,10,20,4,0x112233ff,2,1));
+    assert.equal(b.append(3,[{x:40,y:60,time:5}]),1);
+    assert.equal(new DataView(b.render(b.count())).getUint32(46,true),count);
+    p=b.prepare(3,0);assert.equal(new DataView(p).getUint32(46,true),count);
+    const remote=await board();remote.restore(p);assert.deepEqual(remote.render(0),p);
+    b.confirm();
+  }
+  assert.equal(b.configureInput(0,0,101,0,1),false);
+});
