@@ -203,7 +203,7 @@ try{
   report("Готово · локальное хранение");
   const tools=()=>{el("retry").disabled=!failed||saving||invalidStroke;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const settings=["tool","device","sensitivity","offset-x","offset-y","smooth","width","color"];
-  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=connection.role==="viewer"||active!==null;el("reset-calibration").disabled=active!==null;};
+  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=connection.role==="viewer";el("reset-calibration").disabled=active!==null;};
   const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
@@ -237,7 +237,7 @@ try{
   const historyLimit=256;
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    const busy=saving||active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
+    const busy=active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
     for(const id of ["segment-mode","erase-mode","select-mode","draw-mode","tool"])el(id).disabled=readonly;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
@@ -337,77 +337,94 @@ try{
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
   updateEditControls();
+  // One gesture, incremental durable transactions. No second edit protocol:
+  // each swept batch uses the same WASM preparation and canonical edit packets.
   function addEraserPoint(p){
-    if(!erasing)return;
+    if(!erasing||erasing.ending)return;
     const point={x:p.x/erasing.scale,y:p.y/erasing.scale};
     erasing.points.push(point);
     renderer.eraserCursor={x:p.x,y:p.y,radius:12};
     renderer.request();
-    if(erasing.points.length>=128)flushEraser();
+    if(erasing.points.length>=128&&!erasing.running)void flushEraser();
   }
   function finishEraserUi(){
     if(erasing?.frame!==null&&erasing?.frame!==undefined)cancelAnimationFrame(erasing.frame);
     erasing=null;renderer.eraserCursor=null;renderer.invalidate();notifyWrites();el("zoom").disabled=active!==null;updateEditControls();
   }
   function abortEraser(message){
-    bridge.cancelEraser();finishEraserUi();report(message);
+    if(!erasing)return;
+    erasing.ending=true;erasing.points.length=0;erasing.cancelled=true;
+    if(!erasing.running){bridge.cancelEraser();finishEraserUi();}
+    report(message);
   }
-  function flushEraser(){
-    if(!erasing)return false;
-    if(erasing.frame!==null){cancelAnimationFrame(erasing.frame);erasing.frame=null;}
-    if(!erasing.points.length)return true;
-    const points=erasing.points.splice(0);
-    if(erasing.last)points.unshift(erasing.last);
+  function scheduleEraser(){
+    if(erasing&&!erasing.running&&erasing.frame===null)
+      erasing.frame=requestAnimationFrame(()=>void flushEraser());
+  }
+  async function flushEraser(){
+    const gesture=erasing;
+    if(!gesture||gesture.running)return;
+    if(gesture.frame!==null){cancelAnimationFrame(gesture.frame);gesture.frame=null;}
+    if(!gesture.points.length){
+      if(gesture.ending)finishEraserUi();
+      return;
+    }
+    const points=gesture.points.splice(0,128);
+    if(gesture.last)points.unshift(gesture.last);
+    gesture.last=points.at(-1);
+    gesture.running=true;saving=true;
     try{
-      const previousCount=erasing.count;
-      erasing.hits=bridge.sweepEraser(points,12/erasing.scale);erasing.count=erasing.hits.length;
-      if(erasing.count!==previousCount)renderer.invalidate();
-      erasing.last=points.at(-1);
-      report("Ластик: сегментов "+erasing.count);
-      return true;
-    }catch(error){abortEraser(error.message);return false;}
+      const hits=bridge.sweepEraser(points,12/gesture.scale);
+      renderer.invalidate();
+      if(hits.length){
+        const packets=bridge.prepareEraser(hits.length);
+        const entries=packets.map((packet,index)=>{
+          const {target,segment}=hits[index];
+          const before={...bridge.objectState(target),visible:true};
+          return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[]};
+        });
+        const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+        await persistBatch(db,packets,nextHistory);
+        bridge.confirmEraser();history=nextHistory;
+        for(const packet of packets)recordPacket(packet);
+        gesture.count+=hits.length;
+        void connection.pump().catch(()=>connection.interrupt());
+        report("Стерто сегментов: "+gesture.count);
+      }else bridge.cancelEraser();
+    }catch(error){
+      bridge.cancelEraser();gesture.ending=true;gesture.points.length=0;
+      report("Ластик: "+error.message);
+    }finally{
+      saving=false;gesture.running=false;renderer.invalidate();notifyWrites();
+      if(erasing===gesture){
+        if(gesture.ending&&!gesture.points.length)finishEraserUi();
+        else if(gesture.points.length)scheduleEraser();
+      }
+    }
   }
   canvas.addEventListener("pointermove",e=>{
-    if(erasing?.pointer!==e.pointerId||saving)return;
+    if(erasing?.pointer!==e.pointerId||erasing.ending)return;
     const events=e.getCoalescedEvents?.()??[];
     for(const event of events.length?events:[e]){if(!erasing)break;addEraserPoint(pos(event));}
-    if(erasing&&erasing.frame===null)erasing.frame=requestAnimationFrame(flushEraser);
+    scheduleEraser();
   });
-  canvas.addEventListener("pointerup",async e=>{
-    if(erasing?.pointer!==e.pointerId||saving)return;
-    addEraserPoint(pos(e));if(!flushEraser())return;
-    const count=erasing.count;
-    if(!count){abortEraser("Нет затронутых сегментов");return;}
-    saving=true;
-    try{
-      if(connection.role==="viewer")throw new Error("Редактирование недоступно");
-      const packets=bridge.prepareEraser(count);
-      const entries=packets.map((packet,index)=>{
-        const {target,segment}=erasing.hits[index];
-        const before={...bridge.objectState(target),visible:true};
-        return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[]};
-      });
-      const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
-      await persistBatch(db,packets,nextHistory);
-      bridge.confirmEraser();history=nextHistory;
-      for(const packet of packets)recordPacket(packet);
-      renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());
-      report("Сохранено сегментов: "+count);
-    }catch(error){bridge.cancelEraser();report("Ластик: "+error.message);}
-    finally{saving=false;finishEraserUi();}
+  canvas.addEventListener("pointerup",e=>{
+    if(erasing?.pointer!==e.pointerId||erasing.ending)return;
+    addEraserPoint(pos(e));erasing.ending=true;
+    if(!erasing.running)void flushEraser();
   });
-  window.addEventListener("keydown",e=>{if(e.key==="Escape"&&erasing&&!saving)abortEraser("Стирание отменено");});
+  window.addEventListener("keydown",e=>{if(e.key==="Escape"&&erasing&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");});
   for(const name of ["pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{
-    if(erasing?.pointer===e.pointerId&&!saving)abortEraser("Стирание отменено");
+    if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     if(editMode==="segment"){
       bridge.cancelEraser();
-      erasing={pointer:e.pointerId,scale:renderer.scale,last:null,count:0,hits:[],points:[],frame:null};
+      erasing={pointer:e.pointerId,scale:renderer.scale,last:null,count:0,points:[],frame:null,running:false,ending:false};
       canvas.setPointerCapture(e.pointerId);updateEditControls();el("zoom").disabled=true;
-      addEraserPoint(p);flushEraser();return;
+      addEraserPoint(p);void flushEraser();return;
     }
     if(editMode){
       selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);renderer.selection=selected;renderer.request();

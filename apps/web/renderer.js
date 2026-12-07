@@ -30,12 +30,13 @@ export class Renderer {
     const height=Math.max(1,viewport.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom));
     const scale=fitScale(width,height,this.zoom),dpr=Math.min(devicePixelRatio||1,3);
     const w=PAGE_WIDTH*scale,h=PAGE_HEIGHT*scale;
+    const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
     // Do not resize the backing buffer unless its size actually changes.
     this.canvas.style.width=w+"px";this.canvas.style.height=h+"px";
-    const bw=Math.max(1,Math.round(w*dpr)),bh=Math.max(1,Math.round(h*dpr));
-    if(this.canvas.width===bw&&this.canvas.height===bh&&this.scale===scale&&this.dpr===dpr)return;
+    const bw=Math.max(1,Math.round(w*density)),bh=Math.max(1,Math.round(h*density));
+    if(this.canvas.width===bw&&this.canvas.height===bh&&this.scale===scale&&this.dpr===density)return;
     this.canvas.width=bw;this.canvas.height=bh;
-    this.scale=scale;this.dpr=dpr;this.dirty=true;this.request();
+    this.scale=scale;this.dpr=density;this.dirty=true;this.request();
   }
   invalidate(){this.dirty=true;this.request();}
   request(){
