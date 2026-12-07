@@ -13,7 +13,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --workspace
+      - run: rustup show
+      - run: rustc --version
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup show
+      - run: cargo clippy --locked -p uib-web --target wasm32-unknown-unknown -- -D warnings
+      - run: sh apps/web/build.sh
+      - run: node --test apps/web/wasm.test.mjs
