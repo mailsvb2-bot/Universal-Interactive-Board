@@ -1,6 +1,7 @@
 use crate::coordinates::Viewport;
 use crate::ink::InkProfile;
-use crate::{ApplyError, Board, Outcome, Point, Stroke, MAX_POINTS};
+use crate::journal::{JournalError, JournaledBoard};
+use crate::{Outcome, Point, Stroke, MAX_POINTS};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
@@ -9,7 +10,7 @@ pub struct Sample {
     pub time_us: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum InputError {
     Busy,
     NoStroke,
@@ -17,7 +18,7 @@ pub enum InputError {
     InvalidSample,
     OutOfOrder,
     Capacity,
-    Document(ApplyError),
+    Document(JournalError),
 }
 
 struct ActiveStroke {
@@ -92,7 +93,7 @@ impl InputEngine {
         &mut self,
         pointer: u64,
         profile: InkProfile,
-        board: &mut Board,
+        board: &mut JournaledBoard,
     ) -> Result<Outcome, InputError> {
         let active = self.active.as_ref().ok_or(InputError::NoStroke)?;
         if active.pointer != pointer {
@@ -100,7 +101,7 @@ impl InputEngine {
         }
         let mut stroke = active.stroke.clone();
         profile.finalize(&mut stroke.points);
-        let result = board.apply_stroke(stroke).map_err(InputError::Document)?;
+        let result = board.commit(stroke).map_err(InputError::Document)?;
         self.active = None;
         Ok(result)
     }

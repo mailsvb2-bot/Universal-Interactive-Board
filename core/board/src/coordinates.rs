@@ -29,7 +29,6 @@ impl Viewport {
             x: self.origin.x + (screen.x + self.offset.x) / self.scale,
             y: self.origin.y + (screen.y + self.offset.y) / self.scale,
         };
-        (p.x.is_finite() && p.y.is_finite() && p.x.abs() <= 1e6 && p.y.abs() <= 1e6)
-            .then_some(p)
+        (p.x.is_finite() && p.y.is_finite() && p.x.abs() <= 1e6 && p.y.abs() <= 1e6).then_some(p)
     }
 }

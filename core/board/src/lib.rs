@@ -2,8 +2,9 @@
 use std::collections::BTreeMap;
 
 pub mod coordinates;
-pub mod input;
 pub mod ink;
+pub mod input;
+pub mod journal;
 
 pub const MAX_POINTS: usize = 16_384;
 pub const MAX_STROKES: usize = 10_000;
@@ -43,7 +44,7 @@ pub struct Board {
 }
 
 impl Board {
-    pub fn apply_stroke(&mut self, stroke: Stroke) -> Result<Outcome, ApplyError> {
+    pub fn validate_stroke(&self, stroke: &Stroke) -> Result<Outcome, ApplyError> {
         if stroke.id == 0
             || stroke.points.is_empty()
             || stroke.points.len() > MAX_POINTS
@@ -59,7 +60,7 @@ impl Board {
             return Err(ApplyError::InvalidStroke);
         }
         if let Some(previous) = self.strokes.get(&stroke.id) {
-            return if previous == &stroke {
+            return if previous == stroke {
                 Ok(Outcome::Duplicate)
             } else {
                 Err(ApplyError::ConflictingId)
@@ -69,6 +70,13 @@ impl Board {
             || self.total_points + stroke.points.len() > MAX_TOTAL_POINTS
         {
             return Err(ApplyError::Capacity);
+        }
+        Ok(Outcome::Applied)
+    }
+
+    pub fn apply_stroke(&mut self, stroke: Stroke) -> Result<Outcome, ApplyError> {
+        if self.validate_stroke(&stroke)? == Outcome::Duplicate {
+            return Ok(Outcome::Duplicate);
         }
         self.total_points += stroke.points.len();
         self.strokes.insert(stroke.id, stroke);

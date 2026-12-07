@@ -3,10 +3,10 @@
 |---|---|---|---|
 | Canonical specification | P0 | v2.3, 130 sections | Stored |
 | Complete stroke validation and deduplication | P0 | Rust implementation, unit tests | CI pending |
-| Input sampling, filtering, calibration, coordinate mapping | P0 | None | Open |
+| Input sampling, filtering, calibration, coordinate mapping | P0 | Pointer lifecycle, viewport, final ink filter | Partial; calibration/device adapters open |
 | Browser/mobile/desktop rendering | P0 | None | Open |
 | Secure LAN pairing and synchronization | P0 | None | Open |
-| Durable journal, recovery and ACK | P0 | None | Open |
+| Durable journal, recovery and ACK | P0 | Versioned CRC frames, sync_all before local commit, replay, fail-closed | Partial; exclusive path ownership enforcement, crash-tail recovery, parent directory durability and remote ACK open |
 | Resource governor and local diagnostics | P0 | None | Open |
 | Zero-cloud and thermal device acceptance | P0 | None | Open |
 | Other P1/P2 modules | P1/P2 | None | Open |
