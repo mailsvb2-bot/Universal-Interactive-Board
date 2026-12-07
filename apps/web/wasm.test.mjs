@@ -127,3 +127,20 @@ test("segment erasure and field-level conflict convergence",async()=>{
   const late=await board();for(const p of [restore,move,erase,rotate,stroke])late.restore(p);
   assert.deepEqual(late.render(0),b.render(0));
 });
+
+test("undo ownership survives replay and excludes superseded peer fields",async()=>{
+  const b=await board(),peer=await board(),restart=await board();
+  assert(b.begin(1,10,20,1,0x112233ff,2,1));
+  assert.equal(b.append(1,[{x:20,y:20,time:2}]),1);
+  const stroke=b.prepare(1,0);b.confirm();peer.restore(stroke);
+  const target=b.selectObject(15,20,2),state=b.objectState(target);
+  const local=b.prepareMasked(target,{...state,dx:10,rotation:30},10);b.confirmEdit();
+  peer.restore(local);
+  const remote=peer.prepareMasked(target,{...peer.objectState(target),rotation:90},8);peer.confirmEdit();
+  for(const p of [remote,stroke,local])restart.restore(p);
+  assert.equal(restart.ownedFields(target,local.slice(18,34),10,0),2);
+  const inverse=restart.prepareMasked(target,state,2);restart.confirmEdit();
+  assert.equal(restart.objectState(target).dx,0);
+  assert.equal(restart.objectState(target).rotation,90);
+  assert.equal(restart.ownedFields(target,inverse.slice(18,34),2,0),2);
+});

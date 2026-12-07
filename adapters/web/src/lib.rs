@@ -21,6 +21,7 @@ struct State {
     sequence: u32,
     profile: InputProfile,
     staged_edit: Option<uib_board::edit::Edit>,
+    author: u128,
 }
 
 thread_local! {
@@ -560,6 +561,8 @@ pub extern "C" fn prepare_masked_edit(
             layer,
             mask: mask as u8,
             segment,
+            author: state.author,
+            parent: 0,
         };
         if state.board.validate_edit(edit).is_err() {
             return -1;
@@ -659,5 +662,75 @@ pub extern "C" fn segment_visible(hi: u64, lo: u64, index: u32) -> i32 {
                 .board
                 .segment_visible((u128::from(hi) << 64) | u128::from(lo), index),
         )
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn set_history_author(hi: u64, lo: u64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let id = (u128::from(hi) << 64) | u128::from(lo);
+        if id == 0
+            || state.staged.is_some()
+            || state.staged_edit.is_some()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        state.author = id;
+        0
+    })
+}
+#[no_mangle]
+pub extern "C" fn prepare_history(id_hi: u64, id_lo: u64, redo: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || state.input.preview().is_some()
+            || redo > 1
+        {
+            return -1;
+        }
+        let Some(source) = state.board.history_tip(state.author, redo == 1) else {
+            return 0;
+        };
+        let Ok(edit) = state.board.compensation(
+            state.author,
+            source,
+            (u128::from(id_hi) << 64) | u128::from(id_lo),
+        ) else {
+            return -1;
+        };
+        let Ok(packet) = (Message::Edit { room: 1, edit }).encode() else {
+            return -1;
+        };
+        state.staged_edit = Some(edit);
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+#[no_mangle]
+pub extern "C" fn history_available(redo: u32) -> i32 {
+    STATE.with_borrow(|state| i32::from(state.board.history_tip(state.author, redo == 1).is_some()))
+}
+
+#[no_mangle]
+pub extern "C" fn owned_fields(
+    target_hi: u64,
+    target_lo: u64,
+    op_hi: u64,
+    op_lo: u64,
+    mask: u32,
+    segment: u32,
+) -> u32 {
+    if mask > 255 {
+        return 0;
+    }
+    STATE.with_borrow(|state| {
+        u32::from(state.board.owned_fields(
+            (u128::from(target_hi) << 64) | u128::from(target_lo),
+            (u128::from(op_hi) << 64) | u128::from(op_lo),
+            mask as u8,
+            segment,
+        ))
     })
 }

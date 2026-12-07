@@ -22,6 +22,8 @@ pub struct Edit {
     pub layer: i32,
     pub mask: u8,
     pub segment: u32,
+    pub author: u128,
+    pub parent: u128,
 }
 
 impl Edit {
@@ -30,6 +32,8 @@ impl Edit {
             && self.target != 0
             && self.id != self.target
             && self.clock != 0
+            && (self.parent == 0
+                || (self.author != 0 && self.parent != self.id && self.parent != self.target))
             && ((self.mask != 0 && self.mask & !PROPERTIES == 0 && self.segment == 0)
                 || (self.mask == SEGMENT && (self.segment as usize) < MAX_POINTS))
             && (0.05..=20.).contains(&self.scale)
@@ -66,6 +70,8 @@ impl Edit {
             layer: 0,
             mask: PROPERTIES,
             segment: 0,
+            author: 0,
+            parent: 0,
         }
     }
 
