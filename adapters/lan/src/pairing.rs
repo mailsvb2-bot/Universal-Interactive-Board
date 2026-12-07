@@ -90,7 +90,7 @@ impl Invitations {
             return Err(PairingError::Storage);
         }
         let mut result = Self::default();
-        for row in bytes.chunks_exact(57) {
+        for row in bytes.as_chunks::<57>().0 {
             let key: [u8; TOKEN_LEN] = row[..32].try_into().unwrap();
             let peer = u128::from_le_bytes(row[32..48].try_into().unwrap());
             let expires_ms = u64::from_le_bytes(row[49..57].try_into().unwrap());
