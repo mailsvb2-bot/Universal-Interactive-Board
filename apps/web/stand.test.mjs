@@ -30,8 +30,8 @@ try {
   const wasm=await wasmResponse.arrayBuffer();
   const makeBoard=async()=>new BoardBridge((await WebAssembly.instantiate(wasm,{})).instance.exports);
   const {WebSocket}=await import("undici");
-  async function connect(token){
-    const ws=new WebSocket(origin.replace("https:","wss:")+"/room",{dispatcher,headers:{origin}});
+  async function connect(token,board=""){
+    const ws=new WebSocket(origin.replace("https:","wss:")+"/room"+(board?"/"+board:""),{dispatcher,headers:{origin}});
     clients.push(ws);const inbox=[];ws.binaryType="arraybuffer";
     ws.addEventListener("message",e=>inbox.push(e.data));
     await Promise.race([once(ws,"open"),once(ws,"error").then(()=>{throw new Error("WSS handshake failed");}),new Promise((_,reject)=>setTimeout(()=>reject(new Error("WSS timeout")),5000))]);ws.send(token);
@@ -131,6 +131,47 @@ try {
   await waitFor(()=>old.ws.readyState===3);
   resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);
   const revoked=await connect(rotated);await waitFor(()=>revoked.ws.readyState===3);
+  // Public one-click pairing: no preconfigured owner key in any request.
+  const post=(path,headers={})=>fetch(origin+"/operator/board"+path,{dispatcher,method:"POST",headers:{origin,...headers}});
+  const created=await post("");
+  assert.equal(created.status,200);
+  const ownerCookie=created.headers.get("set-cookie").split(";")[0];
+  const guest=await created.json();
+  assert.match(guest.board,/^[0-9a-f]{64}$/);
+  assert.equal(guest.invite.modules.length,guest.invite.width**2);
+  const qr=new URL(guest.invite.url);
+  assert.equal(qr.origin,origin);
+  const params=new URLSearchParams(qr.hash.slice(1));
+  assert.equal(params.get("board"),guest.board);
+  const joined=await post("/"+guest.board+"/join",{authorization:"Bearer "+params.get("pair")});
+  assert.equal(joined.status,200);
+  const phoneCookie=joined.headers.get("set-cookie").split(";")[0];
+  const phoneToken=(await joined.json()).token;
+  assert.equal((await post("/"+guest.board+"/join",{authorization:"Bearer "+params.get("pair")})).status,401);
+  const pc=await connect(guest.token,guest.board),phone=await connect(phoneToken,guest.board);
+  await pc.next();assert.equal(await pc.next(),"paired-editor");
+  await phone.next();assert.equal(await phone.next(),"paired-editor");
+  const phoneBoard=await makeBoard(),pcBoard=await makeBoard();
+  assert(phoneBoard.begin(1,20,30,1,0x112233ff,3,1));
+  phone.ws.send(phoneBoard.nextPreview());pcBoard.receivePreview(await pc.next());
+  assert.equal(pcBoard.remoteCount(),1);
+  const ink=phoneBoard.prepare(1,0);phoneBoard.confirm();phone.ws.send(ink);
+  const inkAck=await phone.next();assert.equal(new Uint8Array(inkAck)[1],2);
+  pcBoard.receivePreview(await pc.next());pc.ws.send("replay");
+  const delivered=await pc.next();assert.deepEqual(delivered,ink);pcBoard.restore(delivered);
+  pc.ws.send(inkAck);assert.equal(await pc.next(),"replay-end");assert.equal(pcBoard.count(),1);
+  phone.ws.close();await waitFor(()=>phone.ws.readyState===3);
+  const recovered=await post("/"+guest.board+"/resume",{cookie:phoneCookie});
+  assert.equal(recovered.status,200);
+  const phoneAgain=await connect((await recovered.json()).token,guest.board);
+  await phoneAgain.next();assert.equal(await phoneAgain.next(),"paired-editor");
+  const roster=await post("/"+guest.board+"/participants",{cookie:ownerCookie});
+  assert.equal(roster.status,200);
+  const peer=(await roster.json()).participants.find(p=>p.id!=="1");
+  assert(peer);
+  assert.equal((await post("/"+guest.board+"/revoke/"+peer.id,{cookie:ownerCookie})).status,200);
+  assert.equal((await post("/"+guest.board+"/resume",{cookie:phoneCookie})).status,401);
+  console.log("STAND_OK one-click public QR, phone-to-PC ink, resume and owner revocation");
   console.log("STAND_OK authenticated QR issuance, role separation, one-time redemption, unauthorized and wrong-origin rejection");
   console.log("STAND_OK reconnect, credential rotation, stale-token rejection, explicit leave, idempotent replay;");
   console.log("STAND_OK live BEGIN/UPDATE before commit, CANCEL, disconnect cleanup, durable ACK");
