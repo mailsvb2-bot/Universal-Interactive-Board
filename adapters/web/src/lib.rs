@@ -497,6 +497,31 @@ pub extern "C" fn prepare_edit(
     dx: f64,
     dy: f64,
 ) -> i32 {
+    let target = (u128::from(target_hi) << 64) | u128::from(target_lo);
+    let (scale, rotation, layer) = STATE.with_borrow(|state| {
+        state
+            .board
+            .winner(target)
+            .map_or((1., 0., 0), |e| (e.scale, e.rotation, e.layer))
+    });
+    prepare_transform(
+        id_hi, id_lo, target_hi, target_lo, visible, dx, dy, scale, rotation, layer,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_transform(
+    id_hi: u64,
+    id_lo: u64,
+    target_hi: u64,
+    target_lo: u64,
+    visible: u32,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    rotation: f64,
+    layer: i32,
+) -> i32 {
     STATE.with_borrow_mut(|state| {
         if state.staged.is_some()
             || state.staged_edit.is_some()
@@ -519,6 +544,9 @@ pub extern "C" fn prepare_edit(
             clock,
             visible: visible == 1,
             translation: Point { x: dx, y: dy },
+            scale,
+            rotation,
+            layer,
         };
         if state.board.validate_edit(edit).is_err() {
             return -1;
@@ -561,6 +589,50 @@ pub extern "C" fn object_state(hi: u64, lo: u64) -> i32 {
         state.buffer = vec![u8::from(visible)];
         state.buffer.extend_from_slice(&dx.to_le_bytes());
         state.buffer.extend_from_slice(&dy.to_le_bytes());
-        17
+        let (scale, rotation, layer) = state
+            .board
+            .winner(id)
+            .map_or((1., 0., 0), |e| (e.scale, e.rotation, e.layer));
+        state.buffer.extend_from_slice(&scale.to_le_bytes());
+        state.buffer.extend_from_slice(&rotation.to_le_bytes());
+        state.buffer.extend_from_slice(&layer.to_le_bytes());
+        37
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn render_object(hi: u64, lo: u64, dx: f64, dy: f64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let id = (u128::from(hi) << 64) | u128::from(lo);
+        if !dx.is_finite() || !dy.is_finite() {
+            return -1;
+        }
+        let Some(base) = state.board.stroke(id) else {
+            return 0;
+        };
+        let mut op = state.board.winner(id).unwrap_or(uib_board::edit::Edit {
+            id: 1,
+            target: id,
+            clock: 1,
+            visible: true,
+            translation: Point { x: 0., y: 0. },
+            scale: 1.,
+            rotation: 0.,
+            layer: 0,
+        });
+        if !op.visible {
+            return 0;
+        }
+        op.translation.x = (op.translation.x + dx).clamp(-1e6, 1e6);
+        op.translation.y = (op.translation.y + dy).clamp(-1e6, 1e6);
+        let Ok(packet) = (Message::Stroke {
+            room: 1,
+            stroke: op.project(base),
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
     })
 }

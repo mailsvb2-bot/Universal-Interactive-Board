@@ -59,7 +59,7 @@ pub struct Board {
     total_points: usize,
     edits: BTreeMap<u128, edit::Edit>,
     winners: BTreeMap<u128, edit::Edit>,
-    projected: BTreeMap<u128, Stroke>,
+    projected: BTreeMap<(i32, u128), Stroke>,
 }
 
 impl Board {
@@ -155,21 +155,22 @@ impl Board {
             .get(&op.target)
             .is_none_or(|old| old.order() < op.order())
         {
+            let old_layer = self.winners.get(&op.target).map_or(0, |e| e.layer);
+            self.projected.remove(&(old_layer, op.target));
             self.winners.insert(op.target, op);
             self.refresh(op.target);
         }
         Ok(Outcome::Applied)
     }
     fn refresh(&mut self, id: u128) {
-        self.projected.remove(&id);
         if let Some(base) = self.strokes.get(&id) {
             match self.winners.get(&id) {
                 Some(op) if !op.visible => {}
                 Some(op) => {
-                    self.projected.insert(id, op.project(base));
+                    self.projected.insert((op.layer, id), op.project(base));
                 }
                 None => {
-                    self.projected.insert(id, base.clone());
+                    self.projected.insert((0, id), base.clone());
                 }
             }
         }

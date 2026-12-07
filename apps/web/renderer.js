@@ -17,7 +17,7 @@ export function drawPacket(ctx,packet,scale){
 }
 export class Renderer {
   constructor(canvas,bridge){
-    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
   }
   resize(){
     const rect=this.canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,3);
@@ -46,5 +46,16 @@ export class Renderer {
     ctx.setTransform(dpr,0,0,dpr,0,0);
     for(let i=0;i<bridge.remoteCount();i++){const remote=bridge.renderRemote(i);if(remote)drawPacket(ctx,remote,scale);}
     const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
+    if(this.selection){
+      const offset=this.dragOffset??{x:0,y:0};
+      const packet=bridge.renderObject(this.selection,offset.x,offset.y);
+      if(packet){
+        if(this.dragOffset){ctx.save();ctx.globalAlpha=.55;drawPacket(ctx,packet,scale);ctx.restore();}
+        const v=new DataView(packet),n=v.getUint32(46,true);
+        let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+        for(let i=0;i<n;i++){const x=v.getFloat64(50+i*16,true)*scale,y=v.getFloat64(58+i*16,true)*scale;minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);}
+        ctx.save();ctx.strokeStyle="#2563eb";ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(minX-6,minY-6,maxX-minX+12,maxY-minY+12);ctx.restore();
+      }
+    }
   }
 }

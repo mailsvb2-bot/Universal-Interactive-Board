@@ -82,3 +82,25 @@ test("object edit converges on replay and restores deleted geometry",async()=>{
   for(const p of [removed,restored,stroke,moved,removed]){remote.validate(p);remote.restore(p);}
   assert.deepEqual(remote.render(0),b.render(0));
 });
+
+test("canonical transform, layer ordering and legacy edit compatibility",async()=>{
+  const b=await board(),remote=await board();
+  assert(b.begin(1,10,20,1,0x112233ff,3,1));
+  assert.equal(b.append(1,[{x:20,y:20,time:2}]),1);
+  const stroke=b.prepare(1,0);b.confirm();
+  const target=b.selectObject(15,20,2);assert(target);
+  const legacy=b.prepareEdit(target,true,0,0);b.confirmEdit();assert.equal(legacy.byteLength,75);
+  const state={visible:true,dx:5,dy:6,scale:2,rotation:90,layer:4};
+  const op=b.prepareTransform(target,state);b.confirmEdit();assert.equal(op.byteLength,95);
+  assert.deepEqual(b.objectState(target),state);
+  const v=new DataView(b.render(0));assert.equal(v.getFloat64(50,true),15);
+  assert.equal(v.getFloat64(58,true),26);
+  assert(Math.abs(v.getFloat64(66,true)-15)<1e-8);
+  assert.equal(v.getFloat64(74,true),46);
+  const preview=new DataView(b.renderObject(target,10,0));assert.equal(preview.getFloat64(50,true),25);
+  assert.equal(new DataView(b.render(0)).getFloat64(50,true),15);
+  for(const p of [op,legacy,stroke,op]){remote.validate(p);remote.restore(p);}
+  assert.deepEqual(remote.render(0),b.render(0));
+  assert(b.begin(2,100,100,3,0xff0000ff,2,1));const second=b.prepare(2,0);b.confirm();
+  assert.deepEqual(b.render(0),second);assert.equal(b.count(),2);
+});
