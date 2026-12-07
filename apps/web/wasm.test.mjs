@@ -144,3 +144,20 @@ test("undo ownership survives replay and excludes superseded peer fields",async(
   assert.equal(restart.objectState(target).rotation,90);
   assert.equal(restart.ownedFields(target,inverse.slice(18,34),2,0),2);
 });
+
+test("continuous eraser crosses unsampled geometry and commits bounded canonical batch",async()=>{
+  const b=await board(),peer=await board();
+  for(let i=0;i<3;i++){
+    assert(b.begin(i+1,10+i*20,0,1,0x112233ff,2,1));
+    assert.equal(b.append(i+1,[{x:10+i*20,y:40,time:2}]),1);
+    const packet=b.prepare(i+1,0);b.confirm();peer.restore(packet);
+  }
+  assert.equal(b.sweepEraser([{x:0,y:20},{x:60,y:20}],1).length,3);
+  assert.equal(b.count(),3);
+  b.cancelEraser();assert.equal(b.count(),3);
+  const hits=b.sweepEraser([{x:0,y:20},{x:60,y:20}],1);
+  const packets=b.prepareEraser(hits.length);assert.equal(packets.length,3);
+  assert.equal(b.count(),3);b.confirmEraser();assert.equal(b.count(),0);
+  for(const packet of packets.reverse()){peer.validate(packet);peer.restore(packet);}
+  assert.equal(peer.count(),0);
+});

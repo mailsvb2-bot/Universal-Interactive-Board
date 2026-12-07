@@ -46,6 +46,10 @@ export class Renderer {
     ctx.setTransform(dpr,0,0,dpr,0,0);
     for(let i=0;i<bridge.remoteCount();i++){const remote=bridge.renderRemote(i);if(remote)drawPacket(ctx,remote,scale);}
     const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
+    if(this.eraserCursor){
+      const {x,y,radius}=this.eraserCursor;
+      ctx.save();ctx.strokeStyle="#dc2626";ctx.lineWidth=1.5;ctx.setLineDash([3,3]);ctx.beginPath();ctx.arc(x,y,radius,0,Math.PI*2);ctx.stroke();ctx.restore();
+    }
     if(this.selection){
       const offset=this.dragOffset??{x:0,y:0};
       for(let index=0,packet;(packet=bridge.renderFragment(this.selection,offset.x,offset.y,index));index++){
