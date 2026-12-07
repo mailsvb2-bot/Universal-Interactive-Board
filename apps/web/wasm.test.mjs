@@ -180,3 +180,21 @@ test("live eraser splits a stroke immediately, preserves other objects, and rest
   assert.equal(b.displayCount(),2);
   for(let i=0;i<2;i++)assert.deepEqual(b.renderDisplay(i),original[i]);
 });
+
+test("incoming durable stroke and edit coexist with unstaged local ink",async()=>{
+  const local=await board(),peer=await board();
+  assert(local.begin(1,0,0,1,0x112233ff,2,1));
+  assert(peer.begin(2,100,100,1,0x223344ff,3,1));
+  peer.append(2,[{x:120,y:100,time:2}]);
+  const remote=peer.prepare(2,0);peer.confirm();
+  local.validate(remote);local.restore(remote);
+  assert.equal(local.count(),1);
+  assert.equal(local.append(1,[{x:20,y:0,time:2}]),1);
+  const target=peer.selectObject(110,100,2);
+  const edit=peer.prepareEdit(target,false,0,0);peer.confirmEdit();
+  local.restore(edit);assert.equal(local.count(),0);
+  const pending=local.prepare(1,0);
+  assert.throws(()=>local.restore(remote));
+  local.confirm();peer.restore(pending);
+  assert.equal(local.count(),1);assert.deepEqual(local.render(0),peer.render(0));
+});

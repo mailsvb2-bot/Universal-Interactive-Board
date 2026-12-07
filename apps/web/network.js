@@ -74,7 +74,7 @@ export class RoomConnection {
     }
     if(kind>=3&&kind<=5){this.preview(data);return;}
     if(kind!==1&&kind!==6)throw new Error("Packet");
-    await this.receive(data);
+    await this.receive(data,()=>this.ws===ws&&this.generation===generation);
     if(this.ws!==ws||this.generation!==generation)return;
     this.confirmed.add(id(data));
     const ack=new Uint8Array(34);ack.set(new Uint8Array(data,0,34));ack[1]=2;

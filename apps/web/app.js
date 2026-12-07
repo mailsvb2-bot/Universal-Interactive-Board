@@ -14,18 +14,28 @@ try{
   const known=new Set();
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of await listPackets(db))known.add(key(p));
+  const writeWaiters=new Set();
+  function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
+  async function waitForWrite(predicate){
+    while(!predicate())await new Promise(resolve=>writeWaiters.add(resolve));
+  }
+  let drag=null, finishingStroke=false;
   const connection=new RoomConnection({
     packets:()=>listPackets(db),
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;},
-    receive:async packet=>{
+    receive:async (packet,isCurrent)=>{
       bridge.validate(packet);
       if(known.has(key(packet)))return;
-      // Do not mutate a board with an active local stroke. Reconnect will replay.
-      if(active!==null||saving||erasing)throw new Error("Завершите локальный штрих и подключитесь повторно");
+      // Remote commits can coexist with unstaged local ink. During an eraser
+      // gesture or local durable transaction, wait without acknowledging.
+      await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing);
+      if(!isCurrent())throw new Error("Сеанс завершён");
+      if(known.has(key(packet)))return;
+      bridge.validate(packet);
       importing=true;
-      try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;}
+      try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
   function joinRoom(token){
@@ -96,9 +106,6 @@ try{
     catch(error){el("pair-feedback").textContent=error.message;}
     finally{el("pair-self").disabled=false;}
   };
-  if(fragment){
-    try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}
-  }
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
   renderer.resize();
   report("Готово · локальное хранение");
@@ -143,7 +150,7 @@ try{
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
   async function edit(target,next,record=true,mask=0,segment=0,transition=null){
-    if(!target||saving||importing||active!==null||erasing||connection.role==="viewer")return false;
+    if(!target||saving||importing||active!==null||erasing||drag||connection.role==="viewer")return false;
     const before=bridge.objectState(target);if(!before)return false;
     if(mask===32)before.visible=bridge.segmentVisible(target,segment);
     const after={...before,...next};
@@ -190,7 +197,7 @@ try{
       await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;known.add(key(packet));renderer.invalidate();
       void connection.pump().catch(()=>connection.close());report("Изменение сохранено");return true;
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
-    finally{saving=false;updateEditControls();}
+    finally{saving=false;updateEditControls();notifyWrites();}
   }
   for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();report(editMode==="segment"?"Проведите ластиком по сегментам":editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
   for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
@@ -203,20 +210,19 @@ try{
     "layer-down":s=>({...s,layer:Math.max(-1000,s.layer-1)})
   };
   for(const [id,action] of Object.entries(actions))el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,action(state));};
-  let drag=null;
   canvas.addEventListener("pointermove",e=>{if(drag?.pointer===e.pointerId){const p=pos(e);drag.last=p;renderer.dragOffset={x:(p.x-drag.start.x)/renderer.scale,y:(p.y-drag.start.y)/renderer.scale};renderer.request();report("Перемещение объекта");}});
-  canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
-  canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
-  canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
+  canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
+  canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();});
+  canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();});
   async function replayHistory(direction){
-    if(saving||importing||active!==null||erasing||connection.role==="viewer")return;
+    if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
     const item=history[direction].at(-1);if(!item)return;
     const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
     if(!mask){
       saving=true;updateEditControls();
       try{const next={...history,[direction]:history[direction].slice(0,-1)};await saveHistory(db,next);history=next;report("Пропущено: объект уже изменён другим действием");}
       catch(error){report("Не удалось сохранить историю: "+error.message);}
-      finally{saving=false;updateEditControls();}
+      finally{saving=false;updateEditControls();notifyWrites();}
       return;
     }
     await edit(item.target,direction==="undo"?item.before:item.after,false,mask,item.segment,{direction,item});
@@ -234,7 +240,7 @@ try{
   }
   function finishEraserUi(){
     if(erasing?.frame!==null&&erasing?.frame!==undefined)cancelAnimationFrame(erasing.frame);
-    erasing=null;renderer.eraserCursor=null;renderer.invalidate();el("zoom").disabled=active!==null;updateEditControls();
+    erasing=null;renderer.eraserCursor=null;renderer.invalidate();notifyWrites();el("zoom").disabled=active!==null;updateEditControls();
   }
   function abortEraser(message){
     bridge.cancelEraser();finishEraserUi();report(message);
@@ -288,7 +294,7 @@ try{
     if(erasing?.pointer===e.pointerId&&!saving)abortEraser("Стирание отменено");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(active!==null||erasing||saving||importing||connection.role==="viewer"||e.button!==0)return;
+    if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     if(editMode==="segment"){
       bridge.cancelEraser();
@@ -311,11 +317,14 @@ try{
     active=e.pointerId;invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
   });
   canvas.addEventListener("pointermove",e=>{
-    if(e.pointerId!==active||saving||failed)return;
+    if(e.pointerId!==active||saving||failed||finishingStroke)return;
     const events=e.getCoalescedEvents?.()??[];for(const item of events.length?events:[e])queue.push(pos(item));
     if(queue.length>=128)flush();else schedule();
   });
   async function save(){
+    if(active===null||saving||invalidStroke||finishingStroke)return;
+    finishingStroke=true;
+    try{await waitForWrite(()=>!importing);}finally{finishingStroke=false;}
     if(active===null||saving||invalidStroke)return;
     if(!flush())return;
     saving=true;failed=false;tools();report("Сохранение…");
@@ -323,11 +332,11 @@ try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       await persist(db,packet);bridge.confirm();streaming=false;known.add(key(packet));active=null;lockedTools();void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
-    finally{saving=false;tools();}
+    finally{saving=false;tools();notifyWrites();}
   }
   canvas.addEventListener("pointerup",e=>{if(e.pointerId===active&&!saving&&!failed){queue.push(pos(e));void save();}});
   function cancel(){
-    if(active===null||saving)return;
+    if(active===null||saving||finishingStroke)return;
     if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}
     queue=[];bridge.abort();bridge.cancel(active);active=null;lockedTools();invalidStroke=false;failed=false;renderer.request();tools();report("Штрих отменён");
   }
@@ -336,5 +345,6 @@ try{
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
   el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();};
+  if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}

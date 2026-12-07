@@ -205,7 +205,11 @@ pub extern "C" fn cancel(pointer: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn restore() -> i32 {
     STATE.with_borrow_mut(|state| {
-        if state.staged.is_some() || state.input.preview().is_some() {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || !state.eraser_hits.is_empty()
+        {
             return -1;
         }
         let message = Message::decode(&state.buffer);
