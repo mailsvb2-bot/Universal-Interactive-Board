@@ -85,15 +85,22 @@ impl Previews {
         self.active.remove(&(peer, id));
     }
 
-    pub(crate) fn finish_id(&mut self, id: u128) {
+    pub fn finish_id(&mut self, id: u128) {
         self.active.retain(|(_, stroke_id), _| *stroke_id != id);
+    }
+
+    pub fn ids_for(&self, peer: u128) -> Vec<u128> {
+        self.active
+            .keys()
+            .filter_map(|(owner, id)| (*owner == peer).then_some(*id))
+            .collect()
     }
 
     pub fn disconnect(&mut self, peer: u128) {
         self.active.retain(|(owner, _), _| *owner != peer);
     }
 
-    pub(crate) fn points(&self) -> usize {
+    pub fn points(&self) -> usize {
         self.active
             .values()
             .map(|active| active.stroke.points.len())

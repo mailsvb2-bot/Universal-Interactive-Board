@@ -6,7 +6,6 @@ pub mod ink;
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod journal;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod preview;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]

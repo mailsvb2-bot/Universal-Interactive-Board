@@ -1,8 +1,12 @@
 //! Browser transport adapter. TLS termination is required before HTTP upgrade.
 //! All accepted graph operations are executed by RoomRuntime.
 use std::{
+    collections::BTreeMap,
     io::{self, Read, Write},
-    sync::Mutex,
+    sync::{
+        mpsc::{self, SyncSender, TrySendError},
+        Mutex,
+    },
     time::Instant,
 };
 use tungstenite::{
@@ -12,6 +16,7 @@ use tungstenite::{
     protocol::WebSocketConfig,
     Message as WsMessage,
 };
+use uib_board::protocol::Message;
 use uib_board::{
     runtime::RoomRuntime,
     session::{Grant, Role},
@@ -33,15 +38,64 @@ pub enum Error {
     Lock,
 }
 
+type Subscriber = (Grant, SyncSender<Vec<u8>>, std::collections::BTreeSet<u128>);
+
 struct State {
     room: RoomRuntime,
     invites: Invitations,
+    subscribers: BTreeMap<u128, Subscriber>,
 }
 
 pub struct Gateway {
     state: Mutex<State>,
     origin: String,
     clock: Instant,
+}
+
+impl State {
+    fn remove_peer(&mut self, peer: u128) {
+        self.subscribers.remove(&peer);
+        let ids = self.room.preview_ids_for(peer);
+        self.room.revoke(peer);
+        {
+            for stroke_id in ids {
+                if let Ok(packet) = (Message::Cancel { room: 1, stroke_id }).encode() {
+                    self.broadcast(peer, &packet);
+                }
+            }
+        }
+    }
+    fn broadcast(&mut self, source: u128, packet: &[u8]) {
+        let mut overflow = Vec::new();
+        let Ok(message) = Message::decode(packet) else {
+            return;
+        };
+        for (&peer, (_, sender, seen)) in &mut self.subscribers {
+            let deliver = match &message {
+                Message::Begin { stroke, .. } => {
+                    seen.insert(stroke.id);
+                    true
+                }
+                Message::Update { stroke_id, .. } => seen.contains(stroke_id),
+                Message::Cancel { stroke_id, .. } => seen.remove(stroke_id),
+                _ => false,
+            };
+            if !deliver {
+                continue;
+            }
+            if peer != source
+                && matches!(
+                    sender.try_send(packet.to_vec()),
+                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
+                )
+            {
+                overflow.push(peer);
+            }
+        }
+        for peer in overflow {
+            self.remove_peer(peer);
+        }
+    }
 }
 
 impl Gateway {
@@ -53,6 +107,7 @@ impl Gateway {
             state: Mutex::new(State {
                 room,
                 invites: Invitations::default(),
+                subscribers: BTreeMap::new(),
             }),
             origin,
             clock: Instant::now(),
@@ -96,11 +151,15 @@ impl Gateway {
     pub fn revoke(&self, peer: u128) -> Result<(), Error> {
         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
         state.invites.revoke_peer(peer);
-        state.room.revoke(peer);
+        state.remove_peer(peer);
         Ok(())
     }
 
-    pub fn serve<S: Read + Write>(&self, stream: S) -> Result<(), Error> {
+    pub fn serve<S: Read + Write>(
+        &self,
+        stream: S,
+        paired: impl FnOnce(&mut S) -> io::Result<()>,
+    ) -> Result<(), Error> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_PACKET))
             .max_frame_size(Some(MAX_PACKET))
@@ -127,6 +186,20 @@ impl Gateway {
             return Err(Error::Unauthorized);
         };
         let grant = self.redeem(token.as_str())?;
+        if let Err(error) = paired(ws.get_mut()) {
+            self.state
+                .lock()
+                .map_err(|_| Error::Lock)?
+                .room
+                .disconnect(grant, self.now());
+            return Err(Error::Io(error));
+        }
+        let (sender, receiver) = mpsc::sync_channel(64);
+        self.state
+            .lock()
+            .map_err(|_| Error::Lock)?
+            .subscribers
+            .insert(grant.peer, (grant, sender, Default::default()));
         let result = (|| {
             ws.send(WsMessage::Text(
                 if grant.role == Role::Editor {
@@ -138,15 +211,60 @@ impl Gateway {
             ))
             .map_err(Error::WebSocket)?;
             loop {
-                match ws.read().map_err(Error::WebSocket)? {
+                {
+                    let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+                    state
+                        .room
+                        .check_grant(grant, self.now())
+                        .map_err(Error::Runtime)?;
+                    if state.subscribers.get(&grant.peer).map(|(g, _, _)| *g) != Some(grant) {
+                        return Err(Error::Unauthorized);
+                    }
+                }
+                for packet in receiver.try_iter().take(64) {
+                    ws.send(WsMessage::Binary(packet.into()))
+                        .map_err(Error::WebSocket)?;
+                }
+                let message = match ws.read() {
+                    Ok(message) => message,
+                    Err(tungstenite::Error::Io(error))
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(error) => return Err(Error::WebSocket(error)),
+                };
+                match message {
                     WsMessage::Binary(bytes) => {
-                        let response = self
-                            .state
-                            .lock()
-                            .map_err(|_| Error::Lock)?
-                            .room
-                            .receive(grant, &bytes, self.now())
-                            .map_err(Error::Runtime)?;
+                        let response = {
+                            let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+                            let response = state
+                                .room
+                                .receive(grant, &bytes, self.now())
+                                .map_err(Error::Runtime)?;
+                            // Only validated transient packets are broadcast. Durable delivery
+                            // continues to use the journal and replay/ACK path.
+                            match Message::decode(&bytes).map_err(|_| Error::Protocol)? {
+                                Message::Begin { .. }
+                                | Message::Update { .. }
+                                | Message::Cancel { .. } => state.broadcast(grant.peer, &bytes),
+                                Message::Stroke { stroke, .. } => {
+                                    if let Ok(cancel) = (Message::Cancel {
+                                        room: 1,
+                                        stroke_id: stroke.id,
+                                    })
+                                    .encode()
+                                    {
+                                        state.broadcast(grant.peer, &cancel);
+                                    }
+                                }
+                                Message::DurableAck { .. } => {}
+                            }
+                            response
+                        };
                         if let Some(packet) = response {
                             ws.send(WsMessage::Binary(packet.into()))
                                 .map_err(Error::WebSocket)?;
@@ -177,6 +295,9 @@ impl Gateway {
         })();
         // Clear only this connection's grant, never a replacement grant.
         if let Ok(mut state) = self.state.lock() {
+            if state.subscribers.get(&grant.peer).map(|(g, _, _)| *g) == Some(grant) {
+                state.remove_peer(grant.peer);
+            }
             state.room.disconnect(grant, self.now());
         }
         result

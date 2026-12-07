@@ -33,6 +33,12 @@ export class BoardBridge {
   confirm(){if(this.w.confirm()!==0)throw new Error("Commit confirmation failed");}
   abort(){this.w.abort_storage();}
   cancel(pointer){return this.w.cancel(pointer)===0;}
+  nextPreview(){const n=this.w.next_preview_packet();return n===0?null:this.read(n);}
+  cancelPreview(){const n=this.w.cancel_preview_packet();return n===0?null:this.read(n);}
+  receivePreview(packet){this.write(packet);if(this.w.receive_preview()!==0)throw new Error("Invalid preview");}
+  clearPreviews(){this.w.clear_remote_previews();}
+  remoteCount(){return this.w.remote_preview_count();}
+  renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
   count(){return this.w.stroke_count();}
   render(index){
     const len=this.w.render_stroke(index);

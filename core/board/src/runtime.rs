@@ -93,6 +93,10 @@ impl RoomRuntime {
         Ok(grant)
     }
 
+    pub fn preview_ids_for(&self, peer: u128) -> Vec<u128> {
+        self.previews.ids_for(peer)
+    }
+
     pub fn revoke(&mut self, peer: u128) {
         self.session.revoke(peer);
         self.peers.remove(&peer);
@@ -123,6 +127,10 @@ impl RoomRuntime {
             active
         });
         Ok(())
+    }
+
+    pub fn check_grant(&mut self, grant: Grant, now: u64) -> Result<(), RuntimeError> {
+        self.authorize(grant, false, now)
     }
 
     fn authorize(&mut self, grant: Grant, write: bool, now: u64) -> Result<(), RuntimeError> {

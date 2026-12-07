@@ -2,8 +2,8 @@
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 export class RoomConnection {
-  constructor({packets,receive,report}) {
-    this.packets=packets;this.receive=receive;this.report=report;
+  constructor({packets,receive,preview,resetPreviews,report}) {
+    this.packets=packets;this.receive=receive;this.preview=preview;this.resetPreviews=resetPreviews;this.report=report;
     this.ws=null;this.paired=false;this.editor=false;this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();
     this.timer=null;this.pumping=false;
   }
@@ -14,12 +14,13 @@ export class RoomConnection {
     ws.onopen=()=>ws.send(token);
     ws.onmessage=e=>{this.chain=this.chain.then(async()=>{
       if(this.ws!==ws)return;
-      if(e.data==="paired-editor"||e.data==="paired-viewer"){this.paired=true;this.editor=e.data==="paired-editor";this.report("Подключено");await this.pump();ws.send("replay");this.timer=setInterval(()=>{if(this.ws===ws&&this.paired&&ws.bufferedAmount<300000){ws.send("replay");void this.pump().catch(()=>this.close());}},1000);return;}
+      if(e.data==="paired-editor"||e.data==="paired-viewer"){this.paired=true;this.editor=e.data==="paired-editor";this.report("Подключено");await this.pump();ws.send("replay");this.timer=setInterval(()=>{if(this.ws===ws&&this.paired&&ws.bufferedAmount<300000){ws.send("replay");void this.pump().catch(()=>this.close());}},100);return;}
       if(e.data==="replay-end")return;
       if(!(e.data instanceof ArrayBuffer))throw new Error("Protocol");
       const data=e.data,view=new DataView(data);
       if(view.getUint8(0)!==1)throw new Error("Version");
       if(view.getUint8(1)===2){if(data.byteLength!==34)throw new Error("ACK");const key=id(data);if(this.pending.delete(key))this.confirmed.add(key);await this.pump();return;}
+      if([3,4,5].includes(view.getUint8(1))){this.preview(data);return;}
       if(view.getUint8(1)!==1)throw new Error("Packet");
       await this.receive(data);
       this.confirmed.add(id(data));
@@ -29,6 +30,7 @@ export class RoomConnection {
     ws.onerror=()=>this.report("Ошибка защищённого соединения");
     ws.onclose=()=>{if(this.ws===ws){this.close();this.report("Отключено. Данные сохранены локально; нужно новое приглашение.");}};
   }
+  sendPreview(packet){const ws=this.ws;if(!this.paired||!this.editor||!ws||ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>300000)return false;ws.send(packet);return true;}
   async pump(){
     const ws=this.ws;if(!this.paired||!this.editor||!ws||ws.readyState!==WebSocket.OPEN)return;
     if(this.pumping)return;this.pumping=true;
@@ -41,6 +43,7 @@ export class RoomConnection {
     }}finally{this.pumping=false;}
   }
   close(){
+    this.resetPreviews?.();
     clearInterval(this.timer);this.timer=null;this.paired=false;this.editor=false;this.pending.clear();this.confirmed.clear();
     const ws=this.ws;this.ws=null;if(ws)ws.close();
   }

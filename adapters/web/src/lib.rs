@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use uib_board::coordinates::Viewport;
 use uib_board::ink::InkProfile;
 use uib_board::input::{InputEngine, Sample};
+use uib_board::preview::Previews;
 use uib_board::protocol::Message;
 use uib_board::{Board, Point, Stroke};
 
@@ -14,6 +15,9 @@ struct State {
     input: InputEngine,
     staged: Option<(u64, Stroke)>,
     buffer: Vec<u8>,
+    remote: Previews,
+    sent_points: usize,
+    sequence: u32,
 }
 
 thread_local! {
@@ -79,6 +83,8 @@ pub extern "C" fn begin(
             .begin(sample, viewport, id, color.to_be_bytes(), width)
             .is_ok()
         {
+            state.sent_points = 0;
+            state.sequence = 0;
             0
         } else {
             -1
@@ -192,7 +198,9 @@ pub extern "C" fn restore() -> i32 {
         let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
             return -1;
         };
+        let id = stroke.id;
         if state.board.apply_stroke(stroke).is_ok() {
+            state.remote.finish_id(id);
             0
         } else {
             -1
@@ -241,5 +249,136 @@ pub extern "C" fn validate_packet() -> i32 {
         } else {
             -1
         }
+    })
+}
+
+/// Produce the next bounded preview packet from canonical world coordinates.
+/// Delivery is optional; the durable commit remains independent.
+#[no_mangle]
+pub extern "C" fn next_preview_packet() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some(stroke) = state.input.preview() else {
+            return 0;
+        };
+        let count = stroke.points.len();
+        if state.sent_points >= count {
+            return 0;
+        }
+        let end;
+        let message = if state.sent_points == 0 {
+            end = 1;
+            let mut first = stroke.clone();
+            first.points.truncate(1);
+            Message::Begin {
+                room: 1,
+                stroke: first,
+            }
+        } else {
+            end = (state.sent_points + 128).min(count);
+            Message::Update {
+                room: 1,
+                stroke_id: stroke.id,
+                sequence: state.sequence + 1,
+                points: stroke.points[state.sent_points..end].to_vec(),
+            }
+        };
+        let Ok(packet) = message.encode() else {
+            return -1;
+        };
+        if state.sent_points != 0 {
+            state.sequence += 1;
+        }
+        state.sent_points = end;
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn cancel_preview_packet() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some(stroke) = state.input.preview() else {
+            return 0;
+        };
+        let Ok(packet) = (Message::Cancel {
+            room: 1,
+            stroke_id: stroke.id,
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
+/// The host has authenticated and authorized the publisher. The browser
+/// still validates all geometry using the same core preview lifecycle.
+#[no_mangle]
+pub extern "C" fn receive_preview() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Ok(message) = Message::decode(&state.buffer) else {
+            return -1;
+        };
+        let result = match message {
+            Message::Begin { room: 1, stroke } => {
+                if state.board.stroke(stroke.id).is_some() {
+                    return 0;
+                }
+                state.remote.begin(1, stroke)
+            }
+            Message::Update {
+                room: 1,
+                stroke_id,
+                sequence,
+                points,
+            } => {
+                if state.board.stroke(stroke_id).is_some() {
+                    return 0;
+                }
+                if state.remote.points().saturating_add(points.len()) > 100_000 {
+                    return -1;
+                }
+                state.remote.update(1, stroke_id, sequence, &points)
+            }
+            Message::Cancel { room: 1, stroke_id } => {
+                state.remote.finish_id(stroke_id);
+                Ok(())
+            }
+            _ => return -1,
+        };
+        if result.is_ok() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn clear_remote_previews() {
+    STATE.with_borrow_mut(|state| state.remote = Previews::default());
+}
+
+#[no_mangle]
+pub extern "C" fn remote_preview_count() -> u32 {
+    STATE.with_borrow(|state| state.remote.strokes().count() as u32)
+}
+
+#[no_mangle]
+pub extern "C" fn render_remote_preview(index: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some(stroke) = state.remote.strokes().nth(index as usize) else {
+            return 0;
+        };
+        let Ok(packet) = (Message::Stroke {
+            room: 1,
+            stroke: stroke.clone(),
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
     })
 }
