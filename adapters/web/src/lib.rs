@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use uib_board::coordinates::Viewport;
 use uib_board::ink::InkProfile;
 use uib_board::input::{InputEngine, Sample};
+use uib_board::input_profile::{Calibration, Device, InputProfile, Tool};
 use uib_board::preview::Previews;
 use uib_board::protocol::Message;
 use uib_board::{Board, Point, Stroke};
@@ -18,6 +19,7 @@ struct State {
     remote: Previews,
     sent_points: usize,
     sequence: u32,
+    profile: InputProfile,
 }
 
 thread_local! {
@@ -80,7 +82,13 @@ pub extern "C" fn begin(
         }
         if state
             .input
-            .begin(sample, viewport, id, color.to_be_bytes(), width)
+            .begin_profile(
+                sample,
+                viewport,
+                id,
+                (color.to_be_bytes(), width),
+                state.profile,
+            )
             .is_ok()
         {
             state.sent_points = 0;
@@ -217,8 +225,10 @@ pub extern "C" fn stroke_count() -> u32 {
 #[no_mangle]
 pub extern "C" fn render_stroke(index: u32) -> i32 {
     STATE.with_borrow_mut(|state| {
+        let local;
         let stroke = if index as usize == state.board.strokes().count() {
-            state.input.preview()
+            local = state.input.render_preview();
+            local.as_ref()
         } else {
             state.board.strokes().nth(index as usize)
         };
@@ -261,6 +271,9 @@ pub extern "C" fn next_preview_packet() -> i32 {
             return 0;
         };
         let count = stroke.points.len();
+        if state.input.is_shape() && state.sent_points > 0 {
+            return 0;
+        }
         if state.sent_points >= count {
             return 0;
         }
@@ -380,5 +393,40 @@ pub extern "C" fn render_remote_preview(index: u32) -> i32 {
         };
         state.buffer = packet;
         state.buffer.len() as i32
+    })
+}
+
+/// Settings are validated in the shared core and frozen at pointer-down.
+#[no_mangle]
+pub extern "C" fn configure_input(
+    device: u32,
+    tool: u32,
+    offset_x: f64,
+    offset_y: f64,
+    sensitivity: f64,
+) -> i32 {
+    let (Ok(device), Ok(tool), Some(calibration)) = (
+        Device::try_from(device),
+        Tool::try_from(tool),
+        Calibration::new(
+            Point {
+                x: offset_x,
+                y: offset_y,
+            },
+            sensitivity,
+        ),
+    ) else {
+        return -1;
+    };
+    STATE.with_borrow_mut(|state| {
+        if state.input.preview().is_some() || state.staged.is_some() {
+            return -1;
+        }
+        state.profile = InputProfile {
+            device,
+            tool,
+            calibration,
+        };
+        0
     })
 }

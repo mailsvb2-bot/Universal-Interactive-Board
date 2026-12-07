@@ -17,6 +17,7 @@ export class BoardBridge {
   }
   validate(packet){this.write(packet);if(this.w.validate_packet()!==0)throw new Error("Invalid remote stroke");}
   restore(packet){this.write(packet);if(this.w.restore()!==0)throw new Error("Invalid stored stroke");}
+  configureInput(device,tool,x,y,sensitivity){return this.w.configure_input(device,tool,x,y,sensitivity)===0;}
   begin(pointer,x,y,time,color,width,scale){
     const id=crypto.getRandomValues(new Uint32Array(4));
     const hi=(BigInt(id[0])<<32n)|BigInt(id[1]);
