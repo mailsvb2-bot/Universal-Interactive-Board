@@ -53,6 +53,14 @@ impl SyncSession {
         Ok(bytes)
     }
 
+    pub(crate) fn is_pending(&self, id: u128) -> bool {
+        self.in_flight.contains(&id)
+    }
+
+    pub(crate) fn available(&self) -> usize {
+        MAX_IN_FLIGHT - self.in_flight.len()
+    }
+
     pub fn pending(&self) -> impl Iterator<Item = u128> + '_ {
         self.in_flight.iter().copied()
     }

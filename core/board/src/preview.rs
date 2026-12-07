@@ -93,6 +93,13 @@ impl Previews {
         self.active.retain(|(owner, _), _| *owner != peer);
     }
 
+    pub(crate) fn points(&self) -> usize {
+        self.active
+            .values()
+            .map(|active| active.stroke.points.len())
+            .sum()
+    }
+
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
         self.active.values().map(|active| &active.stroke)
     }
