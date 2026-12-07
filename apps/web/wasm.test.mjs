@@ -68,3 +68,17 @@ test("calibration, frozen profile, marker and canonical shapes",async()=>{
   }
   assert.equal(b.configureInput(0,0,101,0,1),false);
 });
+
+test("object edit converges on replay and restores deleted geometry",async()=>{
+  const b=await board(),remote=await board();
+  assert(b.begin(1,10,20,1,0x112233ff,3,1));
+  assert.equal(b.append(1,[{x:30,y:20,time:2}]),1);
+  const stroke=b.prepare(1,0);b.confirm();
+  const target=b.selectObject(20,20,2);assert(target);
+  const moved=b.prepareEdit(target,true,10,5);b.confirmEdit();
+  assert.equal(new DataView(b.render(0)).getFloat64(50,true),20);
+  const removed=b.prepareEdit(target,false,10,5);b.confirmEdit();assert.equal(b.count(),0);
+  const restored=b.prepareEdit(target,true,10,5);b.confirmEdit();assert.equal(b.count(),1);
+  for(const p of [removed,restored,stroke,moved,removed]){remote.validate(p);remote.restore(p);}
+  assert.deepEqual(remote.render(0),b.render(0));
+});

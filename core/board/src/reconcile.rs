@@ -32,19 +32,24 @@ impl Replay {
     ) -> Result<Vec<Vec<u8>>, SyncError> {
         let mut packets = Vec::new();
         let mut bytes = 0;
-        for stroke in board.board().strokes() {
-            if self.confirmed.contains(&stroke.id) || sync.is_pending(stroke.id) {
+        for (id, size) in board
+            .board()
+            .base_strokes()
+            .map(|s| (s.id, 50 + s.points.len() * 16))
+            .chain(board.board().edits().map(|e| (e.id, 75)))
+        {
+            if self.confirmed.contains(&id) || sync.is_pending(id) {
                 continue;
             }
             if packets.len() >= budget.replay_packets || sync.available() == 0 {
                 break;
             }
             // Message prefix + stroke header + f64 coordinate pairs.
-            let size = 50 + stroke.points.len() * 16;
+
             if bytes + size > budget.replay_bytes {
                 break;
             }
-            let packet = sync.send_stroke(board, stroke.id)?;
+            let packet = sync.send_stroke(board, id)?;
             bytes += packet.len();
             packets.push(packet);
         }

@@ -86,6 +86,18 @@ try {
   assert.deepEqual(remoteShape,shape);assert.equal(target.count(),2);
   assert.equal(new DataView(remoteShape).getUint32(46,true),5);
   viewer.ws.send(shapeAck);assert.equal(await viewer.next(),"replay-end");
+  const selected=source.selectObject(14,18,3);assert(selected);
+  const deletion=source.prepareEdit(selected,false,0,0);source.confirmEdit();
+  resumed.ws.send(deletion);const deletionAck=await resumed.next();
+  assert.equal(new Uint8Array(deletionAck)[1],2);
+  viewer.ws.send("replay");const remoteDeletion=await viewer.next();
+  target.validate(remoteDeletion);target.restore(remoteDeletion);
+  assert.deepEqual(remoteDeletion,deletion);assert.equal(target.count(),1);
+  viewer.ws.send(deletionAck);assert.equal(await viewer.next(),"replay-end");
+  const restoration=source.prepareEdit(selected,true,0,0);source.confirmEdit();
+  resumed.ws.send(restoration);const restorationAck=await resumed.next();
+  viewer.ws.send("replay");target.restore(await viewer.next());assert.equal(target.count(),2);
+  viewer.ws.send(restorationAck);assert.equal(await viewer.next(),"replay-end");
   const old=await connect(editorResume);
   await waitFor(()=>old.ws.readyState===3);
   resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);

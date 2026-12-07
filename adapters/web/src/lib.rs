@@ -20,6 +20,7 @@ struct State {
     sent_points: usize,
     sequence: u32,
     profile: InputProfile,
+    staged_edit: Option<uib_board::edit::Edit>,
 }
 
 thread_local! {
@@ -203,7 +204,15 @@ pub extern "C" fn restore() -> i32 {
         if state.staged.is_some() || state.input.preview().is_some() {
             return -1;
         }
-        let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
+        let message = Message::decode(&state.buffer);
+        if let Ok(Message::Edit { room: 1, edit }) = message {
+            return if state.board.apply_edit(edit).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
+        let Ok(Message::Stroke { room: 1, stroke }) = message else {
             return -1;
         };
         let id = stroke.id;
@@ -251,6 +260,13 @@ pub extern "C" fn render_stroke(index: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn validate_packet() -> i32 {
     STATE.with_borrow(|state| {
+        if let Ok(Message::Edit { room: 1, edit }) = Message::decode(&state.buffer) {
+            return if state.board.validate_edit(edit).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
         let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
             return -1;
         };
@@ -428,5 +444,123 @@ pub extern "C" fn configure_input(
             calibration,
         };
         0
+    })
+}
+
+/// Select the nearest visible segment within a world-space radius.
+#[no_mangle]
+pub extern "C" fn select_object(x: f64, y: f64, radius: f64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if !x.is_finite() || !y.is_finite() || !(0.1..=1000.).contains(&radius) {
+            return -1;
+        }
+        let hit = state
+            .board
+            .strokes()
+            .filter_map(|s| {
+                let distance = |p: Point| (p.x - x).hypot(p.y - y);
+                let mut d = distance(s.points[0]);
+                for pair in s.points.windows(2) {
+                    let a = pair[0];
+                    let b = pair[1];
+                    let dx = b.x - a.x;
+                    let dy = b.y - a.y;
+                    let norm = dx * dx + dy * dy;
+                    let t = if norm == 0. {
+                        0.
+                    } else {
+                        ((x - a.x) * dx + (y - a.y) * dy) / norm
+                    }
+                    .clamp(0., 1.);
+                    d = d.min(distance(Point {
+                        x: a.x + t * dx,
+                        y: a.y + t * dy,
+                    }));
+                }
+                (d <= radius + s.width * 0.5).then_some((d, s.id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let Some((_, id)) = hit else {
+            return 0;
+        };
+        state.buffer = id.to_le_bytes().to_vec();
+        16
+    })
+}
+#[no_mangle]
+pub extern "C" fn prepare_edit(
+    id_hi: u64,
+    id_lo: u64,
+    target_hi: u64,
+    target_lo: u64,
+    visible: u32,
+    dx: f64,
+    dy: f64,
+) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || state.input.preview().is_some()
+            || visible > 1
+        {
+            return -1;
+        }
+        let target = (u128::from(target_hi) << 64) | u128::from(target_lo);
+        if state.board.stroke(target).is_none() {
+            return -1;
+        }
+        let clock = state.board.edits().map(|e| e.clock).max().unwrap_or(0);
+        let Some(clock) = clock.checked_add(1) else {
+            return -1;
+        };
+        let edit = uib_board::edit::Edit {
+            id: (u128::from(id_hi) << 64) | u128::from(id_lo),
+            target,
+            clock,
+            visible: visible == 1,
+            translation: Point { x: dx, y: dy },
+        };
+        if state.board.validate_edit(edit).is_err() {
+            return -1;
+        }
+        let Ok(packet) = (Message::Edit { room: 1, edit }).encode() else {
+            return -1;
+        };
+        state.staged_edit = Some(edit);
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+#[no_mangle]
+pub extern "C" fn confirm_edit() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some(edit) = state.staged_edit.take() else {
+            return -1;
+        };
+        if state.board.apply_edit(edit).is_ok() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+#[no_mangle]
+pub extern "C" fn abort_edit() {
+    STATE.with_borrow_mut(|state| state.staged_edit = None);
+}
+#[no_mangle]
+pub extern "C" fn object_state(hi: u64, lo: u64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let id = (u128::from(hi) << 64) | u128::from(lo);
+        if state.board.stroke(id).is_none() {
+            return 0;
+        }
+        let (visible, dx, dy) = state.board.winner(id).map_or((true, 0., 0.), |e| {
+            (e.visible, e.translation.x, e.translation.y)
+        });
+        state.buffer = vec![u8::from(visible)];
+        state.buffer.extend_from_slice(&dx.to_le_bytes());
+        state.buffer.extend_from_slice(&dy.to_le_bytes());
+        17
     })
 }

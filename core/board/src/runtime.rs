@@ -150,7 +150,8 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::Stroke { room, .. }
+            Message::Edit { room, .. }
+            | Message::Stroke { room, .. }
             | Message::DurableAck { room, .. }
             | Message::Begin { room, .. }
             | Message::Update { room, .. }
@@ -160,6 +161,10 @@ impl RoomRuntime {
             return Err(RuntimeError::Sync(SyncError::WrongRoom));
         }
         let completed = match &message {
+            Message::Edit { .. } => {
+                self.authorize(grant, true, now)?;
+                None
+            }
             Message::Stroke { stroke, .. } => {
                 self.authorize(grant, true, now)?;
                 Some(stroke.id)
@@ -332,12 +337,19 @@ impl RoomRuntime {
         let mut bytes = 0;
         let mut packets = Vec::new();
         for id in ids {
-            let stroke = self
-                .journal
-                .board()
-                .stroke(id)
-                .ok_or(RuntimeError::Sync(SyncError::UnknownStroke))?;
-            if bytes + 50 + stroke.points.len() * 16 > budget.replay_bytes {
+            let size = if self.journal.board().edit(id).is_some() {
+                75
+            } else {
+                50 + self
+                    .journal
+                    .board()
+                    .stroke(id)
+                    .ok_or(RuntimeError::Sync(SyncError::UnknownStroke))?
+                    .points
+                    .len()
+                    * 16
+            };
+            if bytes + size > budget.replay_bytes {
                 break;
             }
             let packet = peer

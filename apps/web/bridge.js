@@ -17,6 +17,11 @@ export class BoardBridge {
   }
   validate(packet){this.write(packet);if(this.w.validate_packet()!==0)throw new Error("Invalid remote stroke");}
   restore(packet){this.write(packet);if(this.w.restore()!==0)throw new Error("Invalid stored stroke");}
+  selectObject(x,y,radius){const n=this.w.select_object(x,y,radius);return n===0?null:this.read(n);}
+  objectState(target){const v=new DataView(target);const n=this.w.object_state(v.getBigUint64(8,true),v.getBigUint64(0,true));if(n===0)return null;const p=new DataView(this.read(n));return {visible:p.getUint8(0)===1,dx:p.getFloat64(1,true),dy:p.getFloat64(9,true)};}
+  prepareEdit(target,visible,dx,dy){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),visible?1:0,dx,dy));}
+  confirmEdit(){if(this.w.confirm_edit()!==0)throw new Error("Edit confirmation failed");}
+  abortEdit(){this.w.abort_edit();}
   configureInput(device,tool,x,y,sensitivity){return this.w.configure_input(device,tool,x,y,sensitivity)===0;}
   begin(pointer,x,y,time,color,width,scale){
     const id=crypto.getRandomValues(new Uint32Array(4));
