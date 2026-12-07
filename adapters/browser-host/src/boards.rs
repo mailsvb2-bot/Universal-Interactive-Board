@@ -6,7 +6,7 @@ use ring::{
 };
 use std::{
     collections::BTreeMap,
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, OpenOptions},
     io::Write,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -47,7 +47,7 @@ pub fn valid(value: &str) -> bool {
 }
 fn sync_directory(path: &std::path::Path) -> Result<()> {
     #[cfg(unix)]
-    File::open(path)?.sync_all()?;
+    fs::File::open(path)?.sync_all()?;
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
