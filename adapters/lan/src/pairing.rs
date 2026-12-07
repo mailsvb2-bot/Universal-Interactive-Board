@@ -10,6 +10,8 @@ use uib_board::session::Role;
 const MAX_INVITES: usize = 32;
 const MAX_RESUMES: usize = 500;
 const MAX_TTL_MS: u64 = 120_000;
+const DEVICE_STORE_MAX: u64 = 4_000_000;
+const DEVICE_RECORD_SIZE: u64 = 57;
 pub(crate) const TOKEN_LEN: usize = 32;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,6 +62,7 @@ pub struct Invitations {
     now: u64,
     device_store: Option<std::fs::File>,
     storage_failed: bool,
+    highest_device_peer: u128,
 }
 
 fn hash(token: &[u8; TOKEN_LEN]) -> [u8; TOKEN_LEN] {
@@ -83,10 +86,10 @@ impl Invitations {
         file.try_lock().map_err(|_| PairingError::Storage)?;
         let mut bytes = Vec::new();
         (&mut file)
-            .take(4_000_001)
+            .take(DEVICE_STORE_MAX + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| PairingError::Storage)?;
-        if bytes.len() > 4_000_000 || bytes.len() % 57 != 0 {
+        if bytes.len() as u64 > DEVICE_STORE_MAX || !bytes.len().is_multiple_of(57) {
             return Err(PairingError::Storage);
         }
         let mut result = Self::default();
@@ -94,6 +97,7 @@ impl Invitations {
             let key: [u8; TOKEN_LEN] = row[..32].try_into().unwrap();
             let peer = u128::from_le_bytes(row[32..48].try_into().unwrap());
             let expires_ms = u64::from_le_bytes(row[49..57].try_into().unwrap());
+            result.highest_device_peer = result.highest_device_peer.max(peer);
             match row[48] {
                 0 | 1 if peer >= (1u128 << 64) => {
                     if expires_ms > now && expires_ms - now <= 86_400_000 {
@@ -143,18 +147,23 @@ impl Invitations {
         let Some(file) = &mut self.device_store else {
             return Ok(());
         };
+        // Reserve a tombstone for every active device, including this claim.
+        // Capacity exhaustion must not prevent an owner from revoking access.
+        let len = file.metadata().map_err(|_| PairingError::Storage)?.len();
+        let reserve = if kind == 2 {
+            0
+        } else {
+            (self.devices.len() as u64 + 1) * DEVICE_RECORD_SIZE
+        };
+        if len + DEVICE_RECORD_SIZE + reserve > DEVICE_STORE_MAX {
+            return Err(PairingError::Capacity);
+        }
         let mut row = [0; 57];
         row[..32].copy_from_slice(&key);
         row[32..48].copy_from_slice(&peer.to_le_bytes());
         row[48] = kind;
         row[49..].copy_from_slice(&expires_ms.to_le_bytes());
-        let result = file.metadata().and_then(|meta| {
-            if meta.len() + 57 > 4_000_000 && kind != 2 {
-                return Err(std::io::Error::other("device store capacity"));
-            }
-            file.write_all(&row)?;
-            file.sync_all()
-        });
+        let result = file.write_all(&row).and_then(|()| file.sync_all());
         if result.is_err() {
             self.storage_failed = true;
             return Err(PairingError::Storage);
@@ -163,11 +172,7 @@ impl Invitations {
     }
 
     pub fn next_browser_peer(&self) -> Result<u128, PairingError> {
-        self.devices
-            .values()
-            .map(|entry| entry.peer)
-            .max()
-            .unwrap_or((1u128 << 64) - 1)
+        self.highest_device_peer.max((1u128 << 64) - 1)
             .checked_add(1)
             .ok_or(PairingError::Capacity)
     }
@@ -303,13 +308,20 @@ impl Invitations {
             return Err(PairingError::Capacity);
         }
         let entry = self.redeem(token, now)?;
+        if entry.peer < (1u128 << 64) {
+            return Err(PairingError::Denied);
+        }
         let expires_ms = now
             .checked_add(entry.lease_ms)
             .ok_or(PairingError::Invalid)?;
         let transport = self.issue_continuation(entry.peer, entry.role, expires_ms, now)?;
         let (token, key) = self.fresh_token()?;
         let kind = if entry.role == Role::Viewer { 0 } else { 1 };
-        self.persist_device(key, entry.peer, kind, expires_ms)?;
+        if let Err(error) = self.persist_device(key, entry.peer, kind, expires_ms) {
+            self.resumes.retain(|_, resume| resume.peer != entry.peer);
+            return Err(error);
+        }
+        self.highest_device_peer = self.highest_device_peer.max(entry.peer);
         self.devices.insert(
             key,
             Resume {

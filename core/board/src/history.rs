@@ -32,10 +32,7 @@ impl Board {
         let mut next = original;
         next.id = new_id;
         next.clock = self
-            .edits()
-            .map(|e| e.clock)
-            .max()
-            .unwrap_or(0)
+            .max_edit_clock()
             .checked_add(1)
             .ok_or(HistoryError::Invalid)?;
         next.parent = source;
