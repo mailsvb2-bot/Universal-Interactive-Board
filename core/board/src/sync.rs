@@ -1,0 +1,92 @@
+//! Transport-independent durable synchronization for an already authorized peer.
+//! Network authentication, room binding and encryption must precede invocation.
+use crate::journal::{JournalError, JournaledBoard};
+use crate::protocol::{CodecError, Message};
+use std::collections::BTreeSet;
+
+const MAX_IN_FLIGHT: usize = 64;
+
+#[derive(Debug)]
+pub enum SyncError {
+    InvalidRoom,
+    WrongRoom,
+    ReadOnly,
+    UnexpectedAck,
+    UnknownStroke,
+    Backpressure,
+    Codec(CodecError),
+    Journal(JournalError),
+}
+
+pub struct SyncSession {
+    room: u128,
+    peer_can_write: bool,
+    in_flight: BTreeSet<u128>,
+}
+
+impl SyncSession {
+    /// This is a protocol state machine, not a credential or a pairing mechanism.
+    pub fn new(room: u128, peer_can_write: bool) -> Result<Self, SyncError> {
+        if room == 0 {
+            return Err(SyncError::InvalidRoom);
+        }
+        Ok(Self {
+            room,
+            peer_can_write,
+            in_flight: BTreeSet::new(),
+        })
+    }
+
+    pub fn send_stroke(
+        &mut self,
+        board: &JournaledBoard,
+        id: u128,
+    ) -> Result<Vec<u8>, SyncError> {
+        let stroke = board.board().stroke(id).ok_or(SyncError::UnknownStroke)?;
+        if self.in_flight.len() >= MAX_IN_FLIGHT && !self.in_flight.contains(&id) {
+            return Err(SyncError::Backpressure);
+        }
+        let bytes = Message::Stroke {
+            room: self.room,
+            stroke: stroke.clone(),
+        }
+        .encode()
+        .map_err(SyncError::Codec)?;
+        self.in_flight.insert(id);
+        Ok(bytes)
+    }
+
+    pub fn pending(&self) -> impl Iterator<Item = u128> + '_ {
+        self.in_flight.iter().copied()
+    }
+
+    pub fn receive(
+        &mut self,
+        board: &mut JournaledBoard,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, SyncError> {
+        match Message::decode(bytes).map_err(SyncError::Codec)? {
+            Message::Stroke { room, stroke } => {
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.peer_can_write {
+                    return Err(SyncError::ReadOnly);
+                }
+                let stroke_id = stroke.id;
+                board.commit(stroke).map_err(SyncError::Journal)?;
+                let ack = Message::DurableAck { room, stroke_id };
+                Ok(Some(ack.encode().map_err(SyncError::Codec)?))
+            }
+            Message::DurableAck { room, stroke_id } => {
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.in_flight.remove(&stroke_id) {
+                    return Err(SyncError::UnexpectedAck);
+                }
+                Ok(None)
+            }
+        }
+    }
+}

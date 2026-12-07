@@ -1,13 +1,12 @@
 //! Local single-owner journal. A successful commit is acknowledged only after sync_all.
 //! Incomplete tails are reported and retained until explicit recovery approval.
-use crate::{ApplyError, Board, Outcome, Point, Stroke, MAX_POINTS};
+use crate::protocol::{decode, encode, HEADER, MAX_RECORD};
+use crate::{ApplyError, Board, Outcome, Stroke};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"UIBJNL01";
-const HEADER: usize = 32;
-const MAX_RECORD: usize = HEADER + MAX_POINTS * 16;
 const MAX_FILE: u64 = 20_000_000;
 
 #[derive(Debug)]
@@ -91,7 +90,7 @@ impl JournaledBoard {
                     return Err(JournalError::InvalidRecord);
                 }
                 board
-                    .apply_stroke(decode(&payload)?)
+                    .apply_stroke(decode(&payload).map_err(|_| JournalError::InvalidRecord)?)
                     .map_err(JournalError::Document)?;
                 remaining -= 8 + len as u64;
             }
@@ -164,44 +163,6 @@ fn incomplete_tail(
     file.set_len(valid_bytes)?;
     file.sync_all()?;
     Ok(valid_bytes)
-}
-
-fn encode(stroke: &Stroke) -> Vec<u8> {
-    let mut data = Vec::with_capacity(HEADER + stroke.points.len() * 16);
-    data.extend_from_slice(&stroke.id.to_le_bytes());
-    data.extend_from_slice(&stroke.rgba);
-    data.extend_from_slice(&stroke.width.to_le_bytes());
-    data.extend_from_slice(&(stroke.points.len() as u32).to_le_bytes());
-    for point in &stroke.points {
-        data.extend_from_slice(&point.x.to_le_bytes());
-        data.extend_from_slice(&point.y.to_le_bytes());
-    }
-    data
-}
-
-fn decode(data: &[u8]) -> Result<Stroke, JournalError> {
-    if data.len() < HEADER {
-        return Err(JournalError::InvalidRecord);
-    }
-    let count = u32::from_le_bytes(data[28..32].try_into().unwrap()) as usize;
-    if count == 0 || count > MAX_POINTS || data.len() != HEADER + count * 16 {
-        return Err(JournalError::InvalidRecord);
-    }
-    let points = data[HEADER..]
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|pair| Point {
-            x: f64::from_le_bytes(pair[..8].try_into().unwrap()),
-            y: f64::from_le_bytes(pair[8..].try_into().unwrap()),
-        })
-        .collect();
-    Ok(Stroke {
-        id: u128::from_le_bytes(data[..16].try_into().unwrap()),
-        rgba: data[16..20].try_into().unwrap(),
-        width: f64::from_le_bytes(data[20..28].try_into().unwrap()),
-        points,
-    })
 }
 
 // Detect accidental corruption, not malicious tampering.
