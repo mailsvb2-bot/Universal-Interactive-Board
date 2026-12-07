@@ -93,12 +93,14 @@ impl State {
             }
             if peer != source
                 && matches!(
-                    sender.try_send(if matches!(&message, Message::Stroke { .. } | Message::Edit { .. }) {
-                        // A wakeup is not an operation: canonical replay still owns durable delivery.
-                        Vec::new()
-                    } else {
-                        packet.to_vec()
-                    }),
+                    sender.try_send(
+                        if matches!(&message, Message::Stroke { .. } | Message::Edit { .. }) {
+                            // A wakeup is not an operation: canonical replay still owns durable delivery.
+                            Vec::new()
+                        } else {
+                            packet.to_vec()
+                        }
+                    ),
                     Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
                 )
             {
