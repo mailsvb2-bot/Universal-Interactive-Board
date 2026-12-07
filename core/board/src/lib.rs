@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 pub mod coordinates;
+pub mod edit;
 pub mod ink;
 pub mod input;
 pub mod input_profile;
@@ -56,6 +57,9 @@ pub enum Outcome {
 pub struct Board {
     strokes: BTreeMap<u128, Stroke>,
     total_points: usize,
+    edits: BTreeMap<u128, edit::Edit>,
+    winners: BTreeMap<u128, edit::Edit>,
+    projected: BTreeMap<u128, Stroke>,
 }
 
 impl Board {
@@ -73,6 +77,9 @@ impl Board {
             })
         {
             return Err(ApplyError::InvalidStroke);
+        }
+        if self.edits.contains_key(&stroke.id) {
+            return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.strokes.get(&stroke.id) {
             return if previous == stroke {
@@ -94,7 +101,9 @@ impl Board {
             return Ok(Outcome::Duplicate);
         }
         self.total_points += stroke.points.len();
-        self.strokes.insert(stroke.id, stroke);
+        let id = stroke.id;
+        self.strokes.insert(id, stroke);
+        self.refresh(id);
         Ok(Outcome::Applied)
     }
 
@@ -103,7 +112,67 @@ impl Board {
     }
 
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
+        self.projected.values()
+    }
+    pub fn base_strokes(&self) -> impl Iterator<Item = &Stroke> {
         self.strokes.values()
+    }
+    pub fn edits(&self) -> impl Iterator<Item = &edit::Edit> {
+        self.edits.values()
+    }
+    pub fn edit(&self, id: u128) -> Option<&edit::Edit> {
+        self.edits.get(&id)
+    }
+    pub fn winner(&self, id: u128) -> Option<edit::Edit> {
+        self.winners.get(&id).copied()
+    }
+    pub fn validate_edit(&self, op: edit::Edit) -> Result<Outcome, ApplyError> {
+        if !op.valid() {
+            return Err(ApplyError::InvalidStroke);
+        }
+        if self.strokes.contains_key(&op.id) {
+            return Err(ApplyError::ConflictingId);
+        }
+        if let Some(previous) = self.edits.get(&op.id) {
+            return if *previous == op {
+                Ok(Outcome::Duplicate)
+            } else {
+                Err(ApplyError::ConflictingId)
+            };
+        }
+        if self.edits.len() >= 100_000 {
+            return Err(ApplyError::Capacity);
+        }
+        Ok(Outcome::Applied)
+    }
+    pub fn apply_edit(&mut self, op: edit::Edit) -> Result<Outcome, ApplyError> {
+        if self.validate_edit(op)? == Outcome::Duplicate {
+            return Ok(Outcome::Duplicate);
+        }
+        self.edits.insert(op.id, op);
+        if self
+            .winners
+            .get(&op.target)
+            .is_none_or(|old| old.order() < op.order())
+        {
+            self.winners.insert(op.target, op);
+            self.refresh(op.target);
+        }
+        Ok(Outcome::Applied)
+    }
+    fn refresh(&mut self, id: u128) {
+        self.projected.remove(&id);
+        if let Some(base) = self.strokes.get(&id) {
+            match self.winners.get(&id) {
+                Some(op) if !op.visible => {}
+                Some(op) => {
+                    self.projected.insert(id, op.project(base));
+                }
+                None => {
+                    self.projected.insert(id, base.clone());
+                }
+            }
+        }
     }
 }
 

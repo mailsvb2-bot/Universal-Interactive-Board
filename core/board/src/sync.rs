@@ -39,16 +39,25 @@ impl SyncSession {
     }
 
     pub fn send_stroke(&mut self, board: &JournaledBoard, id: u128) -> Result<Vec<u8>, SyncError> {
-        let stroke = board.board().stroke(id).ok_or(SyncError::UnknownStroke)?;
         if self.in_flight.len() >= MAX_IN_FLIGHT && !self.in_flight.contains(&id) {
             return Err(SyncError::Backpressure);
         }
-        let bytes = Message::Stroke {
-            room: self.room,
-            stroke: stroke.clone(),
-        }
-        .encode()
-        .map_err(SyncError::Codec)?;
+        let message = if let Some(edit) = board.board().edit(id) {
+            Message::Edit {
+                room: self.room,
+                edit: *edit,
+            }
+        } else {
+            Message::Stroke {
+                room: self.room,
+                stroke: board
+                    .board()
+                    .stroke(id)
+                    .ok_or(SyncError::UnknownStroke)?
+                    .clone(),
+            }
+        };
+        let bytes = message.encode().map_err(SyncError::Codec)?;
         self.in_flight.insert(id);
         Ok(bytes)
     }
@@ -79,6 +88,23 @@ impl SyncSession {
         message: Message,
     ) -> Result<Option<Vec<u8>>, SyncError> {
         match message {
+            Message::Edit { room, edit } => {
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.peer_can_write {
+                    return Err(SyncError::ReadOnly);
+                }
+                board.commit_edit(edit).map_err(SyncError::Journal)?;
+                Ok(Some(
+                    Message::DurableAck {
+                        room,
+                        stroke_id: edit.id,
+                    }
+                    .encode()
+                    .map_err(SyncError::Codec)?,
+                ))
+            }
             Message::Stroke { room, stroke } => {
                 if room != self.room {
                     return Err(SyncError::WrongRoom);

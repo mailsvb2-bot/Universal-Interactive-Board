@@ -73,7 +73,7 @@ export class RoomConnection {
       await this.pump();return;
     }
     if(kind>=3&&kind<=5){this.preview(data);return;}
-    if(kind!==1)throw new Error("Packet");
+    if(kind!==1&&kind!==6)throw new Error("Packet");
     await this.receive(data);
     if(this.ws!==ws||this.generation!==generation)return;
     this.confirmed.add(id(data));

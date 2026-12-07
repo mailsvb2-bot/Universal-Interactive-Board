@@ -276,7 +276,7 @@ impl Gateway {
                                         state.broadcast(grant.peer, &cancel);
                                     }
                                 }
-                                Message::DurableAck { .. } => {}
+                                Message::DurableAck { .. } | Message::Edit { .. } => {}
                             }
                             response
                         };

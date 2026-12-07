@@ -1,6 +1,7 @@
 //! Local single-owner journal. A successful commit is acknowledged only after sync_all.
 //! Incomplete tails are reported and retained until explicit recovery approval.
-use crate::protocol::{decode, encode, HEADER, MAX_RECORD};
+use crate::edit::Edit;
+use crate::protocol::{decode, decode_edit, encode, encode_edit, HEADER, MAX_RECORD};
 use crate::{ApplyError, Board, Outcome, Stroke};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -89,9 +90,15 @@ impl JournaledBoard {
                 if crc32(&payload) != checksum {
                     return Err(JournalError::InvalidRecord);
                 }
-                board
-                    .apply_stroke(decode(&payload).map_err(|_| JournalError::InvalidRecord)?)
-                    .map_err(JournalError::Document)?;
+                if payload.len() == 57 {
+                    board
+                        .apply_edit(decode_edit(&payload).map_err(|_| JournalError::InvalidRecord)?)
+                        .map_err(JournalError::Document)?;
+                } else {
+                    board
+                        .apply_stroke(decode(&payload).map_err(|_| JournalError::InvalidRecord)?)
+                        .map_err(JournalError::Document)?;
+                }
                 remaining -= 8 + len as u64;
             }
         }
@@ -122,15 +129,35 @@ impl JournaledBoard {
         {
             return Ok(Outcome::Duplicate);
         }
-        let payload = encode(&stroke);
+        self.append_record(&encode(&stroke))?;
+        self.board
+            .apply_stroke(stroke)
+            .map_err(JournalError::Document)
+    }
+    pub fn commit_edit(&mut self, edit: Edit) -> Result<Outcome, JournalError> {
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        if self
+            .board
+            .validate_edit(edit)
+            .map_err(JournalError::Document)?
+            == Outcome::Duplicate
+        {
+            return Ok(Outcome::Duplicate);
+        }
+        self.append_record(&encode_edit(edit).map_err(|_| JournalError::InvalidRecord)?)?;
+        self.board.apply_edit(edit).map_err(JournalError::Document)
+    }
+    fn append_record(&mut self, payload: &[u8]) -> Result<(), JournalError> {
         let size = 8 + payload.len() as u64;
         if self.bytes + size > MAX_FILE {
             return Err(JournalError::Capacity);
         }
         let mut frame = Vec::with_capacity(size as usize);
         frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&crc32(&payload).to_le_bytes());
-        frame.extend_from_slice(&payload);
+        frame.extend_from_slice(&crc32(payload).to_le_bytes());
+        frame.extend_from_slice(payload);
         if let Err(error) = self
             .file
             .seek(SeekFrom::Start(self.bytes))
@@ -141,9 +168,7 @@ impl JournaledBoard {
             return Err(JournalError::Io(error));
         }
         self.bytes += size;
-        self.board
-            .apply_stroke(stroke)
-            .map_err(JournalError::Document)
+        Ok(())
     }
 }
 

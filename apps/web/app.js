@@ -62,9 +62,39 @@ try{
     return true;
   }
   function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
+  let editMode=null,selected=null;
+  const undo=[],redo=[];
+  const updateEditControls=()=>{
+    for(const id of ["erase-mode","select-mode","move-left","move-right","move-up","move-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||connection.role==="viewer";
+    el("erase-mode").setAttribute("aria-pressed",String(editMode==="erase"));
+    el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
+  };
+  async function edit(target,next,record=true){
+    if(!target||saving||importing||active!==null||connection.role==="viewer")return false;
+    const before=bridge.objectState(target);if(!before)return false;
+    saving=true;updateEditControls();
+    try{
+      const packet=bridge.prepareEdit(target,next.visible,next.dx,next.dy);
+      await persist(db,packet);bridge.confirmEdit();known.add(key(packet));renderer.invalidate();
+      if(record){undo.push({target,before,after:next});redo.length=0;if(undo.length>256)undo.shift();}
+      void connection.pump().catch(()=>connection.close());report("Изменение сохранено");return true;
+    }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
+    finally{saving=false;updateEditControls();}
+  }
+  for(const [id,mode] of [["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;updateEditControls();report(editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
+  for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
+  el("undo-edit").onclick=async()=>{const item=undo.at(-1);if(item&&await edit(item.target,item.before,false)){undo.pop();redo.push(item);}};
+  el("redo-edit").onclick=async()=>{const item=redo.at(-1);if(item&&await edit(item.target,item.after,false)){redo.pop();undo.push(item);}};
+  updateEditControls();
   canvas.addEventListener("pointerdown",e=>{
     if(active!==null||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
+    if(editMode){
+      selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);
+      if(selected&&editMode==="erase"){const state=bridge.objectState(selected);void edit(selected,{...state,visible:false});}
+      else report(selected?"Объект выбран. Используйте стрелки перемещения.":"Объект не найден");
+      return;
+    }
     const color=(parseInt(el("color").value.slice(1),16)*256+255)>>>0;
     const selected=el("device").value;
     const device=selected==="auto"?(e.pointerType==="pen"?1:e.pointerType==="mouse"?2:0):Number(selected);

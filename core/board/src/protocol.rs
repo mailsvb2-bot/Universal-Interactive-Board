@@ -1,4 +1,5 @@
 //! Versioned, bounded stroke messages shared by storage and transport.
+use crate::edit::Edit;
 use crate::{Point, Stroke, MAX_POINTS};
 
 pub(crate) const HEADER: usize = 32;
@@ -15,6 +16,10 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
+    Edit {
+        room: u128,
+        edit: Edit,
+    },
     Stroke {
         room: u128,
         stroke: Stroke,
@@ -42,6 +47,7 @@ pub enum Message {
 impl Message {
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         let (kind, room) = match self {
+            Self::Edit { room, .. } => (6, *room),
             Self::Stroke { room, .. } => (1, *room),
             Self::DurableAck { room, .. } => (2, *room),
             Self::Begin { room, .. } => (3, *room),
@@ -54,6 +60,7 @@ impl Message {
         let mut bytes = vec![VERSION, kind];
         bytes.extend_from_slice(&room.to_le_bytes());
         match self {
+            Self::Edit { edit, .. } => bytes.extend_from_slice(&encode_edit(*edit)?),
             Self::Stroke { stroke, .. } | Self::Begin { stroke, .. } => {
                 if stroke.id == 0 || stroke.points.is_empty() || stroke.points.len() > MAX_POINTS {
                     return Err(CodecError::InvalidRecord);
@@ -102,6 +109,10 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
+            6 => Ok(Self::Edit {
+                room,
+                edit: decode_edit(payload)?,
+            }),
             1 | 3 => {
                 let stroke = decode(payload)?;
                 if stroke.id == 0 {
@@ -189,4 +200,37 @@ pub(crate) fn decode(data: &[u8]) -> Result<Stroke, CodecError> {
         width: f64::from_le_bytes(data[20..28].try_into().unwrap()),
         points,
     })
+}
+
+pub(crate) fn encode_edit(edit: Edit) -> Result<Vec<u8>, CodecError> {
+    if !edit.valid() {
+        return Err(CodecError::InvalidRecord);
+    }
+    let mut b = Vec::with_capacity(57);
+    b.extend_from_slice(&edit.id.to_le_bytes());
+    b.extend_from_slice(&edit.target.to_le_bytes());
+    b.extend_from_slice(&edit.clock.to_le_bytes());
+    b.push(u8::from(edit.visible));
+    b.extend_from_slice(&edit.translation.x.to_le_bytes());
+    b.extend_from_slice(&edit.translation.y.to_le_bytes());
+    Ok(b)
+}
+pub(crate) fn decode_edit(b: &[u8]) -> Result<Edit, CodecError> {
+    if b.len() != 57 || b[40] > 1 {
+        return Err(CodecError::InvalidRecord);
+    }
+    let edit = Edit {
+        id: u128::from_le_bytes(b[..16].try_into().unwrap()),
+        target: u128::from_le_bytes(b[16..32].try_into().unwrap()),
+        clock: u64::from_le_bytes(b[32..40].try_into().unwrap()),
+        visible: b[40] == 1,
+        translation: Point {
+            x: f64::from_le_bytes(b[41..49].try_into().unwrap()),
+            y: f64::from_le_bytes(b[49..57].try_into().unwrap()),
+        },
+    };
+    if !edit.valid() {
+        return Err(CodecError::InvalidRecord);
+    }
+    Ok(edit)
 }
