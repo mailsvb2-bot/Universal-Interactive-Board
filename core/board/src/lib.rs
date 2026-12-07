@@ -247,6 +247,19 @@ impl Board {
     /// The original segment index is stable across transforms and replay.
     /// Split only the display projection; no synthetic durable objects or IDs.
     pub fn fragments(&self, id: u128, offset: Point) -> Vec<Stroke> {
+        self.fragments_excluding(id, offset, &[])
+    }
+
+    /// The gesture's sorted hit list affects rendering only; it never
+    /// changes durable visibility or field versions before commit.
+    pub fn fragments_excluding(
+        &self,
+        id: u128,
+        offset: Point,
+        hits: &[(u128, u32)],
+    ) -> Vec<Stroke> {
+        let visible =
+            |index| self.segment_visible(id, index) && hits.binary_search(&(id, index)).is_err();
         let Some(base) = self.strokes.get(&id) else {
             return Vec::new();
         };
@@ -262,16 +275,12 @@ impl Board {
         op.translation.y = (op.translation.y + offset.y).clamp(-1e6, 1e6);
         let stroke = op.project(base);
         if stroke.points.len() == 1 {
-            return if self.segment_visible(id, 0) {
-                vec![stroke]
-            } else {
-                Vec::new()
-            };
+            return if visible(0) { vec![stroke] } else { Vec::new() };
         }
         let mut out = Vec::new();
         let mut start = None;
         for i in 0..stroke.points.len() - 1 {
-            if self.segment_visible(id, i as u32) {
+            if visible(i as u32) {
                 start.get_or_insert(i);
             } else if let Some(first) = start.take() {
                 out.push(Stroke {
@@ -291,6 +300,27 @@ impl Board {
             });
         }
         out
+    }
+
+    /// Rebuild only touched objects; untouched objects retain canonical
+    /// projection and draw order. The returned list is a transient view.
+    pub fn eraser_projection(&self, hits: &[(u128, u32)]) -> Vec<Stroke> {
+        let mut output = Vec::new();
+        let mut previous = None;
+        for (&(_, id, _), fragment) in &self.projected {
+            let touched = hits
+                .binary_search_by_key(&id, |(target, _)| *target)
+                .is_ok();
+            if touched {
+                if previous != Some(id) {
+                    output.extend(self.fragments_excluding(id, Point { x: 0., y: 0. }, hits));
+                }
+            } else {
+                output.push(fragment.clone());
+            }
+            previous = Some(id);
+        }
+        output
     }
 
     pub fn nearest_segment(&self, x: f64, y: f64, radius: f64) -> Option<(u128, u32)> {

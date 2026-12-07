@@ -39,7 +39,7 @@ export class Renderer {
     if(this.dirty){
       this.committed.width=canvas.width;this.committed.height=canvas.height;
       const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,0,0);
-      for(let i=0;i<bridge.count();i++)drawPacket(cache,bridge.render(i),scale);
+      for(let i=0,n=bridge.displayCount();i<n;i++)drawPacket(cache,bridge.renderDisplay(i),scale);
       this.dirty=false;
     }
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(this.committed,0,0);
