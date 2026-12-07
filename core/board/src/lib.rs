@@ -5,6 +5,8 @@ pub mod coordinates;
 pub mod ink;
 pub mod input;
 pub mod journal;
+pub mod protocol;
+pub mod sync;
 
 pub const MAX_POINTS: usize = 16_384;
 pub const MAX_STROKES: usize = 10_000;
@@ -81,6 +83,10 @@ impl Board {
         self.total_points += stroke.points.len();
         self.strokes.insert(stroke.id, stroke);
         Ok(Outcome::Applied)
+    }
+
+    pub fn stroke(&self, id: u128) -> Option<&Stroke> {
+        self.strokes.get(&id)
     }
 
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {

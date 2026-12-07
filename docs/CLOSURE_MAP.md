@@ -5,8 +5,8 @@
 | Complete stroke validation and deduplication | P0 | Rust implementation, unit tests; CI 47790434590 green | Partial |
 | Input sampling, filtering, calibration, coordinate mapping | P0 | Pointer lifecycle, viewport, final ink filter | Partial; calibration/device adapters open |
 | Browser/mobile/desktop rendering | P0 | None | Open |
-| Secure LAN pairing and synchronization | P0 | None | Open |
-| Durable journal, recovery and ACK | P0 | Versioned CRC frames, sync_all before local commit, replay, fail-closed | Partial; OS file lock and explicit incomplete-tail recovery implemented; CI pending; parent directory durability, partial magic recovery and remote ACK open |
+| Secure LAN pairing and synchronization | P0 | Versioned stroke/ACK codec, room/write gate, bounded in-flight set, durable receive and retry | Partial; authenticated session/transport, persistent reconciliation, streaming preview and device tests open |
+| Durable journal, recovery and ACK | P0 | Versioned CRC frames, sync_all before local commit, replay, fail-closed | Partial; OS file lock and explicit incomplete-tail recovery tested in CI 47795775337; protocol durable ACK added; new CI pending; parent directory durability and partial magic recovery open |
 | Resource governor and local diagnostics | P0 | None | Open |
 | Zero-cloud and thermal device acceptance | P0 | None | Open |
 | Other P1/P2 modules | P1/P2 | None | Open |
