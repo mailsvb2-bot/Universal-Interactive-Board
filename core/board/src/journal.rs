@@ -148,7 +148,9 @@ fn decode(data: &[u8]) -> Result<Stroke, JournalError> {
         return Err(JournalError::InvalidRecord);
     }
     let points = data[HEADER..]
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .map(|pair| Point {
             x: f64::from_le_bytes(pair[..8].try_into().unwrap()),
             y: f64::from_le_bytes(pair[8..].try_into().unwrap()),
