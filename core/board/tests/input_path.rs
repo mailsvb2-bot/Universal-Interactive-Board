@@ -30,7 +30,9 @@ fn scaled_input_commits_through_document_owner() {
     input.append(sample(1, 15.0, 10.0, 2)).unwrap();
     assert_eq!(board.board().strokes().count(), 0);
     assert_eq!(
-        input.finish(1, InkProfile::new(0.0).unwrap(), &mut board).unwrap(),
+        input
+            .finish(1, InkProfile::new(0.0).unwrap(), &mut board)
+            .unwrap(),
         Outcome::Applied
     );
     assert_eq!(
