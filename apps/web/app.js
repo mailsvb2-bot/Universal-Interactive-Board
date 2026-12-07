@@ -20,7 +20,8 @@ try{
     previousRole=previous.role==="editor"?"editor":"viewer";
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  const bridge=await BoardBridge.load(), db=await openStorage(boardId&&!boardOwner?boardId:null);
+  const bridge=await BoardBridge.load();
+  let db=await openStorage(boardId);
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
@@ -78,7 +79,7 @@ try{
   if(boardId&&!boardOwner)connection.role=previousRole??"viewer";
   if(fragment&&!boardId)el("pair").value=fragment;
   el("connect").onclick=()=>{try{if(boardId)throw new Error("Отсканируйте новое приглашение");joinRoom(el("pair").value.trim());}catch(error){el("network-status").textContent=error.message;}};
-  el("disconnect").onclick=()=>{connection.close();remember(false);el("network-status").textContent="Локально";};
+  el("disconnect").onclick=()=>{const role=connection.role;connection.close();if(boardId&&!boardOwner)connection.role=role??"viewer";remember(false);updateEditControls();el("network-status").textContent="Локально";};
   const dialog=el("pair-dialog");
   let inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
   function clearInvite(){
@@ -93,11 +94,25 @@ try{
   }
   let creating=null;
   async function createBoard(){
-    const data=await boardRequest("");
-    if(!validSecret(data.board)||!validSecret(data.token)||!data.invite)throw new Error("Некорректный сеанс");
-    boardId=data.board;boardOwner=true;
-    connection.connect(data.token);remember();
-    return data.invite;
+    if(active!==null||saving||importing||erasing||drag)throw new Error("Сначала завершите редактирование");
+    if(!connection.stopped)throw new Error("Сначала отключитесь от текущей доски");
+    importing=true;updateEditControls();
+    let nextDb=null;
+    try{
+      const data=await boardRequest("");
+      if(!validSecret(data.board)||!validSecret(data.token)||!data.invite)throw new Error("Некорректный сеанс");
+      // Copy the current local drawing and undo history in a single transaction
+      // before publishing the new board identity or opening its transport.
+      nextDb=await openStorage(data.board);
+      await persistBatch(nextDb,packetCache,history);
+      const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
+      boardId=data.board;boardOwner=true;
+      remember();
+      connection.connect(data.token);
+      return data.invite;
+    }finally{
+      nextDb?.close();importing=false;notifyWrites();updateEditControls();
+    }
   }
   async function issue(role){
     let result;
