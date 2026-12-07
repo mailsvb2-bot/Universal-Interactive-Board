@@ -58,7 +58,11 @@ fn exclusive_owner_and_explicit_tail_recovery() {
     assert_eq!(recovered.commit(stroke(2)).unwrap(), Outcome::Applied);
     drop(recovered);
     assert_eq!(
-        JournaledBoard::open(&path).unwrap().board().strokes().count(),
+        JournaledBoard::open(&path)
+            .unwrap()
+            .board()
+            .strokes()
+            .count(),
         2
     );
 }
