@@ -24,7 +24,17 @@
 <button id="segment-mode">Ластик сегментов</button><button id="erase-mode">Ластик объектов</button><button id="select-mode">Выделить</button><button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button><button id="undo-edit">Отмена</button><button id="redo-edit">Повтор</button>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
+<button id="pair-create" type="button" class="primary">Подключить устройство · QR</button>
 <label>Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><span id="network-status" role="status">Локально</span></section>
+<dialog id="pair-dialog" aria-labelledby="pair-title">
+<h2 id="pair-title">Подключение устройства</h2>
+<p>Создайте одноразовое приглашение. Для этой частной доски требуется ключ владельца.</p>
+<label>Ключ владельца <input id="owner-key" type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
+<div class="pair-actions"><button id="pair-phone" class="primary">Смартфон · рисование</button><button id="pair-screen">Экран · просмотр</button></div>
+<p id="pair-feedback" role="status"></p>
+<div id="pair-result" hidden><canvas id="pair-qr" width="300" height="300" aria-label="QR-код приглашения"></canvas><p>Откройте камеру другого устройства и отсканируйте код.</p><p id="pair-expiry"></p><button id="pair-copy">Копировать ссылку</button><button id="pair-self">Подключить этот компьютер как экран</button></div>
+<button id="pair-close">Закрыть</button>
+</dialog>
 <main><canvas id="board" aria-label="Область рисования"></canvas></main>
 <footer>Локальная доска · без обязательного облака · защищённое сопряжение по приглашению</footer>
 <script type="module" src="./app.js"></script>

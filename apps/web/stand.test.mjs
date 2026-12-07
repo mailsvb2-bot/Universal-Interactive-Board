@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
-import {readFile,mkdtemp,rm} from "node:fs/promises";
+import {readFile,mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {randomBytes} from "node:crypto";
 import {BoardBridge} from "./bridge.js";
 const dir=await mkdtemp(join(tmpdir(),"uib-stand-"));
 const cert=join(dir,"cert.pem"),key=join(dir,"key.pem");
@@ -12,7 +13,9 @@ assert.equal((await once(openssl,"exit"))[0],0);
 const port=process.env.UIB_STAND_PORT??"18443";
 const origin="https://127.0.0.1:"+port;
 const binary=process.env.UIB_HOST_BINARY??"target/debug/uib-browser-host";
-const host=spawn(binary,["127.0.0.1:"+port,origin,cert,key,join(dir,"room"),"dist/web"]);
+const ownerKey=randomBytes(32).toString("hex"),ownerFile=join(dir,"owner-key");
+await writeFile(ownerFile,ownerKey,{mode:0o600});
+const host=spawn(binary,["127.0.0.1:"+port,origin,cert,key,join(dir,"room"),"dist/web"],{env:{...process.env,UIB_OWNER_KEY_FILE:ownerFile}});
 const clients=[];
 let output="";
 host.stdout.on("data",b=>output+=b);
@@ -34,8 +37,22 @@ try {
     await Promise.race([once(ws,"open"),once(ws,"error").then(()=>{throw new Error("WSS handshake failed");}),new Promise((_,reject)=>setTimeout(()=>reject(new Error("WSS timeout")),5000))]);ws.send(token);
     return {ws,inbox,next:()=>waitFor(()=>inbox.shift())};
   }
-  host.stdin.write("editor\nviewer\n");
-  const tokens=await waitFor(()=>{const m=[...output.matchAll(/#pair=([0-9a-f]{64})/g)];return m.length===2?m.map(x=>x[1]):null;});
+  async function issue(role,key=ownerKey,requestOrigin=origin){
+    return fetch(origin+"/operator/invite/"+role,{dispatcher,method:"POST",headers:{origin:requestOrigin,authorization:"Bearer "+key}});
+  }
+  assert.equal((await issue("editor","0".repeat(64))).status,401);
+  assert.equal((await issue("editor",ownerKey,"https://wrong.example")).status,403);
+  const responses=await Promise.all([issue("editor"),issue("viewer")]);
+  const invitations=[];
+  for(const response of responses){
+    assert.equal(response.status,200);assert.equal(response.headers.get("cache-control"),"no-store");
+    const result=await response.json();assert.equal(result.ttl,120);
+    assert.equal(result.modules.length,result.width*result.width);
+    assert.match(result.modules,/^[01]+$/);
+    const url=new URL(result.url);assert.equal(url.origin,origin);
+    assert.match(url.hash,/^#pair=[0-9a-f]{64}$/);invitations.push(url.hash.slice(6));
+  }
+  const tokens=invitations;
   const editor=await connect(tokens[0]),viewer=await connect(tokens[1]);
   const editorResume=await editor.next(),viewerResume=await viewer.next();
   assert.match(editorResume,/^resume:[0-9a-f]{64}$/);assert.match(viewerResume,/^resume:[0-9a-f]{64}$/);
@@ -109,10 +126,12 @@ try {
   viewer.ws.send("replay");const receivedCut=await viewer.next();target.restore(receivedCut);
   assert.deepEqual(receivedCut,cut);assert.equal(target.segmentVisible(selected,0),false);
   viewer.ws.send(cutAck);assert.equal(await viewer.next(),"replay-end");
+  const reused=await connect(tokens[0]);await waitFor(()=>reused.ws.readyState===3);
   const old=await connect(editorResume);
   await waitFor(()=>old.ws.readyState===3);
   resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);
   const revoked=await connect(rotated);await waitFor(()=>revoked.ws.readyState===3);
+  console.log("STAND_OK authenticated QR issuance, role separation, one-time redemption, unauthorized and wrong-origin rejection");
   console.log("STAND_OK reconnect, credential rotation, stale-token rejection, explicit leave, idempotent replay;");
   console.log("STAND_OK live BEGIN/UPDATE before commit, CANCEL, disconnect cleanup, durable ACK");
   for(const client of clients)client.close();

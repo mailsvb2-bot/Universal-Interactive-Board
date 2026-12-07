@@ -623,6 +623,7 @@ name = "uib-browser-host"
 version = "0.1.0"
 dependencies = [
  "qrcode",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "tungstenite",

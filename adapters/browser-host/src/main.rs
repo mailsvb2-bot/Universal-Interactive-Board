@@ -1,4 +1,6 @@
 //! Explicitly launched HTTPS room stand. No public bind or plaintext fallback.
+mod operator;
+
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::{
     fs,
@@ -61,6 +63,7 @@ fn serve(
     config: Arc<ServerConfig>,
     gateway: Arc<Gateway>,
     assets: PathBuf,
+    owner: Option<Arc<operator::Owner>>,
 ) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(30)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -78,9 +81,7 @@ fn serve(
     let request = std::str::from_utf8(&header)?;
     let line = request.lines().next().ok_or("missing request")?;
     if line == "GET /room HTTP/1.1" {
-        stream
-            .sock
-            .set_read_timeout(Some(Duration::from_millis(16)))?;
+        stream.sock.set_read_timeout(Some(Duration::from_secs(5)))?;
         return gateway
             .serve(
                 Prefixed {
@@ -95,6 +96,9 @@ fn serve(
                 },
             )
             .map_err(|e| format!("{e:?}").into());
+    }
+    if line.starts_with("POST /operator/") {
+        return operator::serve(&mut stream, request, &gateway, owner.as_deref());
     }
     let (name, mime) = match line {
         "GET / HTTP/1.1" | "GET /index.html HTTP/1.1" => ("index.html", "text/html; charset=utf-8"),
@@ -145,6 +149,10 @@ fn main() -> Result<()> {
     )
     .map_err(|e| format!("{e:?}"))?;
     let gateway = Arc::new(Gateway::new(room, args[2].clone()).map_err(|e| format!("{e:?}"))?);
+    let owner = std::env::var_os("UIB_OWNER_KEY_FILE")
+        .map(operator::Owner::load)
+        .transpose()?
+        .map(Arc::new);
     let listener = TcpListener::bind(addr)?;
     let assets = PathBuf::from(&args[6]);
     // Operator issues new invitations on stdin; secrets never enter URLs sent to the server.
@@ -198,9 +206,10 @@ fn main() -> Result<()> {
         let config = config.clone();
         let gateway = gateway.clone();
         let assets = assets.clone();
+        let owner = owner.clone();
         std::thread::spawn(move || {
             let _slot = slot;
-            let _ = serve(socket, config, gateway, assets);
+            let _ = serve(socket, config, gateway, assets, owner);
         });
     }
     Ok(())
