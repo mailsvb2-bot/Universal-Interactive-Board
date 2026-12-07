@@ -12,6 +12,7 @@ pub enum SyncError {
     WrongRoom,
     ReadOnly,
     UnexpectedAck,
+    UnexpectedMessage,
     UnknownStroke,
     Backpressure,
     Codec(CodecError),
@@ -61,7 +62,15 @@ impl SyncSession {
         board: &mut JournaledBoard,
         bytes: &[u8],
     ) -> Result<Option<Vec<u8>>, SyncError> {
-        match Message::decode(bytes).map_err(SyncError::Codec)? {
+        self.receive_message(board, Message::decode(bytes).map_err(SyncError::Codec)?)
+    }
+
+    pub(crate) fn receive_message(
+        &mut self,
+        board: &mut JournaledBoard,
+        message: Message,
+    ) -> Result<Option<Vec<u8>>, SyncError> {
+        match message {
             Message::Stroke { room, stroke } => {
                 if room != self.room {
                     return Err(SyncError::WrongRoom);
@@ -83,6 +92,7 @@ impl SyncSession {
                 }
                 Ok(None)
             }
+            _ => Err(SyncError::UnexpectedMessage),
         }
     }
 }
