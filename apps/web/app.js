@@ -15,6 +15,8 @@ try{
   for(const p of await listPackets(db))known.add(key(p));
   const connection=new RoomConnection({
     packets:()=>listPackets(db),
+    preview:packet=>{bridge.receivePreview(packet);renderer.request();},
+    resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;},
     receive:async packet=>{
       bridge.validate(packet);
@@ -34,13 +36,21 @@ try{
   report("Готово · локальное хранение");
   const tools=()=>{el("retry").disabled=!failed||saving;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const pos=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top,time:e.timeStamp};};
+  let streaming=false;
+  function streamPreview(){
+    if(!streaming)return;
+    for(let packet; (packet=bridge.nextPreview());){
+      if(!connection.sendPreview(packet)){const cancel=bridge.cancelPreview();if(cancel)connection.sendPreview(cancel);streaming=false;break;}
+    }
+  }
   function flush(){
     flushScheduled=false;
     if(active===null||!queue.length)return true;
     const batch=queue.splice(0,queue.length);
     const n=bridge.append(active,batch);
     renderer.request();
-    if(n!==batch.length){failed=true;tools();report("Часть координат отклонена. Отмените штрих.");el("retry").disabled=true;return false;}
+    if(n!==batch.length){if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}failed=true;tools();report("Часть координат отклонена. Отмените штрих.");el("retry").disabled=true;return false;}
+    streamPreview();
     return true;
   }
   function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
@@ -49,7 +59,7 @@ try{
     e.preventDefault();const p=pos(e);
     const color=(parseInt(el("color").value.slice(1),16)*256+255)>>>0;
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
-    active=e.pointerId;canvas.setPointerCapture(active);tools();renderer.request();
+    active=e.pointerId;streaming=connection.paired&&connection.editor;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
   });
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed)return;
@@ -62,13 +72,14 @@ try{
     saving=true;failed=false;tools();report("Сохранение…");
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
-      await persist(db,packet);bridge.confirm();known.add(key(packet));active=null;void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
+      await persist(db,packet);bridge.confirm();streaming=false;known.add(key(packet));active=null;void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();}
   }
   canvas.addEventListener("pointerup",e=>{if(e.pointerId===active&&!saving&&!failed){queue.push(pos(e));void save();}});
   function cancel(){
     if(active===null||saving)return;
+    if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}
     queue=[];bridge.abort();bridge.cancel(active);active=null;failed=false;renderer.request();tools();report("Штрих отменён");
   }
   canvas.addEventListener("pointercancel",e=>{if(e.pointerId===active)cancel();});

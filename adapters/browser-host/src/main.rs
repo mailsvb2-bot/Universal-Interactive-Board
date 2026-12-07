@@ -78,11 +78,22 @@ fn serve(
     let request = std::str::from_utf8(&header)?;
     let line = request.lines().next().ok_or("missing request")?;
     if line == "GET /room HTTP/1.1" {
+        stream
+            .sock
+            .set_read_timeout(Some(Duration::from_millis(16)))?;
         return gateway
-            .serve(Prefixed {
-                prefix: io::Cursor::new(header),
-                stream,
-            })
+            .serve(
+                Prefixed {
+                    prefix: io::Cursor::new(header),
+                    stream,
+                },
+                |stream| {
+                    stream
+                        .stream
+                        .sock
+                        .set_read_timeout(Some(Duration::from_millis(16)))
+                },
+            )
             .map_err(|e| format!("{e:?}").into());
     }
     let (name, mime) = match line {
