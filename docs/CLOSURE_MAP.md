@@ -14,3 +14,5 @@ Stop condition: physical phone-to-PC acceptance, secure pairing, durable operati
 RoomRuntime connects InputEngine, Session, Previews, SyncSession and JournaledBoard. Grants are in-process authorization records, not network credentials. Stream framing does not establish authentication or encryption; no raw network listener is exposed.
 
 Replay uses the existing immutable durable stroke set. A fresh grant replays from scratch; duplicate commits are safe. ACK knowledge is volatile and no global convergence is claimed. Thermal policy suppresses optional remote previews but never discards durable operations. No actual thermal measurements are inferred.
+
+Native LAN adapter: TLS 1.3, explicit private/local endpoint, certificate supplied out of band, random single-use invitation and lease, existing RoomRuntime protocol and durable ACK. No discovery, QR UI, persistent trusted identity, client certificate or browser adapter yet. Blocking prototype; device and denial-of-service acceptance remain open.
