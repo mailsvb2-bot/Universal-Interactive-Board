@@ -104,3 +104,26 @@ test("canonical transform, layer ordering and legacy edit compatibility",async()
   assert(b.begin(2,100,100,3,0xff0000ff,2,1));const second=b.prepare(2,0);b.confirm();
   assert.deepEqual(b.render(0),second);assert.equal(b.count(),2);
 });
+
+test("segment erasure and field-level conflict convergence",async()=>{
+  const b=await board(),a=await board(),c=await board();
+  assert(b.begin(1,0,10,1,0x112233ff,2,1));
+  assert.equal(b.append(1,[{x:10,y:10,time:2},{x:20,y:10,time:3},{x:30,y:10,time:4}]),3);
+  const stroke=b.prepare(1,0);b.confirm();a.restore(stroke);c.restore(stroke);
+  const hit=b.selectSegment(15,10,1);assert.equal(hit.segment,1);
+  const target=hit.target,state=b.objectState(target);
+  const erase=b.prepareMasked(target,{...state,visible:false},32,1);b.confirmEdit();
+  assert.equal(b.count(),2);assert.equal(b.selectSegment(15,10,1),null);
+  const move=a.prepareMasked(target,{...state,dx:50},2);a.confirmEdit();
+  const rotate=c.prepareMasked(target,{...state,rotation:90},8);c.confirmEdit();
+  for(const p of [rotate,move])b.restore(p);
+  for(const p of [erase,rotate])a.restore(p);
+  for(const p of [move,erase])c.restore(p);
+  assert.deepEqual(b.objectState(target),a.objectState(target));assert.deepEqual(a.objectState(target),c.objectState(target));
+  assert.equal(b.objectState(target).dx,50);assert.equal(b.objectState(target).rotation,90);
+  assert.equal(b.count(),2);assert.deepEqual(b.render(0),a.render(0));assert.deepEqual(a.render(1),c.render(1));
+  const restore=b.prepareMasked(target,{...b.objectState(target),visible:true},32,1);b.confirmEdit();
+  assert.equal(b.count(),1);assert.equal(b.objectState(target).rotation,90);
+  const late=await board();for(const p of [restore,move,erase,rotate,stroke])late.restore(p);
+  assert.deepEqual(late.render(0),b.render(0));
+});

@@ -454,33 +454,7 @@ pub extern "C" fn select_object(x: f64, y: f64, radius: f64) -> i32 {
         if !x.is_finite() || !y.is_finite() || !(0.1..=1000.).contains(&radius) {
             return -1;
         }
-        let hit = state
-            .board
-            .strokes()
-            .filter_map(|s| {
-                let distance = |p: Point| (p.x - x).hypot(p.y - y);
-                let mut d = distance(s.points[0]);
-                for pair in s.points.windows(2) {
-                    let a = pair[0];
-                    let b = pair[1];
-                    let dx = b.x - a.x;
-                    let dy = b.y - a.y;
-                    let norm = dx * dx + dy * dy;
-                    let t = if norm == 0. {
-                        0.
-                    } else {
-                        ((x - a.x) * dx + (y - a.y) * dy) / norm
-                    }
-                    .clamp(0., 1.);
-                    d = d.min(distance(Point {
-                        x: a.x + t * dx,
-                        y: a.y + t * dy,
-                    }));
-                }
-                (d <= radius + s.width * 0.5).then_some((d, s.id))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let Some((_, id)) = hit else {
+        let Some((id, _)) = state.board.nearest_segment(x, y, radius) else {
             return 0;
         };
         state.buffer = id.to_le_bytes().to_vec();
@@ -522,16 +496,53 @@ pub extern "C" fn prepare_transform(
     rotation: f64,
     layer: i32,
 ) -> i32 {
+    prepare_masked_edit(
+        id_hi,
+        id_lo,
+        target_hi,
+        target_lo,
+        visible,
+        dx,
+        dy,
+        scale,
+        rotation,
+        layer,
+        uib_board::edit::PROPERTIES as u32,
+        0,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_masked_edit(
+    id_hi: u64,
+    id_lo: u64,
+    target_hi: u64,
+    target_lo: u64,
+    visible: u32,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    rotation: f64,
+    layer: i32,
+    mask: u32,
+    segment: u32,
+) -> i32 {
     STATE.with_borrow_mut(|state| {
         if state.staged.is_some()
             || state.staged_edit.is_some()
             || state.input.preview().is_some()
             || visible > 1
+            || mask > 255
         {
             return -1;
         }
         let target = (u128::from(target_hi) << 64) | u128::from(target_lo);
-        if state.board.stroke(target).is_none() {
+        let Some(base) = state.board.stroke(target) else {
+            return -1;
+        };
+        if mask == u32::from(uib_board::edit::SEGMENT)
+            && segment as usize >= base.points.len().saturating_sub(1).max(1)
+        {
             return -1;
         }
         let clock = state.board.edits().map(|e| e.clock).max().unwrap_or(0);
@@ -547,6 +558,8 @@ pub extern "C" fn prepare_transform(
             scale,
             rotation,
             layer,
+            mask: mask as u8,
+            segment,
         };
         if state.board.validate_edit(edit).is_err() {
             return -1;
@@ -602,37 +615,49 @@ pub extern "C" fn object_state(hi: u64, lo: u64) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn render_object(hi: u64, lo: u64, dx: f64, dy: f64) -> i32 {
+    render_fragment(hi, lo, dx, dy, 0)
+}
+
+#[no_mangle]
+pub extern "C" fn render_fragment(hi: u64, lo: u64, dx: f64, dy: f64, index: u32) -> i32 {
     STATE.with_borrow_mut(|state| {
-        let id = (u128::from(hi) << 64) | u128::from(lo);
         if !dx.is_finite() || !dy.is_finite() {
             return -1;
         }
-        let Some(base) = state.board.stroke(id) else {
+        let id = (u128::from(hi) << 64) | u128::from(lo);
+        let Some(stroke) = state
+            .board
+            .fragments(id, Point { x: dx, y: dy })
+            .into_iter()
+            .nth(index as usize)
+        else {
             return 0;
         };
-        let mut op = state.board.winner(id).unwrap_or(uib_board::edit::Edit {
-            id: 1,
-            target: id,
-            clock: 1,
-            visible: true,
-            translation: Point { x: 0., y: 0. },
-            scale: 1.,
-            rotation: 0.,
-            layer: 0,
-        });
-        if !op.visible {
-            return 0;
-        }
-        op.translation.x = (op.translation.x + dx).clamp(-1e6, 1e6);
-        op.translation.y = (op.translation.y + dy).clamp(-1e6, 1e6);
-        let Ok(packet) = (Message::Stroke {
-            room: 1,
-            stroke: op.project(base),
-        })
-        .encode() else {
+        let Ok(packet) = (Message::Stroke { room: 1, stroke }).encode() else {
             return -1;
         };
         state.buffer = packet;
         state.buffer.len() as i32
+    })
+}
+#[no_mangle]
+pub extern "C" fn select_segment(x: f64, y: f64, radius: f64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some((id, index)) = state.board.nearest_segment(x, y, radius) else {
+            return 0;
+        };
+        state.buffer = id.to_le_bytes().to_vec();
+        state.buffer.extend_from_slice(&index.to_le_bytes());
+        20
+    })
+}
+#[no_mangle]
+pub extern "C" fn segment_visible(hi: u64, lo: u64, index: u32) -> i32 {
+    STATE.with_borrow(|state| {
+        i32::from(
+            state
+                .board
+                .segment_visible((u128::from(hi) << 64) | u128::from(lo), index),
+        )
     })
 }

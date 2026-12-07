@@ -22,6 +22,10 @@ export class BoardBridge {
   prepareEdit(target,visible,dx,dy){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),visible?1:0,dx,dy));}
   renderObject(target,dx=0,dy=0){const v=new DataView(target);const n=this.w.render_object(v.getBigUint64(8,true),v.getBigUint64(0,true),dx,dy);return n===0?null:this.read(n);}
   prepareTransform(target,state){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_transform(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),state.visible?1:0,state.dx,state.dy,state.scale??1,state.rotation??0,state.layer??0));}
+  selectSegment(x,y,radius){const n=this.w.select_segment(x,y,radius);if(!n)return null;const p=this.read(n);return {target:p.slice(0,16),segment:new DataView(p).getUint32(16,true)};}
+  segmentVisible(target,segment){const v=new DataView(target);return this.w.segment_visible(v.getBigUint64(8,true),v.getBigUint64(0,true),segment)===1;}
+  prepareMasked(target,state,mask,segment=0){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_masked_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),state.visible?1:0,state.dx,state.dy,state.scale??1,state.rotation??0,state.layer??0,mask,segment));}
+  renderFragment(target,dx,dy,index){const v=new DataView(target);const n=this.w.render_fragment(v.getBigUint64(8,true),v.getBigUint64(0,true),dx,dy,index);return n===0?null:this.read(n);}
   confirmEdit(){if(this.w.confirm_edit()!==0)throw new Error("Edit confirmation failed");}
   abortEdit(){this.w.abort_edit();}
   configureInput(device,tool,x,y,sensitivity){return this.w.configure_input(device,tool,x,y,sensitivity)===0;}

@@ -90,7 +90,7 @@ impl JournaledBoard {
                 if crc32(&payload) != checksum {
                     return Err(JournalError::InvalidRecord);
                 }
-                if matches!(payload.len(), 57 | 77) {
+                if matches!(payload.len(), 57 | 77 | 82) {
                     board
                         .apply_edit(decode_edit(&payload).map_err(|_| JournalError::InvalidRecord)?)
                         .map_err(JournalError::Document)?;

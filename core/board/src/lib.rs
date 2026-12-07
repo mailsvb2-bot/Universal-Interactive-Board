@@ -59,7 +59,9 @@ pub struct Board {
     total_points: usize,
     edits: BTreeMap<u128, edit::Edit>,
     winners: BTreeMap<u128, edit::Edit>,
-    projected: BTreeMap<(i32, u128), Stroke>,
+    field_versions: BTreeMap<u128, [(u64, u128); 5]>,
+    segment_versions: BTreeMap<(u128, u32), edit::Edit>,
+    projected: BTreeMap<(i32, u128, u32), Stroke>,
 }
 
 impl Board {
@@ -150,29 +152,154 @@ impl Board {
             return Ok(Outcome::Duplicate);
         }
         self.edits.insert(op.id, op);
-        if self
-            .winners
-            .get(&op.target)
-            .is_none_or(|old| old.order() < op.order())
-        {
-            let old_layer = self.winners.get(&op.target).map_or(0, |e| e.layer);
-            self.projected.remove(&(old_layer, op.target));
-            self.winners.insert(op.target, op);
+        let old_layer = self.winners.get(&op.target).map_or(0, |e| e.layer);
+        let mut changed = false;
+        if op.mask == edit::SEGMENT {
+            let key = (op.target, op.segment);
+            if self
+                .segment_versions
+                .get(&key)
+                .is_none_or(|old| old.order() < op.order())
+            {
+                self.segment_versions.insert(key, op);
+                changed = true;
+            }
+        } else {
+            let winner = self
+                .winners
+                .entry(op.target)
+                .or_insert_with(|| edit::Edit::identity(op.target));
+            let versions = self.field_versions.entry(op.target).or_default();
+            for (index, field) in edit::FIELDS.into_iter().enumerate() {
+                if op.mask & field != 0 && versions[index] < op.order() {
+                    versions[index] = op.order();
+                    winner.merge_field(op, field);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let keys: Vec<_> = self
+                .projected
+                .range((old_layer, op.target, 0)..=(old_layer, op.target, u32::MAX))
+                .map(|(key, _)| *key)
+                .collect();
+            for key in keys {
+                self.projected.remove(&key);
+            }
             self.refresh(op.target);
         }
         Ok(Outcome::Applied)
     }
-    fn refresh(&mut self, id: u128) {
-        if let Some(base) = self.strokes.get(&id) {
-            match self.winners.get(&id) {
-                Some(op) if !op.visible => {}
-                Some(op) => {
-                    self.projected.insert((op.layer, id), op.project(base));
+
+    pub fn segment_visible(&self, id: u128, index: u32) -> bool {
+        self.segment_versions
+            .get(&(id, index))
+            .is_none_or(|op| op.visible)
+    }
+
+    /// The original segment index is stable across transforms and replay.
+    /// Split only the display projection; no synthetic durable objects or IDs.
+    pub fn fragments(&self, id: u128, offset: Point) -> Vec<Stroke> {
+        let Some(base) = self.strokes.get(&id) else {
+            return Vec::new();
+        };
+        let mut op = self
+            .winners
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| edit::Edit::identity(id));
+        if !op.visible {
+            return Vec::new();
+        }
+        op.translation.x = (op.translation.x + offset.x).clamp(-1e6, 1e6);
+        op.translation.y = (op.translation.y + offset.y).clamp(-1e6, 1e6);
+        let stroke = op.project(base);
+        if stroke.points.len() == 1 {
+            return if self.segment_visible(id, 0) {
+                vec![stroke]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut out = Vec::new();
+        let mut start = None;
+        for i in 0..stroke.points.len() - 1 {
+            if self.segment_visible(id, i as u32) {
+                start.get_or_insert(i);
+            } else if let Some(first) = start.take() {
+                out.push(Stroke {
+                    points: stroke.points[first..=i].to_vec(),
+                    id,
+                    rgba: stroke.rgba,
+                    width: stroke.width,
+                });
+            }
+        }
+        if let Some(first) = start {
+            out.push(Stroke {
+                points: stroke.points[first..].to_vec(),
+                id,
+                rgba: stroke.rgba,
+                width: stroke.width,
+            });
+        }
+        out
+    }
+
+    pub fn nearest_segment(&self, x: f64, y: f64, radius: f64) -> Option<(u128, u32)> {
+        if !x.is_finite() || !y.is_finite() || !(0.1..=1000.).contains(&radius) {
+            return None;
+        }
+        let mut best: Option<(f64, i32, u128, u32)> = None;
+        for base in self.strokes.values() {
+            let op = self
+                .winner(base.id)
+                .unwrap_or_else(|| edit::Edit::identity(base.id));
+            if !op.visible {
+                continue;
+            }
+            let s = op.project(base);
+            for index in 0..s.points.len().saturating_sub(1).max(1) {
+                if !self.segment_visible(s.id, index as u32) {
+                    continue;
                 }
-                None => {
-                    self.projected.insert((0, id), base.clone());
+                let a = s.points[index];
+                let b = s.points[(index + 1).min(s.points.len() - 1)];
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                let norm = dx * dx + dy * dy;
+                let t = if norm == 0. {
+                    0.
+                } else {
+                    ((x - a.x) * dx + (y - a.y) * dy) / norm
+                }
+                .clamp(0., 1.);
+                let distance = (a.x + t * dx - x).hypot(a.y + t * dy - y);
+                if distance > radius + s.width * 0.5 {
+                    continue;
+                }
+                let candidate = (distance, op.layer, s.id, index as u32);
+                if best.is_none_or(|old| {
+                    distance < old.0
+                        || (distance == old.0
+                            && (op.layer, s.id, index as u32) > (old.1, old.2, old.3))
+                }) {
+                    best = Some(candidate);
                 }
             }
+        }
+        best.map(|(_, _, id, index)| (id, index))
+    }
+
+    fn refresh(&mut self, id: u128) {
+        let layer = self.winners.get(&id).map_or(0, |e| e.layer);
+        for (index, fragment) in self
+            .fragments(id, Point { x: 0., y: 0. })
+            .into_iter()
+            .enumerate()
+        {
+            self.projected.insert((layer, id, index as u32), fragment);
         }
     }
 }

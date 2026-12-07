@@ -103,6 +103,12 @@ try {
   viewer.ws.send("replay");const receivedTransform=await viewer.next();target.restore(receivedTransform);
   assert.deepEqual(receivedTransform,transform);assert.deepEqual(target.objectState(selected),source.objectState(selected));
   viewer.ws.send(transformAck);assert.equal(await viewer.next(),"replay-end");
+  const segmentState=source.objectState(selected);
+  const cut=source.prepareMasked(selected,{...segmentState,visible:false},32,0);source.confirmEdit();
+  resumed.ws.send(cut);const cutAck=await resumed.next();
+  viewer.ws.send("replay");const receivedCut=await viewer.next();target.restore(receivedCut);
+  assert.deepEqual(receivedCut,cut);assert.equal(target.segmentVisible(selected,0),false);
+  viewer.ws.send(cutAck);assert.equal(await viewer.next(),"replay-end");
   const old=await connect(editorResume);
   await waitFor(()=>old.ws.readyState===3);
   resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);
