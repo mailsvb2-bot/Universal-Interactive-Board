@@ -7,6 +7,8 @@ pub mod input;
 pub mod journal;
 pub mod preview;
 pub mod protocol;
+mod reconcile;
+pub mod resource;
 pub mod runtime;
 pub mod session;
 pub mod sync;

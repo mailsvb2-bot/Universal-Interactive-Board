@@ -5,6 +5,8 @@ use crate::input::{InputEngine, InputError, Sample};
 use crate::journal::JournaledBoard;
 use crate::preview::{PreviewError, Previews};
 use crate::protocol::Message;
+use crate::reconcile::Replay;
+use crate::resource::{Budget, Governor, Profile, Thermal};
 use crate::session::{Grant, Role, Session, SessionError};
 use crate::sync::{SyncError, SyncSession};
 use crate::Outcome;
@@ -19,11 +21,39 @@ pub enum RuntimeError {
     Input(InputError),
 }
 
+struct Peer {
+    sync: SyncSession,
+    replay: Replay,
+}
+
+impl Peer {
+    fn replay_has(&self, id: u128) -> bool {
+        self.replay.contains(id)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub durable_strokes: usize,
+    pub preview_points: usize,
+    pub active_peers: usize,
+    pub pending_packets: usize,
+    pub budget: Budget,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PeerProgress {
+    pub confirmed: usize,
+    pub pending: usize,
+    pub known_strokes: usize,
+}
+
 pub struct RoomRuntime {
     session: Session,
     journal: JournaledBoard,
     previews: Previews,
-    peers: BTreeMap<u128, SyncSession>,
+    peers: BTreeMap<u128, Peer>,
+    governor: Governor,
     input: InputEngine,
 }
 
@@ -34,6 +64,7 @@ impl RoomRuntime {
             journal,
             previews: Previews::default(),
             peers: BTreeMap::new(),
+            governor: Governor::default(),
             input: InputEngine::default(),
         })
     }
@@ -53,8 +84,11 @@ impl RoomRuntime {
         self.previews.disconnect(peer);
         self.peers.insert(
             peer,
-            SyncSession::new(self.session.room(), role == Role::Editor)
-                .map_err(RuntimeError::Sync)?,
+            Peer {
+                sync: SyncSession::new(self.session.room(), role == Role::Editor)
+                    .map_err(RuntimeError::Sync)?,
+                replay: Replay::default(),
+            },
         );
         Ok(grant)
     }
@@ -138,9 +172,23 @@ impl RoomRuntime {
             .peers
             .get_mut(&grant.peer)
             .ok_or(RuntimeError::Session(SessionError::Revoked))?;
+        let ack_id = match &message {
+            Message::DurableAck { stroke_id, .. } => Some(*stroke_id),
+            _ => None,
+        };
+        // A duplicate ACK is harmless only if previously confirmed in this grant.
+        if let Some(id) = ack_id {
+            if peer.replay_has(id) && !peer.sync.is_pending(id) {
+                return Ok(None);
+            }
+        }
         let response = peer
+            .sync
             .receive_message(&mut self.journal, message)
             .map_err(RuntimeError::Sync)?;
+        if let Some(id) = ack_id {
+            peer.replay.confirm(id);
+        }
         if let Some(id) = completed {
             self.previews.finish_id(id);
         }
@@ -191,6 +239,7 @@ impl RoomRuntime {
         self.peers
             .get_mut(&grant.peer)
             .ok_or(RuntimeError::Session(SessionError::Revoked))?
+            .sync
             .send_stroke(&self.journal, id)
             .map_err(RuntimeError::Sync)
     }
@@ -204,6 +253,9 @@ impl RoomRuntime {
         self.authorize(grant, true, now)?;
         if self.journal.board().stroke(stroke.id).is_some() {
             return Err(RuntimeError::Preview(PreviewError::Conflict));
+        }
+        if self.previews.points() >= self.governor.budget().preview_points {
+            return Err(RuntimeError::Preview(PreviewError::Capacity));
         }
         self.previews
             .begin(grant.peer, stroke)
@@ -219,6 +271,11 @@ impl RoomRuntime {
         now: u64,
     ) -> Result<(), RuntimeError> {
         self.authorize(grant, true, now)?;
+        if self.previews.points().saturating_add(points.len())
+            > self.governor.budget().preview_points
+        {
+            return Err(RuntimeError::Preview(PreviewError::Capacity));
+        }
         self.previews
             .update(grant.peer, id, sequence, points)
             .map_err(RuntimeError::Preview)
@@ -228,6 +285,81 @@ impl RoomRuntime {
         self.authorize(grant, true, now)?;
         self.previews.finish(grant.peer, id);
         Ok(())
+    }
+
+    pub fn configure_resources(&mut self, profile: Profile, thermal: Thermal) {
+        self.governor.configure(profile, thermal);
+        if self.previews.points() > self.governor.budget().preview_points {
+            self.previews = Previews::default();
+        }
+    }
+
+    pub fn replay_next(&mut self, grant: Grant, now: u64) -> Result<Vec<Vec<u8>>, RuntimeError> {
+        self.authorize(grant, false, now)?;
+        let peer = self
+            .peers
+            .get_mut(&grant.peer)
+            .ok_or(RuntimeError::Session(SessionError::Revoked))?;
+        peer.replay
+            .next(&self.journal, &mut peer.sync, self.governor.budget())
+            .map_err(RuntimeError::Sync)
+    }
+
+    /// A failed transport must not silently forget the durable operation.
+    pub fn retry_pending(&mut self, grant: Grant, now: u64) -> Result<Vec<Vec<u8>>, RuntimeError> {
+        self.authorize(grant, false, now)?;
+        let peer = self
+            .peers
+            .get_mut(&grant.peer)
+            .ok_or(RuntimeError::Session(SessionError::Revoked))?;
+        let budget = self.governor.budget();
+        let ids: Vec<_> = peer.sync.pending().take(budget.replay_packets).collect();
+        let mut bytes = 0;
+        let mut packets = Vec::new();
+        for id in ids {
+            let stroke = self
+                .journal
+                .board()
+                .stroke(id)
+                .ok_or(RuntimeError::Sync(SyncError::UnknownStroke))?;
+            if bytes + 50 + stroke.points.len() * 16 > budget.replay_bytes {
+                break;
+            }
+            let packet = peer
+                .sync
+                .send_stroke(&self.journal, id)
+                .map_err(RuntimeError::Sync)?;
+            bytes += packet.len();
+            packets.push(packet);
+        }
+        Ok(packets)
+    }
+
+    pub fn peer_progress(&mut self, grant: Grant, now: u64) -> Result<PeerProgress, RuntimeError> {
+        self.authorize(grant, false, now)?;
+        let peer = self
+            .peers
+            .get(&grant.peer)
+            .ok_or(RuntimeError::Session(SessionError::Revoked))?;
+        Ok(PeerProgress {
+            confirmed: peer.replay.count(),
+            pending: peer.sync.pending().count(),
+            known_strokes: self.journal.board().strokes().count(),
+        })
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        Diagnostics {
+            durable_strokes: self.journal.board().strokes().count(),
+            preview_points: self.previews.points(),
+            active_peers: self.session.active_peers(),
+            pending_packets: self
+                .peers
+                .values()
+                .map(|peer| peer.sync.pending().count())
+                .sum(),
+            budget: self.governor.budget(),
+        }
     }
 
     pub fn board(&self) -> &Board {
