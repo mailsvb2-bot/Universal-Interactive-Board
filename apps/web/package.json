@@ -1,1 +1,10 @@
-{"private":true,"type":"module","scripts":{"test":"node --test wasm.test.mjs"}}
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test wasm.test.mjs"
+  },
+  "devDependencies": {
+    "undici": "8.14.1"
+  }
+}

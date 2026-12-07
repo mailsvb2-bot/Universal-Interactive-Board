@@ -15,6 +15,7 @@ export class BoardBridge {
     if(length<=0)throw new Error("Invalid packet");
     return new Uint8Array(this.w.memory.buffer,this.w.data_ptr(),length).slice().buffer;
   }
+  validate(packet){this.write(packet);if(this.w.validate_packet()!==0)throw new Error("Invalid remote stroke");}
   restore(packet){this.write(packet);if(this.w.restore()!==0)throw new Error("Invalid stored stroke");}
   begin(pointer,x,y,time,color,width,scale){
     const id=crypto.getRandomValues(new Uint32Array(4));

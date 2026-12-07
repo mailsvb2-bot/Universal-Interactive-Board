@@ -29,3 +29,6 @@ jobs:
       - run: cargo clippy --locked -p uib-web --target wasm32-unknown-unknown -- -D warnings
       - run: sh apps/web/build.sh
       - run: node --test apps/web/wasm.test.mjs
+      - run: npm ci --prefix apps/web
+      - run: cargo build --locked -p uib-browser-host
+      - run: node apps/web/stand.test.mjs

@@ -31,3 +31,9 @@ export function persist(db,packet) {
     tx.onabort=()=>reject(tx.error??new Error("Запись прервана"));
   });
 }
+
+export async function listPackets(db) {
+  const packets=[];
+  await restoreStorage(db,p=>packets.push(p));
+  return packets;
+}

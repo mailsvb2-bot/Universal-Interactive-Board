@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge} from "./bridge.js";
 import {drawPacket} from "./renderer.js";
-const binary=await readFile(new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
+const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
   const {instance}=await WebAssembly.instantiate(binary,{});
   return new BoardBridge(instance.exports);

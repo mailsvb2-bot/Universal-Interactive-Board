@@ -38,7 +38,7 @@ struct Pending {
     lease_ms: u64,
 }
 
-pub(crate) struct Approval {
+pub struct Approval {
     pub peer: u128,
     pub role: Role,
     pub lease_ms: u64,
@@ -104,11 +104,7 @@ impl Invitations {
         Ok(Invitation { token, expires_ms })
     }
 
-    pub(crate) fn redeem(
-        &mut self,
-        token: &[u8; TOKEN_LEN],
-        now: u64,
-    ) -> Result<Approval, PairingError> {
+    pub fn redeem(&mut self, token: &[u8; TOKEN_LEN], now: u64) -> Result<Approval, PairingError> {
         self.tick(now)?;
         let entry = self
             .pending
