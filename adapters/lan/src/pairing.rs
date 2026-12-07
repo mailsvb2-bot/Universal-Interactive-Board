@@ -1,5 +1,5 @@
 //! Single-use random bearer invitations, issued only by the local room owner.
-//! Invitations are secrets: do not log, persist, or transmit outside pinned TLS.
+//! Raw invitations are secrets: never log or persist them.
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -19,6 +19,7 @@ pub enum PairingError {
     Random,
     ClockRegression,
     Denied,
+    Storage,
 }
 
 pub struct Invitation {
@@ -57,6 +58,8 @@ pub struct Invitations {
     devices: BTreeMap<[u8; TOKEN_LEN], Resume>,
     pending: BTreeMap<[u8; TOKEN_LEN], Pending>,
     now: u64,
+    device_store: Option<std::fs::File>,
+    storage_failed: bool,
 }
 
 fn hash(token: &[u8; TOKEN_LEN]) -> [u8; TOKEN_LEN] {
@@ -67,7 +70,112 @@ fn hash(token: &[u8; TOKEN_LEN]) -> [u8; TOKEN_LEN] {
 }
 
 impl Invitations {
+    /// Persist only hashed browser credentials. Pending QR and transport
+    /// credentials intentionally remain volatile. The caller supplies epoch ms.
+    pub fn open_devices(path: &std::path::Path, now: u64) -> Result<Self, PairingError> {
+        use std::io::Read;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(path)
+            .map_err(|_| PairingError::Storage)?;
+        file.try_lock().map_err(|_| PairingError::Storage)?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(4_000_001)
+            .read_to_end(&mut bytes)
+            .map_err(|_| PairingError::Storage)?;
+        if bytes.len() > 4_000_000 || bytes.len() % 57 != 0 {
+            return Err(PairingError::Storage);
+        }
+        let mut result = Self::default();
+        for row in bytes.chunks_exact(57) {
+            let key: [u8; TOKEN_LEN] = row[..32].try_into().unwrap();
+            let peer = u128::from_le_bytes(row[32..48].try_into().unwrap());
+            let expires_ms = u64::from_le_bytes(row[49..57].try_into().unwrap());
+            match row[48] {
+                0 | 1 if peer >= (1u128 << 64) => {
+                    if expires_ms > now && expires_ms - now <= 86_400_000 {
+                        let role = if row[48] == 0 {
+                            Role::Viewer
+                        } else {
+                            Role::Editor
+                        };
+                        result.devices.insert(
+                            key,
+                            Resume {
+                                peer,
+                                role,
+                                expires_ms,
+                            },
+                        );
+                    }
+                }
+                2 => result.devices.retain(|_, entry| entry.peer != peer),
+                _ => return Err(PairingError::Storage),
+            }
+        }
+        if result.devices.len() > MAX_RESUMES {
+            return Err(PairingError::Storage);
+        }
+        file.sync_all().map_err(|_| PairingError::Storage)?;
+        #[cfg(unix)]
+        std::fs::File::open(path.parent().ok_or(PairingError::Storage)?)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| PairingError::Storage)?;
+        result.now = now;
+        result.device_store = Some(file);
+        Ok(result)
+    }
+
+    fn persist_device(
+        &mut self,
+        key: [u8; TOKEN_LEN],
+        peer: u128,
+        kind: u8,
+        expires_ms: u64,
+    ) -> Result<(), PairingError> {
+        use std::io::Write;
+        if self.storage_failed {
+            return Err(PairingError::Storage);
+        }
+        let Some(file) = &mut self.device_store else {
+            return Ok(());
+        };
+        let mut row = [0; 57];
+        row[..32].copy_from_slice(&key);
+        row[32..48].copy_from_slice(&peer.to_le_bytes());
+        row[48] = kind;
+        row[49..].copy_from_slice(&expires_ms.to_le_bytes());
+        let result = file.metadata().and_then(|meta| {
+            if meta.len() + 57 > 4_000_000 && kind != 2 {
+                return Err(std::io::Error::other("device store capacity"));
+            }
+            file.write_all(&row)?;
+            file.sync_all()
+        });
+        if result.is_err() {
+            self.storage_failed = true;
+            return Err(PairingError::Storage);
+        }
+        Ok(())
+    }
+
+    pub fn next_browser_peer(&self) -> Result<u128, PairingError> {
+        self.devices
+            .values()
+            .map(|entry| entry.peer)
+            .max()
+            .unwrap_or((1u128 << 64) - 1)
+            .checked_add(1)
+            .ok_or(PairingError::Capacity)
+    }
+
     fn tick(&mut self, now: u64) -> Result<(), PairingError> {
+        if self.storage_failed {
+            return Err(PairingError::Storage);
+        }
         if now < self.now {
             return Err(PairingError::ClockRegression);
         }
@@ -200,6 +308,8 @@ impl Invitations {
             .ok_or(PairingError::Invalid)?;
         let transport = self.issue_continuation(entry.peer, entry.role, expires_ms, now)?;
         let (token, key) = self.fresh_token()?;
+        let kind = if entry.role == Role::Viewer { 0 } else { 1 };
+        self.persist_device(key, entry.peer, kind, expires_ms)?;
         self.devices.insert(
             key,
             Resume {
@@ -247,6 +357,16 @@ impl Invitations {
             .values()
             .map(|entry| (entry.peer, entry.role))
             .collect())
+    }
+
+    pub fn revoke_browser_peer(&mut self, peer: u128) -> Result<(), PairingError> {
+        let result = if self.devices.values().any(|entry| entry.peer == peer) {
+            self.persist_device([0; TOKEN_LEN], peer, 2, 0)
+        } else {
+            Ok(())
+        };
+        self.revoke_peer(peer);
+        result
     }
 
     pub fn revoke_peer(&mut self, peer: u128) {

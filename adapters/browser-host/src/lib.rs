@@ -7,7 +7,7 @@ use std::{
         mpsc::{self, SyncSender, TrySendError},
         Mutex,
     },
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tungstenite::{
     accept_hdr_with_config,
@@ -52,6 +52,7 @@ pub struct Gateway {
     origin: String,
     route: String,
     clock: Instant,
+    epoch: u64,
 }
 
 impl State {
@@ -116,21 +117,57 @@ impl Gateway {
         if !origin.starts_with("https://") || origin.contains(['\r', '\n']) {
             return Err(Error::Protocol);
         }
+        Self::with_invites(room, origin, route, Invitations::default(), 0)
+    }
+
+    pub fn new_persistent_board(
+        room: RoomRuntime,
+        origin: String,
+        id: &str,
+        path: &std::path::Path,
+    ) -> Result<Self, Error> {
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Protocol);
+        }
+        let epoch = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| Error::Protocol)?
+                .as_millis(),
+        )
+        .map_err(|_| Error::Protocol)?;
+        let invites = Invitations::open_devices(path, epoch).map_err(|_| Error::Protocol)?;
+        Self::with_invites(room, origin, format!("/room/{id}"), invites, epoch)
+    }
+
+    fn with_invites(
+        room: RoomRuntime,
+        origin: String,
+        route: String,
+        invites: Invitations,
+        epoch: u64,
+    ) -> Result<Self, Error> {
+        if !origin.starts_with("https://") || origin.contains(['\r', '\n']) {
+            return Err(Error::Protocol);
+        }
+        let next_browser_peer = invites.next_browser_peer().map_err(|_| Error::Protocol)?;
         Ok(Self {
             state: Mutex::new(State {
                 room,
-                invites: Invitations::default(),
+                invites,
                 subscribers: BTreeMap::new(),
-                next_browser_peer: 1u128 << 64,
+                next_browser_peer,
             }),
             origin,
             route,
             clock: Instant::now(),
+            epoch,
         })
     }
 
     fn now(&self) -> u64 {
-        self.clock.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+        self.epoch
+            .saturating_add(self.clock.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
     }
 
     pub fn invite(&self, peer: u128, role: Role) -> Result<String, Error> {
@@ -256,9 +293,9 @@ impl Gateway {
 
     pub fn revoke(&self, peer: u128) -> Result<(), Error> {
         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
-        state.invites.revoke_peer(peer);
+        let result = state.invites.revoke_browser_peer(peer);
         state.remove_peer(peer);
-        Ok(())
+        result.map_err(|_| Error::Protocol)
     }
 
     pub fn serve<S: Read + Write>(
@@ -371,8 +408,9 @@ impl Gateway {
                     WsMessage::Text(command) if command == "leave" => {
                         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
                         if state.subscribers.get(&grant.peer).map(|(g, _, _)| *g) == Some(grant) {
-                            state.invites.revoke_peer(grant.peer);
+                            let result = state.invites.revoke_browser_peer(grant.peer);
                             state.remove_peer(grant.peer);
+                            result.map_err(|_| Error::Protocol)?;
                         }
                         return Ok(());
                     }

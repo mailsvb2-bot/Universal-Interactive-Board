@@ -95,8 +95,13 @@ impl Boards {
             .map_err(|e| format!("{e:?}"))?;
         let runtime = RoomRuntime::new(1, journal).map_err(|e| format!("{e:?}"))?;
         Ok(Arc::new(
-            Gateway::new_for_board(runtime, self.origin.clone(), id)
-                .map_err(|e| format!("{e:?}"))?,
+            Gateway::new_persistent_board(
+                runtime,
+                self.origin.clone(),
+                id,
+                &self.root.join(id).join("devices"),
+            )
+            .map_err(|e| format!("{e:?}"))?,
         ))
     }
 
