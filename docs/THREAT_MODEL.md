@@ -1,0 +1,5 @@
+# Initial threat model
+Assets: documents, keys, pairing grants, device control, recording and billing data.
+Trust boundaries: device adapters, local peer, relay, optional providers, admin.
+P0 threats: forged pairing, replay, unauthorized document edits, oversized operations, private notes disclosure, compromised updates, network fallback violating zero-cloud, loss of acknowledged data.
+Current mitigation: pure bounded stroke validation and duplicate/conflicting ID handling. No network or system-control interface exists. Before transport enablement: use reviewed authenticated encryption and explicit pairing, per-operation permission checks, bounded parsing, revocation, stable journal and hostile-peer tests. Before release: update signing, dependency review, recovery tests and privacy-preserving diagnostics. All other mitigations are unverified.
