@@ -1,5 +1,5 @@
 //! Single-use random bearer invitations, issued only by the local room owner.
-//! Invitations are secrets: do not log, persist, or transmit outside pinned TLS.
+//! Raw invitations are secrets: never log or persist them.
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -19,6 +19,7 @@ pub enum PairingError {
     Random,
     ClockRegression,
     Denied,
+    Storage,
 }
 
 pub struct Invitation {
@@ -54,8 +55,11 @@ pub struct Approval {
 #[derive(Default)]
 pub struct Invitations {
     resumes: BTreeMap<[u8; TOKEN_LEN], Resume>,
+    devices: BTreeMap<[u8; TOKEN_LEN], Resume>,
     pending: BTreeMap<[u8; TOKEN_LEN], Pending>,
     now: u64,
+    device_store: Option<std::fs::File>,
+    storage_failed: bool,
 }
 
 fn hash(token: &[u8; TOKEN_LEN]) -> [u8; TOKEN_LEN] {
@@ -66,13 +70,119 @@ fn hash(token: &[u8; TOKEN_LEN]) -> [u8; TOKEN_LEN] {
 }
 
 impl Invitations {
+    /// Persist only hashed browser credentials. Pending QR and transport
+    /// credentials intentionally remain volatile. The caller supplies epoch ms.
+    pub fn open_devices(path: &std::path::Path, now: u64) -> Result<Self, PairingError> {
+        use std::io::Read;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(path)
+            .map_err(|_| PairingError::Storage)?;
+        file.try_lock().map_err(|_| PairingError::Storage)?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(4_000_001)
+            .read_to_end(&mut bytes)
+            .map_err(|_| PairingError::Storage)?;
+        if bytes.len() > 4_000_000 || bytes.len() % 57 != 0 {
+            return Err(PairingError::Storage);
+        }
+        let mut result = Self::default();
+        for row in bytes.as_chunks::<57>().0 {
+            let key: [u8; TOKEN_LEN] = row[..32].try_into().unwrap();
+            let peer = u128::from_le_bytes(row[32..48].try_into().unwrap());
+            let expires_ms = u64::from_le_bytes(row[49..57].try_into().unwrap());
+            match row[48] {
+                0 | 1 if peer >= (1u128 << 64) => {
+                    if expires_ms > now && expires_ms - now <= 86_400_000 {
+                        let role = if row[48] == 0 {
+                            Role::Viewer
+                        } else {
+                            Role::Editor
+                        };
+                        result.devices.insert(
+                            key,
+                            Resume {
+                                peer,
+                                role,
+                                expires_ms,
+                            },
+                        );
+                    }
+                }
+                2 => result.devices.retain(|_, entry| entry.peer != peer),
+                _ => return Err(PairingError::Storage),
+            }
+        }
+        if result.devices.len() > MAX_RESUMES {
+            return Err(PairingError::Storage);
+        }
+        file.sync_all().map_err(|_| PairingError::Storage)?;
+        #[cfg(unix)]
+        std::fs::File::open(path.parent().ok_or(PairingError::Storage)?)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| PairingError::Storage)?;
+        result.now = now;
+        result.device_store = Some(file);
+        Ok(result)
+    }
+
+    fn persist_device(
+        &mut self,
+        key: [u8; TOKEN_LEN],
+        peer: u128,
+        kind: u8,
+        expires_ms: u64,
+    ) -> Result<(), PairingError> {
+        use std::io::Write;
+        if self.storage_failed {
+            return Err(PairingError::Storage);
+        }
+        let Some(file) = &mut self.device_store else {
+            return Ok(());
+        };
+        let mut row = [0; 57];
+        row[..32].copy_from_slice(&key);
+        row[32..48].copy_from_slice(&peer.to_le_bytes());
+        row[48] = kind;
+        row[49..].copy_from_slice(&expires_ms.to_le_bytes());
+        let result = file.metadata().and_then(|meta| {
+            if meta.len() + 57 > 4_000_000 && kind != 2 {
+                return Err(std::io::Error::other("device store capacity"));
+            }
+            file.write_all(&row)?;
+            file.sync_all()
+        });
+        if result.is_err() {
+            self.storage_failed = true;
+            return Err(PairingError::Storage);
+        }
+        Ok(())
+    }
+
+    pub fn next_browser_peer(&self) -> Result<u128, PairingError> {
+        self.devices
+            .values()
+            .map(|entry| entry.peer)
+            .max()
+            .unwrap_or((1u128 << 64) - 1)
+            .checked_add(1)
+            .ok_or(PairingError::Capacity)
+    }
+
     fn tick(&mut self, now: u64) -> Result<(), PairingError> {
+        if self.storage_failed {
+            return Err(PairingError::Storage);
+        }
         if now < self.now {
             return Err(PairingError::ClockRegression);
         }
         self.now = now;
         self.pending.retain(|_, entry| entry.expires_ms > now);
         self.resumes.retain(|_, entry| entry.expires_ms > now);
+        self.devices.retain(|_, entry| entry.expires_ms > now);
         Ok(())
     }
 
@@ -98,7 +208,10 @@ impl Invitations {
             .fill(&mut token)
             .map_err(|_| PairingError::Random)?;
         let key = hash(&token);
-        if self.pending.contains_key(&key) {
+        if self.pending.contains_key(&key)
+            || self.resumes.contains_key(&key)
+            || self.devices.contains_key(&key)
+        {
             return Err(PairingError::Random);
         }
         self.pending.insert(
@@ -133,34 +246,90 @@ impl Invitations {
         grant: uib_board::session::Grant,
         now: u64,
     ) -> Result<Invitation, PairingError> {
+        self.issue_continuation(grant.peer, grant.role, grant.expires_ms, now)
+    }
+
+    fn issue_continuation(
+        &mut self,
+        peer: u128,
+        role: Role,
+        expires_ms: u64,
+        now: u64,
+    ) -> Result<Invitation, PairingError> {
         self.tick(now)?;
-        if grant.peer == 0 || grant.expires_ms <= now || grant.expires_ms - now > 86_400_000 {
+        if peer == 0 || expires_ms <= now || expires_ms - now > 86_400_000 {
             return Err(PairingError::Invalid);
         }
-        self.resumes.retain(|_, entry| entry.peer != grant.peer);
+        self.resumes.retain(|_, entry| entry.peer != peer);
         if self.resumes.len() >= MAX_RESUMES {
             return Err(PairingError::Capacity);
         }
+        let (token, key) = self.fresh_token()?;
+        self.resumes.insert(
+            key,
+            Resume {
+                peer,
+                role,
+                expires_ms,
+            },
+        );
+        Ok(Invitation { token, expires_ms })
+    }
+
+    fn fresh_token(&self) -> Result<([u8; TOKEN_LEN], [u8; TOKEN_LEN]), PairingError> {
         let mut token = [0; TOKEN_LEN];
         SystemRandom::new()
             .fill(&mut token)
             .map_err(|_| PairingError::Random)?;
         let key = hash(&token);
-        if self.resumes.contains_key(&key) || self.pending.contains_key(&key) {
+        if self.resumes.contains_key(&key)
+            || self.pending.contains_key(&key)
+            || self.devices.contains_key(&key)
+        {
             return Err(PairingError::Random);
         }
-        self.resumes.insert(
+        Ok((token, key))
+    }
+
+    /// Exchange an original QR once for a browser credential and a one-time
+    /// continuation. The credential cannot extend or change the granted role.
+    pub fn claim_browser(
+        &mut self,
+        token: &[u8; TOKEN_LEN],
+        now: u64,
+    ) -> Result<(Invitation, Invitation), PairingError> {
+        self.tick(now)?;
+        if self.devices.len() >= MAX_RESUMES {
+            return Err(PairingError::Capacity);
+        }
+        let entry = self.redeem(token, now)?;
+        let expires_ms = now
+            .checked_add(entry.lease_ms)
+            .ok_or(PairingError::Invalid)?;
+        let transport = self.issue_continuation(entry.peer, entry.role, expires_ms, now)?;
+        let (token, key) = self.fresh_token()?;
+        let kind = if entry.role == Role::Viewer { 0 } else { 1 };
+        self.persist_device(key, entry.peer, kind, expires_ms)?;
+        self.devices.insert(
             key,
             Resume {
-                peer: grant.peer,
-                role: grant.role,
-                expires_ms: grant.expires_ms,
+                peer: entry.peer,
+                role: entry.role,
+                expires_ms,
             },
         );
-        Ok(Invitation {
-            token,
-            expires_ms: grant.expires_ms,
-        })
+        Ok((Invitation { token, expires_ms }, transport))
+    }
+
+    pub fn resume_browser(
+        &mut self,
+        token: &[u8; TOKEN_LEN],
+        now: u64,
+    ) -> Result<Invitation, PairingError> {
+        self.tick(now)?;
+        let entry = self.devices.get(&hash(token)).ok_or(PairingError::Denied)?;
+        let (peer, role, expires_ms) = (entry.peer, entry.role, entry.expires_ms);
+        self.issue_continuation(peer, role, expires_ms, now)
     }
 
     pub fn redeem_resume(
@@ -180,14 +349,36 @@ impl Invitations {
         })
     }
 
+    /// Include disconnected but still authorized browsers in owner management.
+    pub fn browser_participants(&mut self, now: u64) -> Result<Vec<(u128, Role)>, PairingError> {
+        self.tick(now)?;
+        Ok(self
+            .devices
+            .values()
+            .map(|entry| (entry.peer, entry.role))
+            .collect())
+    }
+
+    pub fn revoke_browser_peer(&mut self, peer: u128) -> Result<(), PairingError> {
+        let result = if self.devices.values().any(|entry| entry.peer == peer) {
+            self.persist_device([0; TOKEN_LEN], peer, 2, 0)
+        } else {
+            Ok(())
+        };
+        self.revoke_peer(peer);
+        result
+    }
+
     pub fn revoke_peer(&mut self, peer: u128) {
         self.pending.retain(|_, entry| entry.peer != peer);
         self.resumes.retain(|_, entry| entry.peer != peer);
+        self.devices.retain(|_, entry| entry.peer != peer);
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
         self.resumes.clear();
+        self.devices.clear();
     }
 }
 

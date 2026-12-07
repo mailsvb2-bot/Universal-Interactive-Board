@@ -60,18 +60,20 @@ impl Board {
             return Err(SweepError::Invalid);
         }
         let mut hits = BTreeSet::new();
-        // Transform each object once, not once per input sample.
-        for base in self.base_strokes() {
-            let op = self
-                .winner(base.id)
-                .unwrap_or_else(|| crate::edit::Edit::identity(base.id));
-            if !op.visible {
-                continue;
-            }
-            let stroke = op.project(base);
+        let mut low = path[0];
+        let mut high = low;
+        for p in path {
+            low.x = low.x.min(p.x);
+            low.y = low.y.min(p.y);
+            high.x = high.x.max(p.x);
+            high.y = high.y.max(p.y);
+        }
+        // Query the projection owned by Board; distant objects never enter
+        // the expensive segment/path intersection loop.
+        for stroke in self.geometry_candidates(low, high, radius) {
             let threshold = radius + stroke.width * 0.5;
             for index in 0..stroke.points.len().saturating_sub(1).max(1) {
-                if !self.segment_visible(base.id, index as u32) {
+                if !self.segment_visible(stroke.id, index as u32) {
                     continue;
                 }
                 let a = stroke.points[index];
@@ -93,7 +95,7 @@ impl Board {
                     })
                 };
                 if hit {
-                    hits.insert((base.id, index as u32));
+                    hits.insert((stroke.id, index as u32));
                     if hits.len() > MAX_ERASER_HITS {
                         return Err(SweepError::Capacity);
                     }
@@ -121,7 +123,7 @@ impl Board {
             return Err(ApplyError::Capacity);
         }
         let mut unique = BTreeSet::new();
-        let mut clock = self.edits().map(|e| e.clock).max().unwrap_or(0);
+        let mut clock = self.max_edit_clock();
         let mut result = Vec::with_capacity(hits.len());
         for (&(target, segment), &id) in hits.iter().zip(ids) {
             let base = self.stroke(target).ok_or(ApplyError::InvalidStroke)?;

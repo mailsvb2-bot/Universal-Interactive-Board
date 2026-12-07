@@ -1,27 +1,60 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer} from "./renderer.js";
-import {openStorage,restoreStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
 let active=null, importing=false, saving=false, failed=false, invalidStroke=false, queue=[], flushScheduled=false;
 function report(text){status.textContent=text;}
 try{
-  const bridge=await BoardBridge.load(), db=await openStorage();
-  await restoreStorage(db,packet=>bridge.restore(packet));
+  const params=new URLSearchParams(location.hash.slice(1));
+  const validSecret=value=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
+  const fragment=params.get("pair"), incoming=params.get("board");
+  let previous=null;
+  try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
+  let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
+  let boardOwner=false,autoReconnect=false,previousRole=null;
+  if(!fragment&&previous&&validSecret(previous.board)){
+    boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
+    previousRole=previous.role==="editor"?"editor":"viewer";
+  }
+  if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
+  const bridge=await BoardBridge.load();
+  let db=await openStorage(boardId);
+  const packetCache=await listPackets(db);
+  for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
   const known=new Set();
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
-  for(const p of await listPackets(db))known.add(key(p));
+  for(const p of packetCache)known.add(key(p));
+  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
     while(!predicate())await new Promise(resolve=>writeWaiters.add(resolve));
   }
   let drag=null, finishingStroke=false;
+  function remember(connected=true){
+    if(!boardId)return;
+    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected,role:connection.role}));}catch{}
+  }
+  async function boardRequest(action,token){
+    const headers=token?{Authorization:"Bearer "+token}:{};
+    const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(10000)});
+    if(!response.ok){const error=new Error(response.status===401?"Доступ к доске завершён":response.status===429?"Лимит подключений. Попробуйте позже.":"Сеанс доски недоступен");error.status=response.status;throw error;}
+    return response.json();
+  }
+  async function transportToken(action,token){
+    const data=await boardRequest(action,token);
+    if(typeof data.token!=="string"||!/^(?:resume:)?[0-9a-f]{64}$/.test(data.token))throw new Error("Некорректное подключение");
+    return data.token;
+  }
   const connection=new RoomConnection({
-    packets:()=>listPackets(db),
+    endpoint:()=>location.protocol==="https:"?"wss://"+location.host+"/room"+(boardId?"/"+boardId:""):null,
+    packets:()=>packetCache,
+    recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
+    onRole:()=>{remember();updateEditControls();},
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;},
@@ -35,23 +68,32 @@ try{
       if(known.has(key(packet)))return;
       bridge.validate(packet);
       importing=true;
-      try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
+      try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
   function joinRoom(token){
     if(active!==null||saving||importing||erasing)throw new Error("Сначала завершите редактирование");
-    if(!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
+    if(!boardId&&!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
     connection.connect(token);el("pair").value="";return true;
   }
-  const fragment=new URLSearchParams(location.hash.slice(1)).get("pair");
-  if(fragment){
-    el("pair").value=fragment;
-    window.history.replaceState(null,"",location.pathname);
+  if(boardId&&!boardOwner)connection.role=previousRole??"viewer";
+  if(fragment&&!boardId)el("pair").value=fragment;
+  function updateConnectionControls(){
+    el("pair-manual").hidden=Boolean(boardId);
+    el("connect").textContent=boardId?"Восстановить связь":"Подключить";
+    el("pair-create").hidden=Boolean(boardId&&!boardOwner);
   }
-  el("connect").onclick=()=>{try{joinRoom(el("pair").value.trim());}catch(error){el("network-status").textContent=error.message;}};
-  el("disconnect").onclick=()=>{connection.close();el("network-status").textContent="Локально";};
+  el("connect").onclick=()=>{try{
+    if(boardId){connection.recoverConnection();remember();return;}
+    joinRoom(el("pair").value.trim());
+  }catch(error){el("network-status").textContent=error.message;}};
+  el("disconnect").onclick=()=>{
+    if(boardId)connection.pause();else connection.close();
+    remember(false);updateEditControls();el("network-status").textContent=boardId?"Связь приостановлена · данные сохранены":"Локально";
+  };
+  updateConnectionControls();
   const dialog=el("pair-dialog");
-  let ownerKey="",inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
+  let inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
   function clearInvite(){
     inviteUrl="";expires=0;el("pair-result").hidden=true;
     const c=el("pair-qr");c.getContext("2d").clearRect(0,0,c.width,c.height);
@@ -62,18 +104,41 @@ try{
     el("pair-expiry").textContent="Приглашение действует ещё "+remaining+" сек.";
     if(!remaining){clearInvite();el("pair-feedback").textContent="Приглашение истекло. Создайте новое.";}
   }
-  async function issue(role){
-    const key=el("owner-key").value.trim()||ownerKey;
-    if(!/^[a-f0-9]{64}$/i.test(key))throw new Error("Введите ключ владельца (64 шестнадцатеричных символа)");
-    const response=await fetch("./operator/invite/"+role,{method:"POST",headers:{Authorization:"Bearer "+key},credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
-    if(!response.ok){
-      if(response.status===401){ownerKey="";el("owner-key").value="";}
-      throw new Error(response.status===401?"Неверный ключ владельца":response.status===429?"Лимит приглашений. Попробуйте позже.":"Создание приглашения недоступно");
+  let creating=null;
+  async function createBoard(){
+    if(active!==null||saving||importing||erasing||drag)throw new Error("Сначала завершите редактирование");
+    if(!connection.stopped)throw new Error("Сначала отключитесь от текущей доски");
+    importing=true;updateEditControls();
+    let nextDb=null;
+    try{
+      const data=await boardRequest("");
+      if(!validSecret(data.board)||!validSecret(data.token)||!data.invite)throw new Error("Некорректный сеанс");
+      // Copy the current local drawing and undo history in a single transaction
+      // before publishing the new board identity or opening its transport.
+      nextDb=await openStorage(data.board);
+      await persistBatch(nextDb,packetCache,history);
+      const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
+      boardId=data.board;boardOwner=true;
+      updateConnectionControls();remember();
+      connection.connect(data.token,{preserveRole:true});
+      return data.invite;
+    }finally{
+      nextDb?.close();importing=false;notifyWrites();updateEditControls();
     }
-    const result=await response.json();
+  }
+  async function issue(role){
+    if(location.protocol!=="https:")throw new Error("Для QR-подключения откройте доску по HTTPS");
+    let result;
+    if(!boardId){
+      if(!creating)creating=createBoard().finally(()=>{creating=null;});
+      const initial=await creating;
+      if(role==="editor")result=initial;
+    }
+    if(!boardOwner)throw new Error("Приглашения создаёт компьютер, открывший доску.");
+    if(connection.stopped){connection.recoverConnection();remember();}
+    if(!result)result=await boardRequest(role);
     const url=new URL(result.url);
-    if(url.origin!==location.origin||url.pathname!=="/"||url.search||!/^#pair=[0-9a-f]{64}$/.test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
-    if(dialog.open){ownerKey=key;el("owner-key").value="";}
+    if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+boardId+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
     return result;
   }
   function drawQr(result){
@@ -90,22 +155,36 @@ try{
       if(generation!==requestGeneration||!dialog.open)return;
       inviteUrl=result.url;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
       el("pair-feedback").textContent=role==="editor"?"Приглашение для рисования":"Приглашение для просмотра";
-      showExpiry();expiryTimer=setInterval(showExpiry,1000);
+      showExpiry();expiryTimer=setInterval(showExpiry,1000);void refreshParticipants();
     }catch(error){if(generation===requestGeneration)el("pair-feedback").textContent=error.message;}
     finally{if(generation===requestGeneration)el("pair-phone").disabled=el("pair-screen").disabled=false;}
   }
-  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();};
+  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),3000);void createInvite("editor");};
   el("pair-close").onclick=()=>dialog.close();
-  dialog.addEventListener("close",()=>{requestGeneration++;clearInvite();el("owner-key").value="";el("pair-phone").disabled=el("pair-screen").disabled=false;});
+  let participantRefresh=null,participantRequest=0;
+  async function refreshParticipants(){
+    if(!boardOwner||!dialog.open)return;
+    const generation=requestGeneration,request=++participantRequest;
+    try{
+      const data=await boardRequest("participants");
+      if(!dialog.open||generation!==requestGeneration||request!==participantRequest)return;
+      const list=el("participants");list.replaceChildren();
+      for(const participant of data.participants){
+        if(!/^[0-9]+$/.test(participant.id))continue;
+        const line=document.createElement("li");
+        line.textContent=participant.id==="1"?"Этот компьютер":participant.role==="editor"?"Устройство · рисование":"Устройство · просмотр";
+        line.textContent+=participant.online===true?" · в сети":" · не в сети";
+        if(participant.id!=="1"){const button=document.createElement("button");button.textContent="Отключить";button.onclick=async()=>{try{await boardRequest("revoke/"+participant.id);await refreshParticipants();}catch(error){el("pair-feedback").textContent=error.message;}};line.append(" ",button);}
+        list.append(line);
+      }
+      el("participant-count").textContent="В сети: "+data.participants.filter(p=>p.online===true).length+" / "+data.participants.length;
+    }catch(error){if(dialog.open&&generation===requestGeneration&&request===participantRequest)el("participant-count").textContent=error.message;}
+  }
+  el("refresh-participants").onclick=()=>void refreshParticipants();
+  dialog.addEventListener("close",()=>{requestGeneration++;participantRequest++;clearInterval(participantRefresh);participantRefresh=null;clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=false;});
   el("pair-phone").onclick=()=>void createInvite("editor");
   el("pair-screen").onclick=()=>void createInvite("viewer");
   el("pair-copy").onclick=async()=>{if(!inviteUrl||Date.now()>=expires)return;try{await navigator.clipboard.writeText(inviteUrl);el("pair-feedback").textContent="Ссылка скопирована";}catch{el("pair-feedback").textContent="Не удалось скопировать. Используйте QR-код.";}};
-  el("pair-self").onclick=async()=>{
-    el("pair-self").disabled=true;
-    try{const result=await issue("viewer");if(joinRoom(new URL(result.url).hash.slice(6)))dialog.close();}
-    catch(error){el("pair-feedback").textContent=error.message;}
-    finally{el("pair-self").disabled=false;}
-  };
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
   renderer.resize();
   report("Готово · локальное хранение");
@@ -115,7 +194,7 @@ try{
   const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
-  el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();};
+  el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();report("Калибровка сброшена");};
   const pos=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top,time:e.timeStamp};};
   let streaming=false,streamGeneration=0;
   function streamPreview(){
@@ -143,8 +222,16 @@ try{
   let history=await loadHistory(db);
   const opId=packet=>packet.slice(18,34);
   const historyLimit=256;
+  const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    for(const id of ["segment-mode","erase-mode","select-mode","move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||Boolean(erasing)||connection.role==="viewer";
+    const busy=saving||importing||active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
+    for(const id of ["segment-mode","erase-mode","select-mode","draw-mode","tool"])el(id).disabled=busy||readonly;
+    const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
+    for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
+    el("undo-edit").disabled=busy||readonly||!history.undo.length;
+    el("redo-edit").disabled=busy||readonly||!history.redo.length;
+    canvas.dataset.mode=readonly?"viewer":editMode??"draw";
+    el("draw-mode").setAttribute("aria-pressed",String(editMode===null));
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("erase-mode").setAttribute("aria-pressed",String(editMode==="erase"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
@@ -194,12 +281,18 @@ try{
         }
         nextHistory=direction==="undo"?{undo:updated.slice(-historyLimit),redo:[...history.redo,moved].slice(-historyLimit)}:{undo:[...history.undo,moved].slice(-historyLimit),redo:updated.slice(-historyLimit)};
       }
-      await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;known.add(key(packet));renderer.invalidate();
-      void connection.pump().catch(()=>connection.close());report("Изменение сохранено");return true;
+      await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;recordPacket(packet);renderer.invalidate();
+      void connection.pump().catch(()=>connection.interrupt());report("Изменение сохранено");return true;
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
     finally{saving=false;updateEditControls();notifyWrites();}
   }
-  for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();report(editMode==="segment"?"Проведите ластиком по сегментам":editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
+  function setMode(mode){
+    editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
+    report(mode==="segment"?"Ластик сегментов включён":mode==="erase"?"Ластик объектов включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
+  }
+  for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>setMode(editMode===mode?null:mode);
+  el("draw-mode").onclick=()=>setMode(null);
+  el("tool").addEventListener("change",()=>setMode(null));
   for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
   const actions={
     grow:s=>({...s,scale:Math.min(20,s.scale*1.25)}),
@@ -211,9 +304,9 @@ try{
   };
   for(const [id,action] of Object.entries(actions))el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,action(state));};
   canvas.addEventListener("pointermove",e=>{if(drag?.pointer===e.pointerId){const p=pos(e);drag.last=p;renderer.dragOffset={x:(p.x-drag.start.x)/renderer.scale,y:(p.y-drag.start.y)/renderer.scale};renderer.request();report("Перемещение объекта");}});
-  canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
-  canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();});
-  canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();});
+  canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
+  canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();});
+  canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();});
   async function replayHistory(direction){
     if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
     const item=history[direction].at(-1);if(!item)return;
@@ -283,8 +376,8 @@ try{
       const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
       await persistBatch(db,packets,nextHistory);
       bridge.confirmEraser();history=nextHistory;
-      for(const packet of packets)known.add(key(packet));
-      renderer.invalidate();void connection.pump().catch(()=>connection.close());
+      for(const packet of packets)recordPacket(packet);
+      renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());
       report("Сохранено сегментов: "+count);
     }catch(error){bridge.cancelEraser();report("Ластик: "+error.message);}
     finally{saving=false;finishEraserUi();}
@@ -305,8 +398,9 @@ try{
     if(editMode){
       selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);renderer.selection=selected;renderer.request();
       if(selected&&editMode==="erase"){const state=bridge.objectState(selected);void edit(selected,{...state,visible:false});}
-      else if(selected){const state=bridge.objectState(selected);drag={pointer:e.pointerId,target:selected,state,start:p,last:p};canvas.setPointerCapture(e.pointerId);report("Перетащите объект или используйте инструменты трансформации");}
-      else report(selected?"Объект выбран. Используйте стрелки перемещения.":"Объект не найден");
+      else if(selected){const state=bridge.objectState(selected);drag={pointer:e.pointerId,target:selected,state,start:p,last:p};canvas.setPointerCapture(e.pointerId);updateEditControls();report("Перетащите объект или используйте инструменты трансформации");}
+      else report("Объект не найден");
+      updateEditControls();
       return;
     }
     const color=(parseInt(el("color").value.slice(1),16)*256+255)>>>0;
@@ -314,7 +408,7 @@ try{
     const device=selected==="auto"?(e.pointerType==="pen"?1:e.pointerType==="mouse"?2:0):Number(selected);
     if(!bridge.configureInput(device,Number(el("tool").value),Number(el("offset-x").value),Number(el("offset-y").value),Number(el("sensitivity").value))){report("Проверьте параметры калибровки");return;}
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
-    active=e.pointerId;invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
+    active=e.pointerId;invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();updateEditControls();renderer.request();
   });
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed||finishingStroke)return;
@@ -330,21 +424,31 @@ try{
     saving=true;failed=false;tools();report("Сохранение…");
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
-      await persist(db,packet);bridge.confirm();streaming=false;known.add(key(packet));active=null;lockedTools();void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
+      const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
+      const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[]}].slice(-historyLimit),redo:[]};
+      await persist(db,packet,nextHistory);bridge.confirm();history=nextHistory;streaming=false;recordPacket(packet);active=null;lockedTools();void connection.pump().catch(()=>connection.interrupt());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
-    finally{saving=false;tools();notifyWrites();}
+    finally{saving=false;tools();updateEditControls();notifyWrites();}
   }
   canvas.addEventListener("pointerup",e=>{if(e.pointerId===active&&!saving&&!failed){queue.push(pos(e));void save();}});
   function cancel(){
     if(active===null||saving||finishingStroke)return;
     if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}
-    queue=[];bridge.abort();bridge.cancel(active);active=null;lockedTools();invalidStroke=false;failed=false;renderer.request();tools();report("Штрих отменён");
+    queue=[];bridge.abort();bridge.cancel(active);active=null;lockedTools();invalidStroke=false;failed=false;renderer.request();tools();updateEditControls();report("Штрих отменён");
   }
   canvas.addEventListener("pointercancel",e=>{if(e.pointerId===active)cancel();});
   canvas.addEventListener("lostpointercapture",e=>{if(e.pointerId===active&&!saving&&!failed)cancel();});
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
-  el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();};
-  if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
+  el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();report(renderer.low?"Экономия энергии включена":"Обычный режим энергии");};
+  if(boardId&&fragment){
+    try{
+      connection.connect(await transportToken("join",fragment),{preserveRole:true});
+      remember();
+    }catch(error){remember(false);el("network-status").textContent=error.message;}
+  }else if(boardId&&autoReconnect){
+    try{connection.recoverConnection();remember();}
+    catch(error){el("network-status").textContent=error.message;}
+  }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}

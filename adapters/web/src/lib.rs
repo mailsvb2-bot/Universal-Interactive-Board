@@ -553,7 +553,7 @@ pub extern "C" fn prepare_masked_edit(
         {
             return -1;
         }
-        let clock = state.board.edits().map(|e| e.clock).max().unwrap_or(0);
+        let clock = state.board.max_edit_clock();
         let Some(clock) = clock.checked_add(1) else {
             return -1;
         };
