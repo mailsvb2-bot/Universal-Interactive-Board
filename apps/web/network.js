@@ -8,7 +8,7 @@ export class RoomConnection {
     Object.assign(this,{packets,receive,preview,resetPreviews,report,recover,onRole});
     this.socketFactory=socketFactory??(url=>new WebSocket(url));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
-    this.schedule=schedule??setTimeout;this.unschedule=unschedule??clearTimeout;
+    this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
     this.ws=null;this.paired=false;this.editor=false;this.role=null;
     this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
@@ -25,8 +25,9 @@ export class RoomConnection {
   }
   recoverConnection(){
     if(!this.endpoint()||!this.recover)throw new Error("Нет сохранённого подключения");
-    if(!this.stopped)return;
-    this.stopped=false;this.retries=0;this.reconnect();
+    if(this.paired)return;
+    const resume=this.resume;
+    this.pause();this.resume=resume;this.stopped=false;this.retries=0;this.reconnect();
   }
   pause(){
     const role=this.role;
@@ -145,7 +146,7 @@ export class RoomConnection {
   sendPreview(packet){
     const ws=this.ws;
     if(!this.paired||!this.editor||!ws||ws.readyState!==1||ws.bufferedAmount>300000)return false;
-    ws.send(packet);return true;
+    try{ws.send(packet);return true;}catch{this.interrupt();return false;}
   }
   async pump(){
     const ws=this.ws;

@@ -138,10 +138,10 @@ pub fn serve(
         let token = board
             .invite(1, Role::Editor)
             .map_err(|e| format!("{e:?}"))?;
-        let url = boards.invitation(&id, &board, Role::Editor)?;
+        let (url, peer) = boards.invitation(&id, &board, Role::Editor)?;
         let body = format!(
             r#"{{"board":"{id}","token":"{token}","invite":{}}}"#,
-            qr_payload(&url)?
+            board_qr_payload(&url, peer)?
         );
         return respond_cookie(
             stream,
@@ -198,10 +198,15 @@ pub fn serve(
                 } else {
                     Role::Viewer
                 };
-                let Ok(url) = boards.invitation(id, &board, role) else {
+                let Ok((url, peer)) = boards.invitation(id, &board, role) else {
                     return respond(stream, "429 Too Many Requests", "", "text/plain");
                 };
-                return respond(stream, "200 OK", &qr_payload(&url)?, "application/json");
+                return respond(
+                    stream,
+                    "200 OK",
+                    &board_qr_payload(&url, peer)?,
+                    "application/json",
+                );
             }
             "connect" => {
                 let token = board
@@ -282,5 +287,13 @@ fn qr_payload(url: &str) -> Result<String> {
     let url = url.replace('\\', "\\\\").replace('"', "\\\"");
     Ok(format!(
         r#"{{"url":"{url}","width":{width},"modules":"{modules}","ttl":120}}"#
+    ))
+}
+
+fn board_qr_payload(url: &str, peer: u128) -> Result<String> {
+    let payload = qr_payload(url)?;
+    Ok(format!(
+        r#"{{"peer":"{peer}",{}"#,
+        payload.strip_prefix('{').ok_or("QR payload")?
     ))
 }

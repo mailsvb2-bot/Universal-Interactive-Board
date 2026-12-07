@@ -137,7 +137,7 @@ try {
   assert.equal(created.status,200);
   const ownerCookie=created.headers.get("set-cookie").split(";")[0];
   const guest=await created.json();
-  assert.match(guest.board,/^[0-9a-f]{64}$/);
+  assert.match(guest.board,/^[0-9a-f]{64}$/);assert.match(guest.invite.peer,/^[0-9]+$/);
   assert.equal(guest.invite.modules.length,guest.invite.width**2);
   const qr=new URL(guest.invite.url);
   assert.equal(qr.origin,origin);
@@ -167,7 +167,7 @@ try {
   await phoneAgain.next();assert.equal(await phoneAgain.next(),"paired-editor");
   const roster=await post("/"+guest.board+"/participants",{cookie:ownerCookie});
   assert.equal(roster.status,200);
-  const peer=(await roster.json()).participants.find(p=>p.id!=="1");
+  const peer=(await roster.json()).participants.find(p=>p.id===guest.invite.peer&&p.online===true);
   assert(peer);
   assert.equal((await post("/"+guest.board+"/revoke/"+peer.id,{cookie:ownerCookie})).status,200);
   assert.equal((await post("/"+guest.board+"/resume",{cookie:phoneCookie})).status,401);

@@ -160,6 +160,11 @@ impl RoomRuntime {
         if room != self.session.room() {
             return Err(RuntimeError::Sync(SyncError::WrongRoom));
         }
+        let committed_id = match &message {
+            Message::Edit { edit, .. } => Some(edit.id),
+            Message::Stroke { stroke, .. } => Some(stroke.id),
+            _ => None,
+        };
         let completed = match &message {
             Message::Edit { .. } => {
                 self.authorize(grant, true, now)?;
@@ -207,6 +212,11 @@ impl RoomRuntime {
             .receive_message(&mut self.journal, message)
             .map_err(RuntimeError::Sync)?;
         if let Some(id) = ack_id {
+            peer.replay.confirm(id);
+        }
+        // A successful incoming durable commit proves this peer already has
+        // the operation. Do not send its entire drawing straight back to it.
+        if let Some(id) = committed_id {
             peer.replay.confirm(id);
         }
         if let Some(id) = completed {

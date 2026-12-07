@@ -44,7 +44,7 @@ export class Renderer {
     }
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(this.committed,0,0);
     ctx.setTransform(dpr,0,0,dpr,0,0);
-    for(let i=0;i<bridge.remoteCount();i++){const remote=bridge.renderRemote(i);if(remote)drawPacket(ctx,remote,scale);}
+    for(let i=0,n=bridge.remoteCount();i<n;i++){const remote=bridge.renderRemote(i);if(remote)drawPacket(ctx,remote,scale);}
     const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
     if(this.eraserCursor){
       const {x,y,radius}=this.eraserCursor;

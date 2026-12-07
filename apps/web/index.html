@@ -25,15 +25,15 @@
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
 <button id="pair-create" type="button" class="primary">Подключить устройство · QR</button>
-<label id="pair-manual">Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><span id="network-status" role="status">Локально</span></section>
+<label id="pair-manual">Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><span id="network-status" role="status">Локально</span><details id="device-management" hidden><summary>Устройства</summary><p id="participant-count"></p><ul id="participants"></ul><button id="refresh-participants">Обновить список</button></details></section>
 <dialog id="pair-dialog" aria-labelledby="pair-title">
 <h2 id="pair-title">Подключение устройства</h2>
-<p>Отсканируйте QR-код камерой телефона, чтобы подключить его к доске.</p>
-<div class="pair-actions"><button id="pair-phone" class="primary">Смартфон · рисование</button><button id="pair-screen">Экран · просмотр</button></div>
+<p>Отсканируйте код камерой телефона.</p>
+<div id="pair-result" hidden><canvas id="pair-qr" width="300" height="300" aria-label="QR-код приглашения"></canvas></div>
+<button id="pair-close" type="button">Закрыть</button>
 <p id="pair-feedback" role="status"></p>
-<div id="pair-result" hidden><canvas id="pair-qr" width="300" height="300" aria-label="QR-код приглашения"></canvas><p>Откройте камеру другого устройства и отсканируйте код.</p><p id="pair-expiry"></p><button id="pair-copy">Копировать ссылку</button></div>
-<section aria-label="Подключённые устройства"><p id="participant-count" role="status"></p><ul id="participants"></ul><button id="refresh-participants">Обновить список устройств</button></section>
-<button id="pair-close">Закрыть</button>
+<p id="pair-expiry"></p>
+<button id="pair-renew" hidden type="button">Новый QR-код</button>
 </dialog>
 <main><canvas id="board" aria-label="Область рисования"></canvas></main>
 <footer>Локальная доска · без обязательного облака · защищённое сопряжение по приглашению</footer>
