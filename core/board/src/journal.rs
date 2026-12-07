@@ -31,6 +31,7 @@ pub struct JournaledBoard {
     file: File,
     bytes: u64,
     poisoned: bool,
+    operations: Vec<(u128, usize)>,
 }
 
 impl JournaledBoard {
@@ -58,6 +59,7 @@ impl JournaledBoard {
             return Err(JournalError::Capacity);
         }
         let mut board = Board::default();
+        let mut operations = Vec::new();
         if bytes == 0 {
             file.write_all(MAGIC)?;
             file.sync_all()?;
@@ -91,13 +93,18 @@ impl JournaledBoard {
                     return Err(JournalError::InvalidRecord);
                 }
                 if matches!(payload.len(), 57 | 77 | 82 | 114) {
-                    board
-                        .apply_edit(decode_edit(&payload).map_err(|_| JournalError::InvalidRecord)?)
-                        .map_err(JournalError::Document)?;
+                    let edit = decode_edit(&payload).map_err(|_| JournalError::InvalidRecord)?;
+                    if board.apply_edit(edit).map_err(JournalError::Document)? == Outcome::Applied {
+                        operations.push((edit.id, 132));
+                    }
                 } else {
-                    board
-                        .apply_stroke(decode(&payload).map_err(|_| JournalError::InvalidRecord)?)
-                        .map_err(JournalError::Document)?;
+                    let stroke = decode(&payload).map_err(|_| JournalError::InvalidRecord)?;
+                    let entry = (stroke.id, 50 + stroke.points.len() * 16);
+                    if board.apply_stroke(stroke).map_err(JournalError::Document)?
+                        == Outcome::Applied
+                    {
+                        operations.push(entry);
+                    }
                 }
                 remaining -= 8 + len as u64;
             }
@@ -110,11 +117,18 @@ impl JournaledBoard {
             file,
             bytes,
             poisoned: false,
+            operations,
         })
     }
 
     pub fn board(&self) -> &Board {
         &self.board
+    }
+
+    /// In-memory index of the canonical journal, reconstructed on every open.
+    /// No secondary persistent state or independently committed cursor.
+    pub(crate) fn operations(&self) -> &[(u128, usize)] {
+        &self.operations
     }
 
     pub fn commit(&mut self, stroke: Stroke) -> Result<Outcome, JournalError> {
@@ -130,9 +144,13 @@ impl JournaledBoard {
             return Ok(Outcome::Duplicate);
         }
         self.append_record(&encode(&stroke))?;
-        self.board
+        let entry = (stroke.id, 50 + stroke.points.len() * 16);
+        let outcome = self
+            .board
             .apply_stroke(stroke)
-            .map_err(JournalError::Document)
+            .map_err(JournalError::Document)?;
+        self.operations.push(entry);
+        Ok(outcome)
     }
     pub fn commit_edit(&mut self, edit: Edit) -> Result<Outcome, JournalError> {
         if self.poisoned {
@@ -147,7 +165,9 @@ impl JournaledBoard {
             return Ok(Outcome::Duplicate);
         }
         self.append_record(&encode_edit(edit).map_err(|_| JournalError::InvalidRecord)?)?;
-        self.board.apply_edit(edit).map_err(JournalError::Document)
+        let outcome = self.board.apply_edit(edit).map_err(JournalError::Document)?;
+        self.operations.push((edit.id, 132));
+        Ok(outcome)
     }
     fn append_record(&mut self, payload: &[u8]) -> Result<(), JournalError> {
         let size = 8 + payload.len() as u64;
