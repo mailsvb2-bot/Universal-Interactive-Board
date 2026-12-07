@@ -94,7 +94,7 @@ pub extern "C" fn append_batch(pointer: u32) -> i32 {
             return -1;
         }
         let mut accepted = 0;
-        for item in state.buffer.chunks_exact(24) {
+        for item in state.buffer.as_chunks::<24>().0 {
             let x = f64::from_le_bytes(item[..8].try_into().unwrap());
             let y = f64::from_le_bytes(item[8..16].try_into().unwrap());
             let time = f64::from_le_bytes(item[16..].try_into().unwrap());
