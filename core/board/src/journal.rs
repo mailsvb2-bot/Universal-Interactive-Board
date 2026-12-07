@@ -1,5 +1,5 @@
 //! Local single-owner journal. A successful commit is acknowledged only after sync_all.
-//! A damaged or partial record fails closed; no automatic deletion of user data.
+//! Incomplete tails are reported and retained until explicit recovery approval.
 use crate::{ApplyError, Board, Outcome, Point, Stroke, MAX_POINTS};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -17,6 +17,7 @@ pub enum JournalError {
     Document(ApplyError),
     Capacity,
     Poisoned,
+    IncompleteTail { valid_bytes: u64, file_bytes: u64 },
 }
 
 impl From<io::Error> for JournalError {
@@ -33,13 +34,24 @@ pub struct JournaledBoard {
 }
 
 impl JournaledBoard {
-    /// Caller must ensure exclusive ownership of the path for the entire session.
+    /// OS-backed exclusive lock is retained for the lifetime of the journal.
     pub fn open(path: &Path) -> Result<Self, JournalError> {
+        Self::open_inner(path, false)
+    }
+
+    /// Explicit approval to discard only a structurally incomplete final frame.
+    /// A complete frame with invalid checksum or geometry is never discarded.
+    pub fn recover_incomplete_tail(path: &Path) -> Result<Self, JournalError> {
+        Self::open_inner(path, true)
+    }
+
+    fn open_inner(path: &Path, recover_tail: bool) -> Result<Self, JournalError> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
             .create(true)
             .open(path)?;
+        file.try_lock().map_err(io::Error::from)?;
         let mut bytes = file.metadata()?.len();
         if bytes > MAX_FILE {
             return Err(JournalError::Capacity);
@@ -58,14 +70,19 @@ impl JournaledBoard {
             let mut remaining = bytes - MAGIC.len() as u64;
             while remaining != 0 {
                 if remaining < 8 {
-                    return Err(JournalError::InvalidRecord);
+                    bytes = incomplete_tail(&file, bytes, remaining, recover_tail)?;
+                    break;
                 }
                 let mut header = [0; 8];
                 file.read_exact(&mut header)?;
                 let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
                 let checksum = u32::from_le_bytes(header[4..].try_into().unwrap());
-                if !(HEADER..=MAX_RECORD).contains(&len) || len as u64 > remaining - 8 {
+                if !(HEADER..=MAX_RECORD).contains(&len) {
                     return Err(JournalError::InvalidRecord);
+                }
+                if len as u64 > remaining - 8 {
+                    bytes = incomplete_tail(&file, bytes, remaining, recover_tail)?;
+                    break;
                 }
                 let mut payload = vec![0; len];
                 file.read_exact(&mut payload)?;
@@ -78,6 +95,9 @@ impl JournaledBoard {
                 remaining -= 8 + len as u64;
             }
         }
+        // A prior interrupted writer may have left complete but unsynced frames.
+        // Do not acknowledge replayed data until it is synced by this owner.
+        file.sync_all()?;
         Ok(Self {
             board,
             file,
@@ -124,6 +144,24 @@ impl JournaledBoard {
             .apply_stroke(stroke)
             .map_err(JournalError::Document)
     }
+}
+
+fn incomplete_tail(
+    file: &File,
+    file_bytes: u64,
+    remaining: u64,
+    approved: bool,
+) -> Result<u64, JournalError> {
+    let valid_bytes = file_bytes - remaining;
+    if !approved {
+        return Err(JournalError::IncompleteTail {
+            valid_bytes,
+            file_bytes,
+        });
+    }
+    file.set_len(valid_bytes)?;
+    file.sync_all()?;
+    Ok(valid_bytes)
 }
 
 fn encode(stroke: &Stroke) -> Vec<u8> {
