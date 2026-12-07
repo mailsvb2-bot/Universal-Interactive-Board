@@ -41,3 +41,25 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 #pair-qr{width:min(100%,300px,50dvh);margin:8px auto}
 #pair-close{display:block;width:100%;margin:8px 0}
 #device-management{font-size:.85rem}
+
+/* Keep the canvas visible in portrait AND short landscape viewports. */
+header,footer,.tools{flex-shrink:0}
+.tools{display:block;max-height:34dvh;overflow:auto;overscroll-behavior:contain}
+.quick-tools,.advanced-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.advanced{margin-top:5px}
+.advanced summary{cursor:pointer;font-size:.85rem;color:#475569}
+.advanced-tools{padding-top:7px}
+#viewport{display:flex;align-items:flex-start;justify-content:flex-start;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
+#board{flex:none;border:0;border-radius:4px;box-shadow:0 0 0 1px #cbd5e1}
+button:disabled[aria-pressed="true"]{opacity:1}
+@media (max-width:760px),(max-height:500px){
+ header{padding:5px 8px;gap:4px;font-size:.8rem;flex-wrap:nowrap}
+ #status{font-size:.72rem;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .tools{padding:4px 6px;max-height:32dvh}
+ .quick-tools{flex-wrap:nowrap;overflow-x:auto;gap:5px;scrollbar-width:thin;padding:3px 1px}
+ .quick-tools>*{flex:none;white-space:nowrap}
+ .quick-tools button,.quick-tools select{font-size:.78rem;padding:5px 7px;min-height:32px}
+ .advanced{margin:2px 0}
+ .advanced summary{font-size:.72rem}
+ footer{display:none}
+}

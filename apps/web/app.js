@@ -198,12 +198,12 @@ try{
   dialog.addEventListener("close",()=>{requestGeneration++;participantRequest++;clearInterval(participantRefresh);participantRefresh=null;clearInvite();});
   el("pair-renew").onclick=()=>void createInvite("editor");
   el("device-management").addEventListener("toggle",()=>void refreshParticipants());
-  new ResizeObserver(()=>renderer.resize()).observe(canvas);
+  new ResizeObserver(()=>renderer.resize()).observe(canvas.parentElement);
   renderer.resize();
   report("Готово · локальное хранение");
   const tools=()=>{el("retry").disabled=!failed||saving||invalidStroke;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const settings=["tool","device","sensitivity","offset-x","offset-y","smooth","width","color"];
-  const lockedTools=()=>{for(const id of settings)el(id).disabled=active!==null;el("reset-calibration").disabled=active!==null;};
+  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=connection.role==="viewer"||active!==null;el("reset-calibration").disabled=active!==null;};
   const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
@@ -237,8 +237,8 @@ try{
   const historyLimit=256;
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    const busy=saving||importing||active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
-    for(const id of ["segment-mode","erase-mode","select-mode","draw-mode","tool"])el(id).disabled=busy||readonly;
+    const busy=saving||active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
+    for(const id of ["segment-mode","erase-mode","select-mode","draw-mode","tool"])el(id).disabled=readonly;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
     el("undo-edit").disabled=busy||readonly||!history.undo.length;
@@ -300,6 +300,7 @@ try{
     finally{saving=false;updateEditControls();notifyWrites();}
   }
   function setMode(mode){
+    if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
     editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
     report(mode==="segment"?"Ластик сегментов включён":mode==="erase"?"Ластик объектов включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
   }
@@ -452,7 +453,7 @@ try{
   canvas.addEventListener("pointercancel",e=>{if(e.pointerId===active)cancel();});
   canvas.addEventListener("lostpointercapture",e=>{if(e.pointerId===active&&!saving&&!failed)cancel();});
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
-  el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
+  el("zoom").onchange=()=>{renderer.zoom=Number(el("zoom").value);renderer.resize();};
   el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();report(renderer.low?"Экономия энергии включена":"Обычный режим энергии");};
   if(boardId&&fragment){
     try{

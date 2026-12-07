@@ -10,22 +10,24 @@
 <body>
 <header><strong>Universal Interactive Board</strong><span id="status" role="status">Загрузка…</span></header>
 <section class="tools" aria-label="Инструменты">
-<label>Инструмент <select id="tool"><option value="0">Перо</option><option value="1">Маркер</option><option value="2">Линия</option><option value="3">Прямоугольник</option><option value="4">Эллипс</option></select></label>
+<div class="quick-tools"><label>Инструмент <select id="tool"><option value="0">Перо</option><option value="1">Маркер</option><option value="2">Линия</option><option value="3">Прямоугольник</option><option value="4">Эллипс</option></select></label><label>Цвет <input type="color" id="color" value="#172554"></label><button id="draw-mode" aria-pressed="true">Рисование</button><button id="segment-mode" aria-pressed="false">Ластик сегментов</button><button id="erase-mode">Ластик объектов</button><button id="select-mode">Выделить</button><button id="undo-edit">Отмена</button><button id="redo-edit">Повтор</button><button id="pair-create" type="button" class="primary">Подключить устройство · QR</button><span id="network-status" role="status">Локально</span></div>
+<details class="advanced"><summary>Настройки и дополнительные инструменты</summary><div class="advanced-tools">
+
 <label>Профиль <select id="device"><option value="auto">Авто</option><option value="0">Палец</option><option value="1">Стилус</option><option value="2">Мышь</option></select></label>
 <label>Чувствительность <input type="range" id="sensitivity" min="0.25" max="4" step="0.05" value="1"></label>
 <label>Смещение X <input type="number" id="offset-x" min="-100" max="100" value="0"></label>
 <label>Смещение Y <input type="number" id="offset-y" min="-100" max="100" value="0"></label>
 <button id="reset-calibration" type="button">Сброс калибровки</button>
-<label>Цвет <input type="color" id="color" value="#172554"></label>
+
 <label>Толщина <input type="range" id="width" min="1" max="24" value="3"></label>
 <label>Сглаживание <input type="range" id="smooth" min="0" max="1" step="0.05" value="0.4"></label>
 <label>Масштаб <select id="zoom"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="5">5×</option><option value="10">10×</option></select></label>
 <label><input type="checkbox" id="low"> Экономия энергии</label>
-<button id="draw-mode" aria-pressed="true">Рисование</button><button id="segment-mode" aria-pressed="false">Ластик сегментов</button><button id="erase-mode">Ластик объектов</button><button id="select-mode">Выделить</button><button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button><button id="undo-edit">Отмена</button><button id="redo-edit">Повтор</button>
+<button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
-<button id="pair-create" type="button" class="primary">Подключить устройство · QR</button>
-<label id="pair-manual">Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><span id="network-status" role="status">Локально</span><details id="device-management" hidden><summary>Устройства</summary><p id="participant-count"></p><ul id="participants"></ul><button id="refresh-participants">Обновить список</button></details></section>
+
+<label id="pair-manual">Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><details id="device-management" hidden><summary>Устройства</summary><p id="participant-count"></p><ul id="participants"></ul><button id="refresh-participants">Обновить список</button></details></div></details></section>
 <dialog id="pair-dialog" aria-labelledby="pair-title">
 <h2 id="pair-title">Подключение устройства</h2>
 <p>Отсканируйте код камерой телефона.</p>
@@ -35,7 +37,7 @@
 <p id="pair-expiry"></p>
 <button id="pair-renew" hidden type="button">Новый QR-код</button>
 </dialog>
-<main><canvas id="board" aria-label="Область рисования"></canvas></main>
+<main id="viewport"><canvas id="board" aria-label="Область рисования"></canvas></main>
 <footer>Локальная доска · без обязательного облака · защищённое сопряжение по приглашению</footer>
 <script type="module" src="./app.js"></script>
 </body>
