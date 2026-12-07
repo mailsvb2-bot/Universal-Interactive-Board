@@ -37,11 +37,7 @@ impl SyncSession {
         })
     }
 
-    pub fn send_stroke(
-        &mut self,
-        board: &JournaledBoard,
-        id: u128,
-    ) -> Result<Vec<u8>, SyncError> {
+    pub fn send_stroke(&mut self, board: &JournaledBoard, id: u128) -> Result<Vec<u8>, SyncError> {
         let stroke = board.board().stroke(id).ok_or(SyncError::UnknownStroke)?;
         if self.in_flight.len() >= MAX_IN_FLIGHT && !self.in_flight.contains(&id) {
             return Err(SyncError::Backpressure);

@@ -116,4 +116,3 @@ pub(crate) fn decode(data: &[u8]) -> Result<Stroke, CodecError> {
         points,
     })
 }
-
