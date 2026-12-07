@@ -28,11 +28,10 @@
 <label>Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><span id="network-status" role="status">Локально</span></section>
 <dialog id="pair-dialog" aria-labelledby="pair-title">
 <h2 id="pair-title">Подключение устройства</h2>
-<p>Создайте одноразовое приглашение. Для этой частной доски требуется ключ владельца.</p>
-<label>Ключ владельца <input id="owner-key" type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
+<p>Отсканируйте QR-код камерой телефона, чтобы подключить его к доске.</p>
 <div class="pair-actions"><button id="pair-phone" class="primary">Смартфон · рисование</button><button id="pair-screen">Экран · просмотр</button></div>
 <p id="pair-feedback" role="status"></p>
-<div id="pair-result" hidden><canvas id="pair-qr" width="300" height="300" aria-label="QR-код приглашения"></canvas><p>Откройте камеру другого устройства и отсканируйте код.</p><p id="pair-expiry"></p><button id="pair-copy">Копировать ссылку</button><button id="pair-self">Подключить этот компьютер как экран</button></div>
+<div id="pair-result" hidden><canvas id="pair-qr" width="300" height="300" aria-label="QR-код приглашения"></canvas><p>Откройте камеру другого устройства и отсканируйте код.</p><p id="pair-expiry"></p><button id="pair-copy">Копировать ссылку</button></div>
 <button id="pair-close">Закрыть</button>
 </dialog>
 <main><canvas id="board" aria-label="Область рисования"></canvas></main>

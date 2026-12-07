@@ -1,5 +1,6 @@
 //! Explicitly launched HTTPS room stand. No public bind or plaintext fallback.
 mod operator;
+mod boards;
 
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::{
@@ -63,6 +64,7 @@ fn serve(
     config: Arc<ServerConfig>,
     gateway: Arc<Gateway>,
     assets: PathBuf,
+    boards: Arc<boards::Boards>,
     owner: Option<Arc<operator::Owner>>,
 ) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(30)))?;
@@ -80,7 +82,8 @@ fn serve(
     }
     let request = std::str::from_utf8(&header)?;
     let line = request.lines().next().ok_or("missing request")?;
-    if line == "GET /room HTTP/1.1" {
+    let selected = if line == "GET /room HTTP/1.1" { Some(gateway.clone()) } else if let Some(id) = line.strip_prefix("GET /room/").and_then(|s| s.strip_suffix(" HTTP/1.1")) { boards.get(id) } else { None };
+    if let Some(gateway) = selected {
         stream.sock.set_read_timeout(Some(Duration::from_secs(5)))?;
         return gateway
             .serve(
@@ -98,7 +101,7 @@ fn serve(
             .map_err(|e| format!("{e:?}").into());
     }
     if line.starts_with("POST /operator/") {
-        return operator::serve(&mut stream, request, &gateway, owner.as_deref());
+        return operator::serve(&mut stream, request, &gateway, owner.as_deref(), &boards);
     }
     let (name, mime) = match line {
         "GET / HTTP/1.1" | "GET /index.html HTTP/1.1" => ("index.html", "text/html; charset=utf-8"),
@@ -149,6 +152,7 @@ fn main() -> Result<()> {
     )
     .map_err(|e| format!("{e:?}"))?;
     let gateway = Arc::new(Gateway::new(room, args[2].clone()).map_err(|e| format!("{e:?}"))?);
+    let boards = Arc::new(boards::Boards::new(PathBuf::from(format!("{}.boards", args[5])), args[2].clone())?);
     let owner = std::env::var_os("UIB_OWNER_KEY_FILE")
         .map(operator::Owner::load)
         .transpose()?
@@ -207,9 +211,10 @@ fn main() -> Result<()> {
         let gateway = gateway.clone();
         let assets = assets.clone();
         let owner = owner.clone();
+        let boards = boards.clone();
         std::thread::spawn(move || {
             let _slot = slot;
-            let _ = serve(socket, config, gateway, assets, owner);
+            let _ = serve(socket, config, gateway, assets, boards, owner);
         });
     }
     Ok(())

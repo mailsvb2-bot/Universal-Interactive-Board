@@ -211,7 +211,7 @@ impl Gateway {
             stream,
             |req: &Request, response: Response| {
                 let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
-                if req.uri().path() != "/room"
+                if !(req.uri().path() == "/room" || req.uri().path().strip_prefix("/room/").is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())))
                     || req.uri().query().is_some()
                     || origin != Some(self.origin.as_str())
                 {

@@ -64,14 +64,18 @@ pub fn serve(
     request: &str,
     gateway: &Gateway,
     owner: Option<&Owner>,
+    boards: &crate::boards::Boards,
 ) -> Result<()> {
     let mut origin = None;
     let mut authorization = None;
     let mut length = None;
     let mut lines = request.lines();
-    let role = match lines.next() {
-        Some("POST /operator/invite/editor HTTP/1.1") => Role::Editor,
-        Some("POST /operator/invite/viewer HTTP/1.1") => Role::Viewer,
+    let path = lines.next().and_then(|s| s.strip_prefix("POST ")).and_then(|s| s.strip_suffix(" HTTP/1.1")).unwrap_or("");
+    let create = path == "/operator/board";
+    let guest = path.strip_prefix("/operator/board/").and_then(|s| s.split_once('/'));
+    let role = match guest.map(|(_, role)| role).unwrap_or(path) {
+        "editor" | "/operator/invite/editor" | "/operator/board" => Role::Editor,
+        "viewer" | "/operator/invite/viewer" => Role::Viewer,
         _ => return respond(stream, "404 Not Found", "", "text/plain"),
     };
     for line in lines {
@@ -101,6 +105,27 @@ pub fn serve(
     if origin != Some(gateway.origin()) || length.is_some_and(|v| v != "0") {
         return respond(stream, "403 Forbidden", "", "text/plain");
     }
+    if create {
+        let Ok((id, owner, board)) = boards.create() else {
+            return respond(stream, "429 Too Many Requests", "", "text/plain");
+        };
+        let Ok(url) = boards.invitation(&id, &board, Role::Editor) else {
+            return respond(stream, "503 Service Unavailable", "", "text/plain");
+        };
+        let token = url.rsplit_once("#").ok_or("token")?.1;
+        let token = token.split_once("&pair=").ok_or("token")?.1;
+        let body = format!(r#"{{"board":"{id}","owner":"{owner}","token":"{token}"}}"#);
+        return respond(stream, "200 OK", &body, "application/json");
+    }
+    if let Some((id, _)) = guest {
+        let Some(board) = authorization.and_then(|v| v.strip_prefix("Bearer ")).and_then(|key| boards.authorized(id, key)) else {
+            return respond(stream, "401 Unauthorized", "", "text/plain");
+        };
+        let Ok(url) = boards.invitation(id, &board, role) else {
+            return respond(stream, "429 Too Many Requests", "", "text/plain");
+        };
+        return qr(stream, &url);
+    }
     let Some(owner) = owner else {
         return respond(stream, "503 Service Unavailable", "", "text/plain");
     };
@@ -116,6 +141,9 @@ pub fn serve(
     let Ok(url) = gateway.browser_invitation(role) else {
         return respond(stream, "429 Too Many Requests", "", "text/plain");
     };
+    qr(stream, &url)
+}
+fn qr(stream: &mut impl Write, url: &str) -> Result<()> {
     let code = qrcode::QrCode::new(url.as_bytes())?;
     // Return a bounded matrix, not HTML or a remotely hosted QR image.
     let width = code.width();

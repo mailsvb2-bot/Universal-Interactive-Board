@@ -2,7 +2,7 @@
 // Continuation credentials exist only in this connection object, never in URLs or storage.
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
-const MAX_RETRIES=8;
+const MAX_RETRIES=40;
 export class RoomConnection {
   constructor({packets,receive,preview,resetPreviews,report, socketFactory, endpoint, schedule, unschedule}){
     Object.assign(this,{packets,receive,preview,resetPreviews,report});
@@ -43,7 +43,7 @@ export class RoomConnection {
       this.detach();
       if(this.stopped)return;
       if(!this.resume||this.retries>=MAX_RETRIES){this.resume=null;this.role=null;this.stopped=true;this.report("Связь потеряна. Нужно новое приглашение.");return;}
-      const delay=Math.min(8000,250*2**this.retries++);
+      const delay=Math.min(15000,250*2**this.retries++);
       this.report("Восстановление связи… Локальные данные сохранены.");
       this.retryTimer=this.schedule(()=>{this.retryTimer=null;if(!this.stopped&&this.resume)this.open("resume:"+this.resume);},delay);
     };
