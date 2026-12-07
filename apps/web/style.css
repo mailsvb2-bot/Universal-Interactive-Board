@@ -63,3 +63,6 @@ button:disabled[aria-pressed="true"]{opacity:1}
  .advanced summary{font-size:.72rem}
  footer{display:none}
 }
+
+.history-arrow{font-size:1.45rem;line-height:1;min-width:40px;min-height:36px;font-weight:600}
+@media (max-width:760px),(max-height:500px){.quick-tools .history-arrow{font-size:1.35rem;min-width:36px}}

@@ -243,15 +243,15 @@ try{
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
-    for(const id of ["segment-mode","erase-mode","select-mode","draw-mode","tool"])if(el(id).disabled!==readonly)el(id).disabled=readonly;
+    for(const id of ["segment-mode","select-mode","draw-mode","tool"])if(el(id).disabled!==readonly)el(id).disabled=readonly;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
+    el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
     el("undo-edit").disabled=busy||readonly||!history.undo.length;
     el("redo-edit").disabled=busy||readonly||!history.redo.length;
     canvas.dataset.mode=readonly?"viewer":editMode??"draw";
     el("draw-mode").setAttribute("aria-pressed",String(editMode===null));
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
-    el("erase-mode").setAttribute("aria-pressed",String(editMode==="erase"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
   async function edit(target,next,record=true,mask=0,segment=0,transition=null){
@@ -307,10 +307,11 @@ try{
   function setMode(mode){
     if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
     editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
-    report(mode==="segment"?"Ластик сегментов включён":mode==="erase"?"Ластик объектов включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
+    report(mode==="segment"?"Ластик включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
   }
-  for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>setMode(editMode===mode?null:mode);
+  for(const [id,mode] of [["segment-mode","segment"],["select-mode","select"]])el(id).onclick=()=>setMode(editMode===mode?null:mode);
   el("draw-mode").onclick=()=>setMode(null);
+  el("delete-selected").onclick=()=>{if(selected&&editMode==="select")void edit(selected,{visible:false});};
   el("tool").addEventListener("change",()=>setMode(null));
   for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
   const actions={
@@ -435,8 +436,7 @@ try{
     }
     if(editMode){
       selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);renderer.selection=selected;renderer.request();
-      if(selected&&editMode==="erase"){const state=bridge.objectState(selected);void edit(selected,{...state,visible:false});}
-      else if(selected){const state=bridge.objectState(selected);drag={pointer:e.pointerId,target:selected,state,start:p,last:p};canvas.setPointerCapture(e.pointerId);updateEditControls();report("Перетащите объект или используйте инструменты трансформации");}
+      if(selected){const state=bridge.objectState(selected);drag={pointer:e.pointerId,target:selected,state,start:p,last:p};canvas.setPointerCapture(e.pointerId);updateEditControls();report("Перетащите объект или используйте инструменты трансформации");}
       else report("Объект не найден");
       updateEditControls();
       return;
