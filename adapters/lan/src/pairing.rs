@@ -172,7 +172,8 @@ impl Invitations {
     }
 
     pub fn next_browser_peer(&self) -> Result<u128, PairingError> {
-        self.highest_device_peer.max((1u128 << 64) - 1)
+        self.highest_device_peer
+            .max((1u128 << 64) - 1)
             .checked_add(1)
             .ok_or(PairingError::Capacity)
     }
