@@ -32,6 +32,7 @@ export class Renderer {
     const w=PAGE_WIDTH*scale,h=PAGE_HEIGHT*scale;
     const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
     // Do not resize the backing buffer unless its size actually changes.
+    // Canvas CSS dimensions and backing pixels use the same aspect ratio.
     this.canvas.style.width=w+"px";this.canvas.style.height=h+"px";
     const bw=Math.max(1,Math.round(w*density)),bh=Math.max(1,Math.round(h*density));
     if(this.canvas.width===bw&&this.canvas.height===bh&&this.scale===scale&&this.dpr===density)return;

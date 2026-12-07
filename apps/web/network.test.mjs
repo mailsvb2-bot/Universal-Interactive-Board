@@ -19,3 +19,20 @@ test("browser-native timers retain global receiver on connect, handshake and clo
     c.close();assert.equal(timers.size,0);
   }finally{globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
 });
+
+test("a durable change immediately requests replay, including changes during replay",async()=>{
+  const sent=[];
+  const socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));
+  await c.message(socket,"paired-editor",c.generation);
+  assert.deepEqual(sent,["replay"]);
+  await c.message(socket,"changed",c.generation);
+  assert.deepEqual(sent,["replay"]);
+  await c.message(socket,"replay-end",c.generation);
+  assert.deepEqual(sent,["replay","replay"]);
+  await c.message(socket,"replay-end",c.generation);
+  await c.message(socket,"changed",c.generation);
+  assert.deepEqual(sent,["replay","replay","replay"]);
+  c.close();
+});
