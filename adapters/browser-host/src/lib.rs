@@ -127,7 +127,10 @@ impl Gateway {
         Ok(invite.secret().iter().map(|b| format!("{b:02x}")).collect())
     }
 
-    fn redeem(&self, token: &str) -> Result<Grant, Error> {
+    fn redeem(&self, token: &str, sender: SyncSender<Vec<u8>>) -> Result<(Grant, String), Error> {
+        let (resume, token) = token
+            .strip_prefix("resume:")
+            .map_or((false, token), |t| (true, t));
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Unauthorized);
         }
@@ -138,14 +141,34 @@ impl Gateway {
         }
         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
         let now = self.now();
-        let entry = state
-            .invites
-            .redeem(&bytes, now)
-            .map_err(|_| Error::Unauthorized)?;
-        state
+        let entry = if resume {
+            state.invites.redeem_resume(&bytes, now)
+        } else {
+            state.invites.redeem(&bytes, now)
+        }
+        .map_err(|_| Error::Unauthorized)?;
+        // Clear any superseded transport before issuing the next grant.
+        state.remove_peer(entry.peer);
+        let grant = state
             .room
             .approve(entry.peer, entry.role, now, entry.lease_ms)
-            .map_err(Error::Runtime)
+            .map_err(Error::Runtime)?;
+        let credential = match state.invites.issue_resume(grant, now) {
+            Ok(credential) => credential,
+            Err(_) => {
+                state.remove_peer(grant.peer);
+                return Err(Error::Unauthorized);
+            }
+        };
+        let secret = credential
+            .secret()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        state
+            .subscribers
+            .insert(grant.peer, (grant, sender, Default::default()));
+        Ok((grant, secret))
     }
 
     pub fn revoke(&self, peer: u128) -> Result<(), Error> {
@@ -185,22 +208,14 @@ impl Gateway {
         let WsMessage::Text(token) = ws.read().map_err(Error::WebSocket)? else {
             return Err(Error::Unauthorized);
         };
-        let grant = self.redeem(token.as_str())?;
-        if let Err(error) = paired(ws.get_mut()) {
-            self.state
-                .lock()
-                .map_err(|_| Error::Lock)?
-                .room
-                .disconnect(grant, self.now());
-            return Err(Error::Io(error));
-        }
         let (sender, receiver) = mpsc::sync_channel(64);
-        self.state
-            .lock()
-            .map_err(|_| Error::Lock)?
-            .subscribers
-            .insert(grant.peer, (grant, sender, Default::default()));
+        let (grant, credential) = self.redeem(token.as_str(), sender)?;
         let result = (|| {
+            // Rotation is delivered before the role message. Never place a
+            // continuation secret in a URL, log, or persistent browser store.
+            ws.send(WsMessage::Text(format!("resume:{credential}").into()))
+                .map_err(Error::WebSocket)?;
+            paired(ws.get_mut()).map_err(Error::Io)?;
             ws.send(WsMessage::Text(
                 if grant.role == Role::Editor {
                     "paired-editor"
@@ -269,6 +284,14 @@ impl Gateway {
                             ws.send(WsMessage::Binary(packet.into()))
                                 .map_err(Error::WebSocket)?;
                         }
+                    }
+                    WsMessage::Text(command) if command == "leave" => {
+                        let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+                        if state.subscribers.get(&grant.peer).map(|(g, _, _)| *g) == Some(grant) {
+                            state.invites.revoke_peer(grant.peer);
+                            state.remove_peer(grant.peer);
+                        }
+                        return Ok(());
                     }
                     WsMessage::Text(command) if command == "replay" => {
                         let packets = self

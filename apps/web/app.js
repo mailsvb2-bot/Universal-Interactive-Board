@@ -36,9 +36,10 @@ try{
   report("Готово · локальное хранение");
   const tools=()=>{el("retry").disabled=!failed||saving;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const pos=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top,time:e.timeStamp};};
-  let streaming=false;
+  let streaming=false,streamGeneration=0;
   function streamPreview(){
     if(!streaming)return;
+    if(connection.generation!==streamGeneration){streaming=false;return;}
     for(let packet; (packet=bridge.nextPreview());){
       if(!connection.sendPreview(packet)){const cancel=bridge.cancelPreview();if(cancel)connection.sendPreview(cancel);streaming=false;break;}
     }
@@ -55,11 +56,11 @@ try{
   }
   function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
   canvas.addEventListener("pointerdown",e=>{
-    if(active!==null||saving||importing||(connection.paired&&!connection.editor)||e.button!==0)return;
+    if(active!==null||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     const color=(parseInt(el("color").value.slice(1),16)*256+255)>>>0;
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
-    active=e.pointerId;streaming=connection.paired&&connection.editor;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
+    active=e.pointerId;streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();renderer.request();
   });
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed)return;
@@ -86,6 +87,6 @@ try{
   canvas.addEventListener("lostpointercapture",e=>{if(e.pointerId===active&&!saving&&!failed)cancel();});
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
-  el("low").onchange=()=>{renderer.low=el("low").checked;renderer.request();};
+  el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();};
   window.addEventListener("beforeunload",e=>{if(active!==null){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}

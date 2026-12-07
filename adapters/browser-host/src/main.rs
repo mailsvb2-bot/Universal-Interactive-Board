@@ -166,7 +166,19 @@ fn main() -> Result<()> {
             };
             peer += 1;
             match operator.invite(peer, role) {
-                Ok(token) => println!("peer={peer} {origin}/#pair={token}"),
+                Ok(token) => {
+                    let url = format!("{origin}/#pair={token}");
+                    println!("peer={peer} {url}");
+                    match qrcode::QrCode::new(url.as_bytes()) {
+                        Ok(code) => eprintln!(
+                            "{}",
+                            code.render::<qrcode::render::unicode::Dense1x2>()
+                                .quiet_zone(true)
+                                .build()
+                        ),
+                        Err(_) => eprintln!("QR unavailable; use the local invitation link."),
+                    }
+                }
                 Err(e) => eprintln!("invite: {e:?}"),
             }
         }

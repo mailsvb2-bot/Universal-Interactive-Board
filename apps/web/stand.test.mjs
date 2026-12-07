@@ -37,6 +37,8 @@ try {
   host.stdin.write("editor\nviewer\n");
   const tokens=await waitFor(()=>{const m=[...output.matchAll(/#pair=([0-9a-f]{64})/g)];return m.length===2?m.map(x=>x[1]):null;});
   const editor=await connect(tokens[0]),viewer=await connect(tokens[1]);
+  const editorResume=await editor.next(),viewerResume=await viewer.next();
+  assert.match(editorResume,/^resume:[0-9a-f]{64}$/);assert.match(viewerResume,/^resume:[0-9a-f]{64}$/);
   assert.equal(await editor.next(),"paired-editor");assert.equal(await viewer.next(),"paired-viewer");
   const source=await makeBoard(),target=await makeBoard();
   assert(source.begin(1,10,20,1,0x112233ff,3,1));
@@ -68,6 +70,16 @@ try {
   editor.ws.send(source.nextPreview());target.receivePreview(await viewer.next());
   editor.ws.close();target.receivePreview(await viewer.next());assert.equal(target.remoteCount(),0);
   assert.equal(target.count(),1);
+  source.cancel(3);
+  const resumed=await connect(editorResume);
+  const rotated=await resumed.next();assert.match(rotated,/^resume:[0-9a-f]{64}$/);assert.notEqual(rotated,editorResume);
+  assert.equal(await resumed.next(),"paired-editor");
+  resumed.ws.send(packet);const duplicateAck=await resumed.next();assert.deepEqual(duplicateAck,ack);
+  const old=await connect(editorResume);
+  await waitFor(()=>old.ws.readyState===3);
+  resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);
+  const revoked=await connect(rotated);await waitFor(()=>revoked.ws.readyState===3);
+  console.log("STAND_OK reconnect, credential rotation, stale-token rejection, explicit leave, idempotent replay;");
   console.log("STAND_OK live BEGIN/UPDATE before commit, CANCEL, disconnect cleanup, durable ACK");
   for(const client of clients)client.close();
   await dispatcher.destroy();
