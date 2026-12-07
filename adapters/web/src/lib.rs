@@ -1,0 +1,230 @@
+//! Browser ABI: one canonical board and input engine. JS only transports bytes and renders.
+use std::cell::RefCell;
+use uib_board::coordinates::Viewport;
+use uib_board::ink::InkProfile;
+use uib_board::input::{InputEngine, Sample};
+use uib_board::protocol::Message;
+use uib_board::{Board, Point, Stroke};
+
+const MAX_BUFFER: usize = 300_000;
+
+#[derive(Default)]
+struct State {
+    board: Board,
+    input: InputEngine,
+    staged: Option<(u64, Stroke)>,
+    buffer: Vec<u8>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn sample(pointer: u32, x: f64, y: f64, time: f64) -> Option<Sample> {
+    if !(0.0..=1e15).contains(&time) {
+        return None;
+    }
+    Some(Sample {
+        pointer: u64::from(pointer),
+        screen: Point { x, y },
+        time_us: (time * 1000.0) as u64,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn buffer(size: u32) -> u32 {
+    if size as usize > MAX_BUFFER {
+        return 0;
+    }
+    STATE.with_borrow_mut(|state| {
+        state.buffer.resize(size as usize, 0);
+        state.buffer.as_mut_ptr() as usize as u32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn begin(
+    pointer: u32,
+    x: f64,
+    y: f64,
+    time: f64,
+    id_hi: u64,
+    id_lo: u64,
+    color: u32,
+    width: f64,
+    origin_x: f64,
+    origin_y: f64,
+    scale: f64,
+) -> i32 {
+    let Some(sample) = sample(pointer, x, y, time) else {
+        return -1;
+    };
+    let Some(viewport) = Viewport::new(
+        Point {
+            x: origin_x,
+            y: origin_y,
+        },
+        scale,
+        Point { x: 0.0, y: 0.0 },
+    ) else {
+        return -1;
+    };
+    STATE.with_borrow_mut(|state| {
+        let id = (u128::from(id_hi) << 64) | u128::from(id_lo);
+        if state.staged.is_some() || state.board.stroke(id).is_some() {
+            return -1;
+        }
+        if state
+            .input
+            .begin(sample, viewport, id, color.to_be_bytes(), width)
+            .is_ok()
+        {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+/// Packed little-endian triples x/y/time, 24 bytes each. A failed batch reports accepted count.
+#[no_mangle]
+pub extern "C" fn append_batch(pointer: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some() || !state.buffer.len().is_multiple_of(24) {
+            return -1;
+        }
+        let mut accepted = 0;
+        for item in state.buffer.chunks_exact(24) {
+            let x = f64::from_le_bytes(item[..8].try_into().unwrap());
+            let y = f64::from_le_bytes(item[8..16].try_into().unwrap());
+            let time = f64::from_le_bytes(item[16..].try_into().unwrap());
+            let Some(sample) = sample(pointer, x, y, time) else {
+                break;
+            };
+            if state.input.append(sample).is_err() {
+                break;
+            }
+            accepted += 1;
+        }
+        accepted
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn prepare(pointer: u32, smoothing: f64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some() {
+            return -1;
+        }
+        let Some(profile) = InkProfile::new(smoothing) else {
+            return -1;
+        };
+        let Ok(stroke) = state.input.prepare(u64::from(pointer), profile) else {
+            return -1;
+        };
+        if state.board.validate_stroke(&stroke).is_err() {
+            return -1;
+        }
+        let Ok(packet) = (Message::Stroke {
+            room: 1,
+            stroke: stroke.clone(),
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.staged = Some((u64::from(pointer), stroke));
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn data_ptr() -> u32 {
+    STATE.with_borrow(|state| state.buffer.as_ptr() as usize as u32)
+}
+
+/// Called only after IndexedDB transaction completion. Failure keeps the active stroke.
+#[no_mangle]
+pub extern "C" fn confirm() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some((pointer, stroke)) = state.staged.take() else {
+            return -1;
+        };
+        if state.board.apply_stroke(stroke).is_err() {
+            return -1;
+        }
+        if state.input.cancel(pointer).is_ok() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn abort_storage() {
+    STATE.with_borrow_mut(|state| {
+        state.staged = None;
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn cancel(pointer: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some() {
+            return -1;
+        }
+        if state.input.cancel(u64::from(pointer)).is_ok() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+/// Restore a persisted packet through the same canonical validation.
+#[no_mangle]
+pub extern "C" fn restore() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some() || state.input.preview().is_some() {
+            return -1;
+        }
+        let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
+            return -1;
+        };
+        if state.board.apply_stroke(stroke).is_ok() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn stroke_count() -> u32 {
+    STATE.with_borrow(|state| state.board.strokes().count() as u32)
+}
+
+/// Render snapshot of a canonical stroke, or active preview when index == count.
+#[no_mangle]
+pub extern "C" fn render_stroke(index: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let stroke = if index as usize == state.board.strokes().count() {
+            state.input.preview()
+        } else {
+            state.board.strokes().nth(index as usize)
+        };
+        let Some(stroke) = stroke else {
+            return 0;
+        };
+        let Ok(packet) = (Message::Stroke {
+            room: 1,
+            stroke: stroke.clone(),
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}

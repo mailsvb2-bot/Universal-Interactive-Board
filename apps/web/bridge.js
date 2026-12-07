@@ -1,0 +1,40 @@
+export class BoardBridge {
+  constructor(wasm){this.w=wasm;}
+  static async load(){
+    const response=await fetch("./uib_web.wasm");
+    if(!response.ok)throw new Error("WASM unavailable");
+    const {instance}=await WebAssembly.instantiate(await response.arrayBuffer(),{});
+    return new BoardBridge(instance.exports);
+  }
+  write(bytes){
+    const ptr=this.w.buffer(bytes.byteLength);
+    if(!ptr)throw new Error("Buffer capacity");
+    new Uint8Array(this.w.memory.buffer,ptr,bytes.byteLength).set(new Uint8Array(bytes));
+  }
+  read(length){
+    if(length<=0)throw new Error("Invalid packet");
+    return new Uint8Array(this.w.memory.buffer,this.w.data_ptr(),length).slice().buffer;
+  }
+  restore(packet){this.write(packet);if(this.w.restore()!==0)throw new Error("Invalid stored stroke");}
+  begin(pointer,x,y,time,color,width,scale){
+    const id=crypto.getRandomValues(new Uint32Array(4));
+    const hi=(BigInt(id[0])<<32n)|BigInt(id[1]);
+    const lo=(BigInt(id[2])<<32n)|BigInt(id[3]);
+    return this.w.begin(pointer,x,y,time,hi,lo,color,width,0,0,scale)===0;
+  }
+  append(pointer,samples){
+    const bytes=new ArrayBuffer(samples.length*24), view=new DataView(bytes);
+    samples.forEach((s,i)=>{view.setFloat64(i*24,s.x,true);view.setFloat64(i*24+8,s.y,true);view.setFloat64(i*24+16,s.time,true);});
+    this.write(bytes);
+    return this.w.append_batch(pointer);
+  }
+  prepare(pointer,smooth){return this.read(this.w.prepare(pointer,smooth));}
+  confirm(){if(this.w.confirm()!==0)throw new Error("Commit confirmation failed");}
+  abort(){this.w.abort_storage();}
+  cancel(pointer){return this.w.cancel(pointer)===0;}
+  count(){return this.w.stroke_count();}
+  render(index){
+    const len=this.w.render_stroke(index);
+    return len===0?null:this.read(len);
+  }
+}

@@ -1,0 +1,49 @@
+// Display-only decoding of the canonical stroke wire format. No document mutation.
+export function drawPacket(ctx,packet,scale){
+  const v=new DataView(packet);
+  if(v.byteLength<66||v.getUint8(0)!==1||v.getUint8(1)!==1)throw new Error("Render format");
+  const count=v.getUint32(46,true);
+  if(v.byteLength!==50+count*16||!count)throw new Error("Render length");
+  const rgba=Array.from(new Uint8Array(packet,34,4));
+  ctx.strokeStyle=ctx.fillStyle="rgba("+rgba.slice(0,3).join(",")+","+rgba[3]/255+")";
+  ctx.lineWidth=v.getFloat64(38,true)*scale;ctx.lineCap="round";ctx.lineJoin="round";
+  const x=i=>v.getFloat64(50+i*16,true)*scale;
+  const y=i=>v.getFloat64(58+i*16,true)*scale;
+  ctx.beginPath();
+  if(count===1){ctx.arc(x(0),y(0),ctx.lineWidth/2,0,2*Math.PI);ctx.fill();return;}
+  ctx.moveTo(x(0),y(0));
+  for(let i=1;i<count;i++)ctx.lineTo(x(i),y(i));
+  ctx.stroke();
+}
+export class Renderer {
+  constructor(canvas,bridge){
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;
+  }
+  resize(){
+    const rect=this.canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,3);
+    this.canvas.width=Math.max(1,Math.round(rect.width*dpr));this.canvas.height=Math.max(1,Math.round(rect.height*dpr));
+    this.dpr=dpr;this.dirty=true;this.request();
+  }
+  invalidate(){this.dirty=true;this.request();}
+  request(){
+    if(this.pending)return;
+    this.pending=true;
+    const run=now=>{
+      if(this.low&&now-this.last<33){requestAnimationFrame(run);return;}
+      this.pending=false;this.last=now;this.draw();
+    };
+    requestAnimationFrame(run);
+  }
+  draw(){
+    const {canvas,ctx,bridge,dpr,scale}=this;
+    if(this.dirty){
+      this.committed.width=canvas.width;this.committed.height=canvas.height;
+      const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,0,0);
+      for(let i=0;i<bridge.count();i++)drawPacket(cache,bridge.render(i),scale);
+      this.dirty=false;
+    }
+    ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(this.committed,0,0);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
+  }
+}

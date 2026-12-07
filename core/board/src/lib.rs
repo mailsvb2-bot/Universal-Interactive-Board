@@ -4,14 +4,21 @@ use std::collections::BTreeMap;
 pub mod coordinates;
 pub mod ink;
 pub mod input;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod journal;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod preview;
 pub mod protocol;
+#[cfg(not(target_arch = "wasm32"))]
 mod reconcile;
 pub mod resource;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sync;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
 
 pub const MAX_POINTS: usize = 16_384;
