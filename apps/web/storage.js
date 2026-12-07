@@ -24,11 +24,12 @@ export function restoreStorage(db, restore) {
     tx.onabort=()=>reject(tx.error??new Error("Восстановление прервано"));
   });
 }
-export function persist(db,packet,history=null) {
+export function persist(db,packet,history=null) {return persistBatch(db,[packet],history);}
+export function persistBatch(db,packets,history=null) {
   return new Promise((resolve,reject)=>{
     // Strict durability where supported; transaction completion is required.
     const tx=db.transaction(history?["strokes","localHistory"]:["strokes"],"readwrite",{durability:"strict"});
-    tx.objectStore("strokes").add(packet);
+    for(const packet of packets)tx.objectStore("strokes").add(packet);
     if(history)tx.objectStore("localHistory").put(history,"current");
     tx.oncomplete=()=>resolve();
     tx.onerror=()=>reject(tx.error);

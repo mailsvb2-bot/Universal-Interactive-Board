@@ -21,6 +21,8 @@ struct State {
     sequence: u32,
     profile: InputProfile,
     staged_edit: Option<uib_board::edit::Edit>,
+    eraser_hits: Vec<(u128, u32)>,
+    staged_eraser: Vec<uib_board::edit::Edit>,
     author: u128,
 }
 
@@ -733,4 +735,106 @@ pub extern "C" fn owned_fields(
             segment,
         ))
     })
+}
+
+/// Read the packed path from the ABI buffer. Keep hits in canonical state until commit.
+#[no_mangle]
+pub extern "C" fn sweep_eraser(radius: f64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let (pairs, rest) = state.buffer.as_chunks::<16>();
+        if !rest.is_empty() || pairs.len() > uib_board::eraser::MAX_ERASER_SAMPLES {
+            return -1;
+        }
+        let points: Vec<_> = pairs
+            .iter()
+            .map(|p| Point {
+                x: f64::from_le_bytes(p[..8].try_into().unwrap()),
+                y: f64::from_le_bytes(p[8..].try_into().unwrap()),
+            })
+            .collect();
+        let Ok(hits) = state.board.sweep_segments(&points, radius) else {
+            return -1;
+        };
+        let merged: std::collections::BTreeSet<_> =
+            state.eraser_hits.iter().copied().chain(hits).collect();
+        if merged.len() > uib_board::eraser::MAX_ERASER_HITS {
+            return -1;
+        }
+        state.eraser_hits = merged.into_iter().collect();
+        state.buffer.clear();
+        for (id, index) in &state.eraser_hits {
+            state.buffer.extend_from_slice(&id.to_le_bytes());
+            state.buffer.extend_from_slice(&index.to_le_bytes());
+        }
+        state.buffer.len() as i32
+    })
+}
+#[no_mangle]
+pub extern "C" fn prepare_eraser() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let (ids, rest) = state.buffer.as_chunks::<16>();
+        if !rest.is_empty() {
+            return -1;
+        }
+        let ids: Vec<_> = ids.iter().map(|id| u128::from_le_bytes(*id)).collect();
+        let Ok(edits) = state
+            .board
+            .prepare_segment_batch(&state.eraser_hits, &ids, state.author)
+        else {
+            return -1;
+        };
+        state.buffer.clear();
+        for edit in &edits {
+            let Ok(packet) = (Message::Edit {
+                room: 1,
+                edit: *edit,
+            })
+            .encode() else {
+                return -1;
+            };
+            state
+                .buffer
+                .extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            state.buffer.extend_from_slice(&packet);
+        }
+        state.staged_eraser = edits;
+        state.buffer.len() as i32
+    })
+}
+#[no_mangle]
+pub extern "C" fn confirm_eraser() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let edits = std::mem::take(&mut state.staged_eraser);
+        if edits.is_empty() {
+            return -1;
+        }
+        for op in edits {
+            if state.board.apply_edit(op).is_err() {
+                return -1;
+            }
+        }
+        state.eraser_hits.clear();
+        0
+    })
+}
+#[no_mangle]
+pub extern "C" fn cancel_eraser() {
+    STATE.with_borrow_mut(|state| {
+        state.eraser_hits.clear();
+        state.staged_eraser.clear();
+    });
 }

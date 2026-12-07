@@ -27,6 +27,28 @@ export class BoardBridge {
   prepareMasked(target,state,mask,segment=0){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_masked_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),state.visible?1:0,state.dx,state.dy,state.scale??1,state.rotation??0,state.layer??0,mask,segment));}
   renderFragment(target,dx,dy,index){const v=new DataView(target);const n=this.w.render_fragment(v.getBigUint64(8,true),v.getBigUint64(0,true),dx,dy,index);return n===0?null:this.read(n);}
   ownedFields(target,operation,mask,segment){const t=new DataView(target),o=new DataView(operation);return this.w.owned_fields(t.getBigUint64(8,true),t.getBigUint64(0,true),o.getBigUint64(8,true),o.getBigUint64(0,true),mask,segment);}
+  sweepEraser(points,radius){
+    const data=new ArrayBuffer(points.length*16),v=new DataView(data);
+    points.forEach((p,i)=>{v.setFloat64(i*16,p.x,true);v.setFloat64(i*16+8,p.y,true);});
+    this.write(data);const n=this.w.sweep_eraser(radius);
+    if(n<0)throw new Error("Превышен бюджет ластика");
+    const hits=[];if(n){const data=this.read(n),v=new DataView(data);for(let i=0;i<n;i+=20)hits.push({target:data.slice(i,i+16),segment:v.getUint32(i+16,true)});}
+    return hits;
+  }
+  prepareEraser(count){
+    if(!count)return [];
+    const ids=crypto.getRandomValues(new Uint8Array(count*16));this.write(ids.buffer);
+    const data=this.read(this.w.prepare_eraser()),v=new DataView(data),packets=[];
+    for(let offset=0;offset<data.byteLength;){
+      const size=v.getUint32(offset,true);offset+=4;
+      if(size<34||offset+size>data.byteLength)throw new Error("Некорректный пакет ластика");
+      packets.push(data.slice(offset,offset+size));offset+=size;
+    }
+    if(packets.length!==count)throw new Error("Неполный пакет ластика");
+    return packets;
+  }
+  confirmEraser(){if(this.w.confirm_eraser()!==0)throw new Error("Eraser confirmation failed");}
+  cancelEraser(){this.w.cancel_eraser();}
   confirmEdit(){if(this.w.confirm_edit()!==0)throw new Error("Edit confirmation failed");}
   abortEdit(){this.w.abort_edit();}
   configureInput(device,tool,x,y,sensitivity){return this.w.configure_input(device,tool,x,y,sensitivity)===0;}

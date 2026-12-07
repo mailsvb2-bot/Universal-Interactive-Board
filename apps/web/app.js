@@ -1,9 +1,10 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer} from "./renderer.js";
-import {openStorage,restoreStorage,persist,listPackets,loadHistory,saveHistory} from "./storage.js";
+import {openStorage,restoreStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
+let erasing=null;
 let active=null, importing=false, saving=false, failed=false, invalidStroke=false, queue=[], flushScheduled=false;
 function report(text){status.textContent=text;}
 try{
@@ -22,13 +23,13 @@ try{
       bridge.validate(packet);
       if(known.has(key(packet)))return;
       // Do not mutate a board with an active local stroke. Reconnect will replay.
-      if(active!==null||saving)throw new Error("Завершите локальный штрих и подключитесь повторно");
+      if(active!==null||saving||erasing)throw new Error("Завершите локальный штрих и подключитесь повторно");
       importing=true;
       try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;}
     }
   });
   const fragment=new URLSearchParams(location.hash.slice(1)).get("pair");
-  if(fragment){el("pair").value=fragment;history.replaceState(null,"",location.pathname);}
+  if(fragment){el("pair").value=fragment;window.history.replaceState(null,"",location.pathname);}
   el("connect").onclick=()=>{try{if(!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return;connection.connect(el("pair").value.trim());el("pair").value="";}catch(error){el("network-status").textContent=error.message;}};
   el("disconnect").onclick=()=>{connection.close();el("network-status").textContent="Локально";};
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
@@ -69,13 +70,13 @@ try{
   const opId=packet=>packet.slice(18,34);
   const historyLimit=256;
   const updateEditControls=()=>{
-    for(const id of ["segment-mode","erase-mode","select-mode","move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||connection.role==="viewer";
+    for(const id of ["segment-mode","erase-mode","select-mode","move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||Boolean(erasing)||connection.role==="viewer";
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("erase-mode").setAttribute("aria-pressed",String(editMode==="erase"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
   async function edit(target,next,record=true,mask=0,segment=0,transition=null){
-    if(!target||saving||importing||active!==null||connection.role==="viewer")return false;
+    if(!target||saving||importing||active!==null||erasing||connection.role==="viewer")return false;
     const before=bridge.objectState(target);if(!before)return false;
     if(mask===32)before.visible=bridge.segmentVisible(target,segment);
     const after={...before,...next};
@@ -124,7 +125,7 @@ try{
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
     finally{saving=false;updateEditControls();}
   }
-  for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();report(editMode==="segment"?"Коснитесь сегмента для стирания":editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
+  for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();report(editMode==="segment"?"Проведите ластиком по сегментам":editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
   for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
   const actions={
     grow:s=>({...s,scale:Math.min(20,s.scale*1.25)}),
@@ -141,7 +142,7 @@ try{
   canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
   canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
   async function replayHistory(direction){
-    if(saving||importing||active!==null||connection.role==="viewer")return;
+    if(saving||importing||active!==null||erasing||connection.role==="viewer")return;
     const item=history[direction].at(-1);if(!item)return;
     const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
     if(!mask){
@@ -156,14 +157,74 @@ try{
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
   updateEditControls();
+  function addEraserPoint(p){
+    if(!erasing)return;
+    const point={x:p.x/erasing.scale,y:p.y/erasing.scale};
+    erasing.points.push(point);
+    renderer.eraserCursor={x:p.x,y:p.y,radius:12};
+    renderer.request();
+    if(erasing.points.length>=128)flushEraser();
+  }
+  function finishEraserUi(){
+    if(erasing?.frame!==null&&erasing?.frame!==undefined)cancelAnimationFrame(erasing.frame);
+    erasing=null;renderer.eraserCursor=null;renderer.request();el("zoom").disabled=active!==null;updateEditControls();
+  }
+  function abortEraser(message){
+    bridge.cancelEraser();finishEraserUi();report(message);
+  }
+  function flushEraser(){
+    if(!erasing)return false;
+    if(erasing.frame!==null){cancelAnimationFrame(erasing.frame);erasing.frame=null;}
+    if(!erasing.points.length)return true;
+    const points=erasing.points.splice(0);
+    if(erasing.last)points.unshift(erasing.last);
+    try{
+      erasing.hits=bridge.sweepEraser(points,12/erasing.scale);erasing.count=erasing.hits.length;
+      erasing.last=points.at(-1);
+      report("Ластик: сегментов "+erasing.count);
+      return true;
+    }catch(error){abortEraser(error.message);return false;}
+  }
+  canvas.addEventListener("pointermove",e=>{
+    if(erasing?.pointer!==e.pointerId||saving)return;
+    const events=e.getCoalescedEvents?.()??[];
+    for(const event of events.length?events:[e]){if(!erasing)break;addEraserPoint(pos(event));}
+    if(erasing&&erasing.frame===null)erasing.frame=requestAnimationFrame(flushEraser);
+  });
+  canvas.addEventListener("pointerup",async e=>{
+    if(erasing?.pointer!==e.pointerId||saving)return;
+    addEraserPoint(pos(e));if(!flushEraser())return;
+    const count=erasing.count;
+    if(!count){abortEraser("Нет затронутых сегментов");return;}
+    saving=true;
+    try{
+      if(connection.role==="viewer")throw new Error("Редактирование недоступно");
+      const packets=bridge.prepareEraser(count);
+      const entries=packets.map((packet,index)=>{
+        const {target,segment}=erasing.hits[index];
+        const before={...bridge.objectState(target),visible:true};
+        return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[]};
+      });
+      const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+      await persistBatch(db,packets,nextHistory);
+      bridge.confirmEraser();history=nextHistory;
+      for(const packet of packets)known.add(key(packet));
+      renderer.invalidate();void connection.pump().catch(()=>connection.close());
+      report("Сохранено сегментов: "+count);
+    }catch(error){bridge.cancelEraser();report("Ластик: "+error.message);}
+    finally{saving=false;finishEraserUi();}
+  });
+  for(const name of ["pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{
+    if(erasing?.pointer===e.pointerId&&!saving)abortEraser("Стирание отменено");
+  });
   canvas.addEventListener("pointerdown",e=>{
-    if(active!==null||saving||importing||connection.role==="viewer"||e.button!==0)return;
+    if(active!==null||erasing||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     if(editMode==="segment"){
-      const hit=bridge.selectSegment(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);
-      if(hit)void edit(hit.target,{visible:false},true,32,hit.segment);
-      else report("Сегмент не найден");
-      return;
+      bridge.cancelEraser();
+      erasing={pointer:e.pointerId,scale:renderer.scale,last:null,count:0,hits:[],points:[],frame:null};
+      canvas.setPointerCapture(e.pointerId);updateEditControls();el("zoom").disabled=true;
+      addEraserPoint(p);flushEraser();return;
     }
     if(editMode){
       selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);renderer.selection=selected;renderer.request();
@@ -205,5 +266,5 @@ try{
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
   el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();};
-  window.addEventListener("beforeunload",e=>{if(active!==null){e.preventDefault();e.returnValue="";}});
+  window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}
