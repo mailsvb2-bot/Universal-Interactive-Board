@@ -54,11 +54,40 @@ impl Owner {
     }
 }
 fn respond(stream: &mut impl Write, status: &str, body: &str, mime: &str) -> Result<()> {
-    write!(stream,"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\r\n",body.len())?;
+    respond_cookie(stream, status, body, mime, None)
+}
+
+fn respond_cookie(
+    stream: &mut impl Write,
+    status: &str,
+    body: &str,
+    mime: &str,
+    cookie: Option<&str>,
+) -> Result<()> {
+    write!(stream,"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n",body.len())?;
+    if let Some(cookie) = cookie {
+        write!(stream, "Set-Cookie: {cookie}\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
     stream.write_all(body.as_bytes())?;
     stream.flush()?;
     Ok(())
 }
+
+fn credential<'a>(cookies: Option<&'a str>, name: &str) -> Option<&'a str> {
+    let mut values = cookies?
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .filter(|(key, _)| *key == name)
+        .map(|(_, value)| value);
+    let value = values.next()?;
+    (values.next().is_none() && crate::boards::valid(value)).then_some(value)
+}
+
+fn cookie(name: &str, value: &str, id: &str, max_age: u64) -> String {
+    format!("{name}={value}; Path=/operator/board/{id}/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Strict")
+}
+
 pub fn serve(
     stream: &mut impl Write,
     request: &str,
@@ -68,16 +97,14 @@ pub fn serve(
 ) -> Result<()> {
     let mut origin = None;
     let mut authorization = None;
+    let mut cookies = None;
     let mut length = None;
     let mut lines = request.lines();
-    let path = lines.next().and_then(|s| s.strip_prefix("POST ")).and_then(|s| s.strip_suffix(" HTTP/1.1")).unwrap_or("");
-    let create = path == "/operator/board";
-    let guest = path.strip_prefix("/operator/board/").and_then(|s| s.split_once('/'));
-    let role = match guest.map(|(_, role)| role).unwrap_or(path) {
-        "editor" | "/operator/invite/editor" | "/operator/board" => Role::Editor,
-        "viewer" | "/operator/invite/viewer" => Role::Viewer,
-        _ => return respond(stream, "404 Not Found", "", "text/plain"),
-    };
+    let path = lines
+        .next()
+        .and_then(|s| s.strip_prefix("POST "))
+        .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+        .unwrap_or("");
     for line in lines {
         if line.is_empty() {
             break;
@@ -86,46 +113,131 @@ pub fn serve(
             return respond(stream, "400 Bad Request", "", "text/plain");
         };
         let value = value.trim();
-        if name.eq_ignore_ascii_case("origin") {
-            if origin.replace(value).is_some() {
-                return respond(stream, "400 Bad Request", "", "text/plain");
-            }
+        let duplicate = if name.eq_ignore_ascii_case("origin") {
+            origin.replace(value).is_some()
         } else if name.eq_ignore_ascii_case("authorization") {
-            if authorization.replace(value).is_some() {
-                return respond(stream, "400 Bad Request", "", "text/plain");
-            }
+            authorization.replace(value).is_some()
+        } else if name.eq_ignore_ascii_case("cookie") {
+            cookies.replace(value).is_some()
         } else if name.eq_ignore_ascii_case("content-length") {
-            if length.replace(value).is_some() {
-                return respond(stream, "400 Bad Request", "", "text/plain");
-            }
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            length.replace(value).is_some()
+        } else {
+            name.eq_ignore_ascii_case("transfer-encoding")
+        };
+        if duplicate {
             return respond(stream, "400 Bad Request", "", "text/plain");
         }
     }
     if origin != Some(gateway.origin()) || length.is_some_and(|v| v != "0") {
         return respond(stream, "403 Forbidden", "", "text/plain");
     }
-    if create {
+    if path == "/operator/board" {
         let Ok((id, owner, board)) = boards.create() else {
             return respond(stream, "429 Too Many Requests", "", "text/plain");
         };
-        let Ok(url) = boards.invitation(&id, &board, Role::Editor) else {
-            return respond(stream, "503 Service Unavailable", "", "text/plain");
-        };
-        let token = url.rsplit_once("#").ok_or("token")?.1;
-        let token = token.split_once("&pair=").ok_or("token")?.1;
-        let body = format!(r#"{{"board":"{id}","owner":"{owner}","token":"{token}"}}"#);
-        return respond(stream, "200 OK", &body, "application/json");
+        let token = board.invite(1, Role::Editor).map_err(|e| format!("{e:?}"))?;
+        let url = boards.invitation(&id, &board, Role::Editor)?;
+        let body = format!(r#"{{"board":"{id}","token":"{token}","invite":{}}}"#, qr_payload(&url)?);
+        return respond_cookie(
+            stream,
+            "200 OK",
+            &body,
+            "application/json",
+            Some(&cookie("uib_owner", &owner, &id, 30 * 24 * 3600)),
+        );
     }
-    if let Some((id, _)) = guest {
-        let Some(board) = authorization.and_then(|v| v.strip_prefix("Bearer ")).and_then(|key| boards.authorized(id, key)) else {
+    if let Some((id, action)) = path
+        .strip_prefix("/operator/board/")
+        .and_then(|s| s.split_once('/'))
+    {
+        if action == "join" || action == "resume" {
+            let Some(board) = boards.get(id) else {
+                return respond(stream, "401 Unauthorized", "", "text/plain");
+            };
+            if action == "join" {
+                let Some((device, token)) = authorization
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .and_then(|key| board.browser_claim(key).ok())
+                else {
+                    return respond(stream, "401 Unauthorized", "", "text/plain");
+                };
+                return respond_cookie(
+                    stream,
+                    "200 OK",
+                    &format!(r#"{{"token":"{token}"}}"#),
+                    "application/json",
+                    Some(&cookie("uib_device", &device, id, 3600)),
+                );
+            }
+            let Some(token) = credential(cookies, "uib_device")
+                .and_then(|key| board.browser_resume(key).ok())
+            else {
+                return respond(stream, "401 Unauthorized", "", "text/plain");
+            };
+            return respond(
+                stream,
+                "200 OK",
+                &format!(r#"{{"token":"{token}"}}"#),
+                "application/json",
+            );
+        }
+        let Some(board) = credential(cookies, "uib_owner")
+            .and_then(|key| boards.authorized(id, key))
+        else {
             return respond(stream, "401 Unauthorized", "", "text/plain");
         };
-        let Ok(url) = boards.invitation(id, &board, role) else {
-            return respond(stream, "429 Too Many Requests", "", "text/plain");
-        };
-        return qr(stream, &url);
+        match action {
+            "editor" | "viewer" => {
+                let role = if action == "editor" { Role::Editor } else { Role::Viewer };
+                let Ok(url) = boards.invitation(id, &board, role) else {
+                    return respond(stream, "429 Too Many Requests", "", "text/plain");
+                };
+                return respond(stream, "200 OK", &qr_payload(&url)?, "application/json");
+            }
+            "connect" => {
+                let token = board.invite(1, Role::Editor).map_err(|e| format!("{e:?}"))?;
+                return respond(
+                    stream,
+                    "200 OK",
+                    &format!(r#"{{"token":"{token}"}}"#),
+                    "application/json",
+                );
+            }
+            "participants" => {
+                let peers = board.participants().map_err(|e| format!("{e:?}"))?;
+                let list = peers
+                    .iter()
+                    .map(|(id, role)| {
+                        let role = if *role == Role::Editor { "editor" } else { "viewer" };
+                        format!(r#"{{"id":"{id}","role":"{role}"}}"#)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                return respond(
+                    stream,
+                    "200 OK",
+                    &format!(r#"{{"participants":[{list}]}}"#),
+                    "application/json",
+                );
+            }
+            _ => {
+                if let Some(peer) = action
+                    .strip_prefix("revoke/")
+                    .and_then(|s| s.parse::<u128>().ok())
+                    .filter(|peer| *peer != 1 && *peer != 0)
+                {
+                    board.revoke(peer).map_err(|e| format!("{e:?}"))?;
+                    return respond(stream, "200 OK", "{}", "application/json");
+                }
+                return respond(stream, "404 Not Found", "", "text/plain");
+            }
+        }
     }
+    let role = match path {
+        "/operator/invite/editor" => Role::Editor,
+        "/operator/invite/viewer" => Role::Viewer,
+        _ => return respond(stream, "404 Not Found", "", "text/plain"),
+    };
     let Some(owner) = owner else {
         return respond(stream, "503 Service Unavailable", "", "text/plain");
     };
@@ -141,19 +253,17 @@ pub fn serve(
     let Ok(url) = gateway.browser_invitation(role) else {
         return respond(stream, "429 Too Many Requests", "", "text/plain");
     };
-    qr(stream, &url)
+    respond(stream, "200 OK", &qr_payload(&url)?, "application/json")
 }
-fn qr(stream: &mut impl Write, url: &str) -> Result<()> {
+
+fn qr_payload(url: &str) -> Result<String> {
     let code = qrcode::QrCode::new(url.as_bytes())?;
-    // Return a bounded matrix, not HTML or a remotely hosted QR image.
     let width = code.width();
     let modules: String = code
         .to_colors()
         .iter()
         .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
         .collect();
-    // Gateway accepts only an HTTPS origin. Escape JSON metacharacters.
     let url = url.replace('\\', "\\\\").replace('"', "\\\"");
-    let body = format!(r#"{{"url":"{url}","width":{width},"modules":"{modules}","ttl":120}}"#);
-    respond(stream, "200 OK", &body, "application/json")
+    Ok(format!(r#"{{"url":"{url}","width":{width},"modules":"{modules}","ttl":120}}"#))
 }

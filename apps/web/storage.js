@@ -1,7 +1,9 @@
 const DB = "uib-local-v1";
-export function openStorage() {
+export function openStorage(board=null) {
+  if(board!==null&&!/^[0-9a-f]{64}$/.test(board))throw new Error("Некорректный идентификатор доски");
+  const name=board?DB+"-"+board:DB;
   return new Promise((resolve,reject)=>{
-    const req=indexedDB.open(DB,2);
+    const req=indexedDB.open(name,2);
     req.onupgradeneeded=()=>{
       if(!req.result.objectStoreNames.contains("strokes"))req.result.createObjectStore("strokes",{autoIncrement:true});
       if(!req.result.objectStoreNames.contains("localHistory"))req.result.createObjectStore("localHistory");

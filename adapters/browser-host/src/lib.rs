@@ -50,6 +50,7 @@ struct State {
 pub struct Gateway {
     state: Mutex<State>,
     origin: String,
+    route: String,
     clock: Instant,
 }
 
@@ -101,6 +102,17 @@ impl State {
 
 impl Gateway {
     pub fn new(room: RoomRuntime, origin: String) -> Result<Self, Error> {
+        Self::with_route(room, origin, "/room".into())
+    }
+
+    pub fn new_for_board(room: RoomRuntime, origin: String, id: &str) -> Result<Self, Error> {
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Protocol);
+        }
+        Self::with_route(room, origin, format!("/room/{id}"))
+    }
+
+    fn with_route(room: RoomRuntime, origin: String, route: String) -> Result<Self, Error> {
         if !origin.starts_with("https://") || origin.contains(['\r', '\n']) {
             return Err(Error::Protocol);
         }
@@ -112,6 +124,7 @@ impl Gateway {
                 next_browser_peer: 1u128 << 64,
             }),
             origin,
+            route,
             clock: Instant::now(),
         })
     }
@@ -147,18 +160,42 @@ impl Gateway {
         &self.origin
     }
 
+    pub fn browser_claim(&self, token: &str) -> Result<(String, String), Error> {
+        let bytes = parse_secret(token)?;
+        let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+        let (device, transport) = state
+            .invites
+            .claim_browser(&bytes, self.now())
+            .map_err(|_| Error::Unauthorized)?;
+        Ok((encode_secret(device.secret()), format!("resume:{}", encode_secret(transport.secret()))))
+    }
+
+    pub fn browser_resume(&self, token: &str) -> Result<String, Error> {
+        let bytes = parse_secret(token)?;
+        let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+        let transport = state
+            .invites
+            .resume_browser(&bytes, self.now())
+            .map_err(|_| Error::Unauthorized)?;
+        Ok(format!("resume:{}", encode_secret(transport.secret())))
+    }
+
+    pub fn participants(&self) -> Result<Vec<(u128, Role)>, Error> {
+        let state = self.state.lock().map_err(|_| Error::Lock)?;
+        let now = self.now();
+        Ok(state
+            .subscribers
+            .values()
+            .filter(|(grant, _, _)| grant.expires_ms > now)
+            .map(|(grant, _, _)| (grant.peer, grant.role))
+            .collect())
+    }
+
     fn redeem(&self, token: &str, sender: SyncSender<Vec<u8>>) -> Result<(Grant, String), Error> {
         let (resume, token) = token
             .strip_prefix("resume:")
             .map_or((false, token), |t| (true, t));
-        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::Unauthorized);
-        }
-        let mut bytes = [0; 32];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&token[i * 2..i * 2 + 2], 16)
-                .map_err(|_| Error::Unauthorized)?;
-        }
+        let bytes = parse_secret(token)?;
         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
         let now = self.now();
         let entry = if resume {
@@ -211,7 +248,7 @@ impl Gateway {
             stream,
             |req: &Request, response: Response| {
                 let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
-                if !(req.uri().path() == "/room" || req.uri().path().strip_prefix("/room/").is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())))
+                if req.uri().path() != self.route
                     || req.uri().query().is_some()
                     || origin != Some(self.origin.as_str())
                 {
@@ -345,4 +382,20 @@ impl Gateway {
         }
         result
     }
+}
+
+fn encode_secret(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn parse_secret(token: &str) -> Result<[u8; 32], Error> {
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Unauthorized);
+    }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&token[i * 2..i * 2 + 2], 16)
+            .map_err(|_| Error::Unauthorized)?;
+    }
+    Ok(bytes)
 }

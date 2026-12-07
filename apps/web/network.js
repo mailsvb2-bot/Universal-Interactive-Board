@@ -4,20 +4,20 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
 export class RoomConnection {
-  constructor({packets,receive,preview,resetPreviews,report, socketFactory, endpoint, schedule, unschedule}){
-    Object.assign(this,{packets,receive,preview,resetPreviews,report});
+  constructor({packets,receive,preview,resetPreviews,report,recover,onRole, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,preview,resetPreviews,report,recover,onRole});
     this.socketFactory=socketFactory??(url=>new WebSocket(url));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??setTimeout;this.unschedule=unschedule??clearTimeout;
     this.ws=null;this.paired=false;this.editor=false;this.role=null;
-    this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();
+    this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
     this.stopped=true;this.low=false;
   }
   connect(token){
     this.close();
-    if(!this.endpoint()||! /^[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
+    if(!this.endpoint()||! /^(?:resume:)?[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
     this.stopped=false;this.retries=0;this.open(token);
   }
   open(auth){
@@ -41,13 +41,34 @@ export class RoomConnection {
     ws.onclose=()=>{
       if(this.ws!==ws)return;
       this.detach();
-      if(this.stopped)return;
-      if(!this.resume||this.retries>=MAX_RETRIES){this.resume=null;this.role=null;this.stopped=true;this.report("Связь потеряна. Нужно новое приглашение.");return;}
-      const delay=Math.min(15000,250*2**this.retries++);
-      this.report("Восстановление связи… Локальные данные сохранены.");
-      this.retryTimer=this.schedule(()=>{this.retryTimer=null;if(!this.stopped&&this.resume)this.open("resume:"+this.resume);},delay);
+      this.reconnect();
     };
   }
+  reconnect(){
+    if(this.stopped||this.retryTimer!==null)return;
+    if((!this.resume&&!this.recover)||this.retries>=MAX_RETRIES){
+      this.stopped=true;this.report("Связь потеряна. Локальные данные сохранены.");return;
+    }
+    const generation=this.generation,attempt=++this.retries;
+    const delay=Math.min(15000,250*2**Math.min(attempt-1,10));
+    this.report("Восстановление связи… Локальные данные сохранены.");
+    this.retryTimer=this.schedule(async()=>{
+      this.retryTimer=null;
+      if(this.stopped||generation!==this.generation)return;
+      try{
+        const recovered=(!this.resume||attempt>1)?await this.recover?.():null;
+        if(this.stopped||generation!==this.generation)return;
+        const auth=recovered??(this.resume?"resume:"+this.resume:null);
+        if(!auth){this.stopped=true;this.report("Нужно новое приглашение.");return;}
+        this.open(auth);
+      }catch(error){
+        if(this.stopped||generation!==this.generation)return;
+        if([401,403,404].includes(error.status)){this.stopped=true;this.report("Доступ к доске завершён. Локальные данные сохранены.");return;}
+        this.reconnect();
+      }
+    },delay);
+  }
+  interrupt(){this.ws?.close();}
   async message(ws,data,generation){
     if(typeof data==="string"&&/^resume:[0-9a-f]{64}$/.test(data)){
       this.resume=data.slice(7);return;
@@ -55,7 +76,7 @@ export class RoomConnection {
     if(data==="paired-editor"||data==="paired-viewer"){
       this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
       this.paired=true;this.editor=data==="paired-editor";this.role=this.editor?"editor":"viewer";
-      this.retries=0;this.report("Подключено");
+      this.retries=0;this.report("Подключено");this.onRole?.(this.role);
       await this.pump();
       if(this.ws===ws){this.requestReplay();this.tick(generation);}
       return;
@@ -104,12 +125,13 @@ export class RoomConnection {
     if(this.pumping===ws)return;
     this.pumping=ws;
     try{
-      for(const packet of await this.packets()){
+      const packets=await this.packets();
+      while(this.cursor<packets.length){
         if(this.ws!==ws||!this.paired)return;
-        const key=id(packet);
-        if(this.confirmed.has(key)||this.pending.has(key))continue;
+        const packet=packets[this.cursor],key=id(packet);
+        if(this.confirmed.has(key)||this.pending.has(key)){this.cursor++;continue;}
         if(this.pending.size>=16||ws.bufferedAmount>300000)break;
-        this.pending.set(key,packet);ws.send(packet);
+        this.pending.set(key,packet);ws.send(packet);this.cursor++;
       }
     }finally{if(this.pumping===ws)this.pumping=null;}
   }
@@ -117,7 +139,7 @@ export class RoomConnection {
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;
-    this.pending.clear();this.confirmed.clear();this.pumping=null;this.resetPreviews?.();
+    this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.resetPreviews?.();
   }
   close(){
     this.stopped=true;this.resume=null;this.role=null;++this.generation;

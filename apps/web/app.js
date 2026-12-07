@@ -1,32 +1,59 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer} from "./renderer.js";
-import {openStorage,restoreStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
 let active=null, importing=false, saving=false, failed=false, invalidStroke=false, queue=[], flushScheduled=false;
 function report(text){status.textContent=text;}
 try{
-  const bridge=await BoardBridge.load(), db=await openStorage();
-  await restoreStorage(db,packet=>bridge.restore(packet));
+  const params=new URLSearchParams(location.hash.slice(1));
+  const validSecret=value=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
+  const fragment=params.get("pair"), incoming=params.get("board");
+  let previous=null;
+  try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
+  let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
+  let boardOwner=false,autoReconnect=false,previousRole=null;
+  if(!fragment&&previous&&validSecret(previous.board)){
+    boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
+    previousRole=previous.role==="editor"?"editor":"viewer";
+  }
+  if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
+  const bridge=await BoardBridge.load(), db=await openStorage(boardId&&!boardOwner?boardId:null);
+  const packetCache=await listPackets(db);
+  for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
   const known=new Set();
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
-  for(const p of await listPackets(db))known.add(key(p));
+  for(const p of packetCache)known.add(key(p));
+  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
     while(!predicate())await new Promise(resolve=>writeWaiters.add(resolve));
   }
   let drag=null, finishingStroke=false;
-  const params=new URLSearchParams(location.hash.slice(1));
-  const validSecret=value=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
-  let boardId=params.get("board"),boardOwner=null;
-  if(!validSecret(boardId))boardId=null;
+  function remember(connected=true){
+    if(!boardId)return;
+    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected,role:connection.role}));}catch{}
+  }
+  async function boardRequest(action,token){
+    const headers=token?{Authorization:"Bearer "+token}:{};
+    const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+    if(!response.ok){const error=new Error(response.status===401?"Доступ к доске завершён":response.status===429?"Лимит подключений. Попробуйте позже.":"Сеанс доски недоступен");error.status=response.status;throw error;}
+    return response.json();
+  }
+  async function transportToken(action,token){
+    const data=await boardRequest(action,token);
+    if(typeof data.token!=="string"||!/^(?:resume:)?[0-9a-f]{64}$/.test(data.token))throw new Error("Некорректное подключение");
+    return data.token;
+  }
   const connection=new RoomConnection({
     endpoint:()=>location.protocol==="https:"?"wss://"+location.host+"/room"+(boardId?"/"+boardId:""):null,
-    packets:()=>listPackets(db),
+    packets:()=>packetCache,
+    recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
+    onRole:()=>{remember();updateEditControls();},
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;},
@@ -40,7 +67,7 @@ try{
       if(known.has(key(packet)))return;
       bridge.validate(packet);
       importing=true;
-      try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
+      try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
   function joinRoom(token){
@@ -48,13 +75,10 @@ try{
     if(!boardId&&!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
     connection.connect(token);el("pair").value="";return true;
   }
-  const fragment=new URLSearchParams(location.hash.slice(1)).get("pair");
-  if(fragment){
-    el("pair").value=fragment;
-    window.history.replaceState(null,"",location.pathname);
-  }
-  el("connect").onclick=()=>{try{joinRoom(el("pair").value.trim());}catch(error){el("network-status").textContent=error.message;}};
-  el("disconnect").onclick=()=>{connection.close();el("network-status").textContent="Локально";};
+  if(boardId&&!boardOwner)connection.role=previousRole??"viewer";
+  if(fragment&&!boardId)el("pair").value=fragment;
+  el("connect").onclick=()=>{try{if(boardId)throw new Error("Отсканируйте новое приглашение");joinRoom(el("pair").value.trim());}catch(error){el("network-status").textContent=error.message;}};
+  el("disconnect").onclick=()=>{connection.close();remember(false);el("network-status").textContent="Локально";};
   const dialog=el("pair-dialog");
   let inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
   function clearInvite(){
@@ -67,19 +91,24 @@ try{
     el("pair-expiry").textContent="Приглашение действует ещё "+remaining+" сек.";
     if(!remaining){clearInvite();el("pair-feedback").textContent="Приглашение истекло. Создайте новое.";}
   }
+  let creating=null;
+  async function createBoard(){
+    const data=await boardRequest("");
+    if(!validSecret(data.board)||!validSecret(data.token)||!data.invite)throw new Error("Некорректный сеанс");
+    boardId=data.board;boardOwner=true;
+    connection.connect(data.token);remember();
+    return data.invite;
+  }
   async function issue(role){
-    if(!boardOwner){
-      if(boardId)throw new Error("Приглашения создаёт компьютер, открывший доску.");
-      const created=await fetch("./operator/board",{method:"POST",credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
-      if(!created.ok)throw new Error("Не удалось создать сеанс доски");
-      const data=await created.json();
-      if(!validSecret(data.board)||!validSecret(data.owner)||!validSecret(data.token))throw new Error("Некорректный сеанс");
-      boardId=data.board;boardOwner=data.owner;
-      if(!joinRoom(data.token))throw new Error("Не удалось подключить компьютер");
+    let result;
+    if(!boardId){
+      if(!creating)creating=createBoard().finally(()=>{creating=null;});
+      const initial=await creating;
+      if(role==="editor")result=initial;
     }
-    const response=await fetch("./operator/board/"+boardId+"/"+role,{method:"POST",headers:{Authorization:"Bearer "+boardOwner},credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
-    if(!response.ok)throw new Error(response.status===401?"Сеанс завершён":response.status===429?"Лимит приглашений. Попробуйте позже.":"Создание приглашения недоступно");
-    const result=await response.json();
+    if(!boardOwner)throw new Error("Приглашения создаёт компьютер, открывший доску.");
+    if(connection.stopped){connection.connect(await transportToken("connect"));remember();}
+    if(!result)result=await boardRequest(role);
     const url=new URL(result.url);
     if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+boardId+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
     return result;
@@ -98,12 +127,29 @@ try{
       if(generation!==requestGeneration||!dialog.open)return;
       inviteUrl=result.url;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
       el("pair-feedback").textContent=role==="editor"?"Приглашение для рисования":"Приглашение для просмотра";
-      showExpiry();expiryTimer=setInterval(showExpiry,1000);
+      showExpiry();expiryTimer=setInterval(showExpiry,1000);void refreshParticipants();
     }catch(error){if(generation===requestGeneration)el("pair-feedback").textContent=error.message;}
     finally{if(generation===requestGeneration)el("pair-phone").disabled=el("pair-screen").disabled=false;}
   }
   el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();void createInvite("editor");};
   el("pair-close").onclick=()=>dialog.close();
+  async function refreshParticipants(){
+    if(!boardOwner||!dialog.open)return;
+    try{
+      const data=await boardRequest("participants");
+      if(!dialog.open)return;
+      const list=el("participants");list.replaceChildren();
+      for(const participant of data.participants){
+        if(!/^[0-9]+$/.test(participant.id))continue;
+        const line=document.createElement("li");
+        line.textContent=participant.id==="1"?"Этот компьютер":participant.role==="editor"?"Устройство · рисование":"Устройство · просмотр";
+        if(participant.id!=="1"){const button=document.createElement("button");button.textContent="Отключить";button.onclick=async()=>{try{await boardRequest("revoke/"+participant.id);await refreshParticipants();}catch(error){el("pair-feedback").textContent=error.message;}};line.append(" ",button);}
+        list.append(line);
+      }
+      el("participant-count").textContent="Подключено устройств: "+data.participants.length;
+    }catch(error){el("participant-count").textContent=error.message;}
+  }
+  el("refresh-participants").onclick=()=>void refreshParticipants();
   dialog.addEventListener("close",()=>{requestGeneration++;clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=false;});
   el("pair-phone").onclick=()=>void createInvite("editor");
   el("pair-screen").onclick=()=>void createInvite("viewer");
@@ -196,8 +242,8 @@ try{
         }
         nextHistory=direction==="undo"?{undo:updated.slice(-historyLimit),redo:[...history.redo,moved].slice(-historyLimit)}:{undo:[...history.undo,moved].slice(-historyLimit),redo:updated.slice(-historyLimit)};
       }
-      await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;known.add(key(packet));renderer.invalidate();
-      void connection.pump().catch(()=>connection.close());report("Изменение сохранено");return true;
+      await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;recordPacket(packet);renderer.invalidate();
+      void connection.pump().catch(()=>connection.interrupt());report("Изменение сохранено");return true;
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
     finally{saving=false;updateEditControls();notifyWrites();}
   }
@@ -285,8 +331,8 @@ try{
       const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
       await persistBatch(db,packets,nextHistory);
       bridge.confirmEraser();history=nextHistory;
-      for(const packet of packets)known.add(key(packet));
-      renderer.invalidate();void connection.pump().catch(()=>connection.close());
+      for(const packet of packets)recordPacket(packet);
+      renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());
       report("Сохранено сегментов: "+count);
     }catch(error){bridge.cancelEraser();report("Ластик: "+error.message);}
     finally{saving=false;finishEraserUi();}
@@ -332,7 +378,7 @@ try{
     saving=true;failed=false;tools();report("Сохранение…");
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
-      await persist(db,packet);bridge.confirm();streaming=false;known.add(key(packet));active=null;lockedTools();void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
+      await persist(db,packet);bridge.confirm();streaming=false;recordPacket(packet);active=null;lockedTools();void connection.pump().catch(()=>connection.interrupt());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();notifyWrites();}
   }
@@ -347,6 +393,11 @@ try{
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
   el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();};
-  if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
+  if(boardId&&(fragment||autoReconnect)){
+    try{
+      connection.connect(await transportToken(fragment?"join":boardOwner?"connect":"resume",fragment||undefined));
+      remember();
+    }catch(error){remember(false);el("network-status").textContent=error.message;}
+  }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}

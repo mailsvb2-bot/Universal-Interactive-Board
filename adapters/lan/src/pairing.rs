@@ -54,6 +54,7 @@ pub struct Approval {
 #[derive(Default)]
 pub struct Invitations {
     resumes: BTreeMap<[u8; TOKEN_LEN], Resume>,
+    devices: BTreeMap<[u8; TOKEN_LEN], Resume>,
     pending: BTreeMap<[u8; TOKEN_LEN], Pending>,
     now: u64,
 }
@@ -73,6 +74,7 @@ impl Invitations {
         self.now = now;
         self.pending.retain(|_, entry| entry.expires_ms > now);
         self.resumes.retain(|_, entry| entry.expires_ms > now);
+        self.devices.retain(|_, entry| entry.expires_ms > now);
         Ok(())
     }
 
@@ -98,7 +100,7 @@ impl Invitations {
             .fill(&mut token)
             .map_err(|_| PairingError::Random)?;
         let key = hash(&token);
-        if self.pending.contains_key(&key) {
+        if self.pending.contains_key(&key) || self.resumes.contains_key(&key) || self.devices.contains_key(&key) {
             return Err(PairingError::Random);
         }
         self.pending.insert(
@@ -133,34 +135,72 @@ impl Invitations {
         grant: uib_board::session::Grant,
         now: u64,
     ) -> Result<Invitation, PairingError> {
+        self.issue_continuation(grant.peer, grant.role, grant.expires_ms, now)
+    }
+
+    fn issue_continuation(
+        &mut self,
+        peer: u128,
+        role: Role,
+        expires_ms: u64,
+        now: u64,
+    ) -> Result<Invitation, PairingError> {
         self.tick(now)?;
-        if grant.peer == 0 || grant.expires_ms <= now || grant.expires_ms - now > 86_400_000 {
+        if peer == 0 || expires_ms <= now || expires_ms - now > 86_400_000 {
             return Err(PairingError::Invalid);
         }
-        self.resumes.retain(|_, entry| entry.peer != grant.peer);
+        self.resumes.retain(|_, entry| entry.peer != peer);
         if self.resumes.len() >= MAX_RESUMES {
             return Err(PairingError::Capacity);
         }
+        let (token, key) = self.fresh_token()?;
+        self.resumes.insert(key, Resume { peer, role, expires_ms });
+        Ok(Invitation { token, expires_ms })
+    }
+
+    fn fresh_token(&self) -> Result<([u8; TOKEN_LEN], [u8; TOKEN_LEN]), PairingError> {
         let mut token = [0; TOKEN_LEN];
         SystemRandom::new()
             .fill(&mut token)
             .map_err(|_| PairingError::Random)?;
         let key = hash(&token);
-        if self.resumes.contains_key(&key) || self.pending.contains_key(&key) {
+        if self.resumes.contains_key(&key)
+            || self.pending.contains_key(&key)
+            || self.devices.contains_key(&key)
+        {
             return Err(PairingError::Random);
         }
-        self.resumes.insert(
-            key,
-            Resume {
-                peer: grant.peer,
-                role: grant.role,
-                expires_ms: grant.expires_ms,
-            },
-        );
-        Ok(Invitation {
-            token,
-            expires_ms: grant.expires_ms,
-        })
+        Ok((token, key))
+    }
+
+    /// Exchange an original QR once for a browser credential and a one-time
+    /// continuation. The credential cannot extend or change the granted role.
+    pub fn claim_browser(
+        &mut self,
+        token: &[u8; TOKEN_LEN],
+        now: u64,
+    ) -> Result<(Invitation, Invitation), PairingError> {
+        self.tick(now)?;
+        if self.devices.len() >= MAX_RESUMES {
+            return Err(PairingError::Capacity);
+        }
+        let entry = self.redeem(token, now)?;
+        let expires_ms = now.checked_add(entry.lease_ms).ok_or(PairingError::Invalid)?;
+        let transport = self.issue_continuation(entry.peer, entry.role, expires_ms, now)?;
+        let (token, key) = self.fresh_token()?;
+        self.devices.insert(key, Resume { peer: entry.peer, role: entry.role, expires_ms });
+        Ok((Invitation { token, expires_ms }, transport))
+    }
+
+    pub fn resume_browser(
+        &mut self,
+        token: &[u8; TOKEN_LEN],
+        now: u64,
+    ) -> Result<Invitation, PairingError> {
+        self.tick(now)?;
+        let entry = self.devices.get(&hash(token)).ok_or(PairingError::Denied)?;
+        let (peer, role, expires_ms) = (entry.peer, entry.role, entry.expires_ms);
+        self.issue_continuation(peer, role, expires_ms, now)
     }
 
     pub fn redeem_resume(
@@ -183,11 +223,13 @@ impl Invitations {
     pub fn revoke_peer(&mut self, peer: u128) {
         self.pending.retain(|_, entry| entry.peer != peer);
         self.resumes.retain(|_, entry| entry.peer != peer);
+        self.devices.retain(|_, entry| entry.peer != peer);
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
         self.resumes.clear();
+        self.devices.clear();
     }
 }
 

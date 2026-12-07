@@ -1,6 +1,6 @@
 //! Explicitly launched HTTPS room stand. No public bind or plaintext fallback.
-mod operator;
 mod boards;
+mod operator;
 
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::{
@@ -82,7 +82,16 @@ fn serve(
     }
     let request = std::str::from_utf8(&header)?;
     let line = request.lines().next().ok_or("missing request")?;
-    let selected = if line == "GET /room HTTP/1.1" { Some(gateway.clone()) } else if let Some(id) = line.strip_prefix("GET /room/").and_then(|s| s.strip_suffix(" HTTP/1.1")) { boards.get(id) } else { None };
+    let selected = if line == "GET /room HTTP/1.1" {
+        Some(gateway.clone())
+    } else if let Some(id) = line
+        .strip_prefix("GET /room/")
+        .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+    {
+        boards.get(id)
+    } else {
+        None
+    };
     if let Some(gateway) = selected {
         stream.sock.set_read_timeout(Some(Duration::from_secs(5)))?;
         return gateway
@@ -152,7 +161,10 @@ fn main() -> Result<()> {
     )
     .map_err(|e| format!("{e:?}"))?;
     let gateway = Arc::new(Gateway::new(room, args[2].clone()).map_err(|e| format!("{e:?}"))?);
-    let boards = Arc::new(boards::Boards::new(PathBuf::from(format!("{}.boards", args[5])), args[2].clone())?);
+    let boards = Arc::new(boards::Boards::new(
+        PathBuf::from(format!("{}.boards", args[5])),
+        args[2].clone(),
+    )?);
     let owner = std::env::var_os("UIB_OWNER_KEY_FILE")
         .map(operator::Owner::load)
         .transpose()?
