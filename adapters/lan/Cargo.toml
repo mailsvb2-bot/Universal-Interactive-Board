@@ -1,0 +1,11 @@
+[package]
+name = "uib-lan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+uib-board = { path = "../../core/board" }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+ring = "0.17"
