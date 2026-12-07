@@ -25,3 +25,12 @@ dialog input{width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px}
 #pair-feedback{color:#334155}
 #pair-result button{margin:4px 4px 4px 0}
 #pair-dialog [hidden]{display:none}
+
+button:not(:disabled){cursor:pointer}
+button[aria-pressed="true"]{background:#1d4ed8;color:#fff;border-color:#1d4ed8;box-shadow:0 0 0 2px #bfdbfe}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+#board[data-mode="draw"],#board[data-mode="segment"]{cursor:crosshair}
+#board[data-mode="erase"]{cursor:not-allowed}
+#board[data-mode="select"]{cursor:move}
+#board[data-mode="viewer"]{cursor:default}
+[hidden]{display:none!important}

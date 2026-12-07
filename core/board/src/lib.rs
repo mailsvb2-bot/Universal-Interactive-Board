@@ -248,6 +248,18 @@ impl Board {
                 0
             };
         }
+        if operation == 0 {
+            return if self.strokes.contains_key(&target)
+                && self
+                    .field_versions
+                    .get(&target)
+                    .is_none_or(|versions| versions[0] == (0, 0))
+            {
+                mask & edit::VISIBILITY
+            } else {
+                0
+            };
+        }
         let Some(versions) = self.field_versions.get(&target) else {
             return 0;
         };
