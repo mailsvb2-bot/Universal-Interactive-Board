@@ -28,10 +28,77 @@ try{
       try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;}
     }
   });
+  function joinRoom(token){
+    if(active!==null||saving||importing||erasing)throw new Error("Сначала завершите редактирование");
+    if(!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
+    connection.connect(token);el("pair").value="";return true;
+  }
   const fragment=new URLSearchParams(location.hash.slice(1)).get("pair");
-  if(fragment){el("pair").value=fragment;window.history.replaceState(null,"",location.pathname);}
-  el("connect").onclick=()=>{try{if(!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return;connection.connect(el("pair").value.trim());el("pair").value="";}catch(error){el("network-status").textContent=error.message;}};
+  if(fragment){
+    el("pair").value=fragment;
+    window.history.replaceState(null,"",location.pathname);
+  }
+  el("connect").onclick=()=>{try{joinRoom(el("pair").value.trim());}catch(error){el("network-status").textContent=error.message;}};
   el("disconnect").onclick=()=>{connection.close();el("network-status").textContent="Локально";};
+  const dialog=el("pair-dialog");
+  let ownerKey="",inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
+  function clearInvite(){
+    inviteUrl="";expires=0;el("pair-result").hidden=true;
+    const c=el("pair-qr");c.getContext("2d").clearRect(0,0,c.width,c.height);
+    if(expiryTimer!==null){clearInterval(expiryTimer);expiryTimer=null;}
+  }
+  function showExpiry(){
+    const remaining=Math.max(0,Math.ceil((expires-Date.now())/1000));
+    el("pair-expiry").textContent="Приглашение действует ещё "+remaining+" сек.";
+    if(!remaining){clearInvite();el("pair-feedback").textContent="Приглашение истекло. Создайте новое.";}
+  }
+  async function issue(role){
+    const key=el("owner-key").value.trim()||ownerKey;
+    if(!/^[a-f0-9]{64}$/i.test(key))throw new Error("Введите ключ владельца (64 шестнадцатеричных символа)");
+    const response=await fetch("./operator/invite/"+role,{method:"POST",headers:{Authorization:"Bearer "+key},credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+    if(!response.ok){
+      if(response.status===401){ownerKey="";el("owner-key").value="";}
+      throw new Error(response.status===401?"Неверный ключ владельца":response.status===429?"Лимит приглашений. Попробуйте позже.":"Создание приглашения недоступно");
+    }
+    const result=await response.json();
+    const url=new URL(result.url);
+    if(url.origin!==location.origin||url.pathname!=="/"||url.search||!/^#pair=[0-9a-f]{64}$/.test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
+    if(dialog.open){ownerKey=key;el("owner-key").value="";}
+    return result;
+  }
+  function drawQr(result){
+    const c=el("pair-qr"),ctx=c.getContext("2d"),side=result.width+8,scale=Math.max(1,Math.floor(300/side));
+    c.width=c.height=side*scale;ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle="#000";
+    for(let i=0;i<result.modules.length;i++)if(result.modules[i]==="1")ctx.fillRect((i%result.width+4)*scale,(Math.floor(i/result.width)+4)*scale,scale,scale);
+  }
+  async function createInvite(role){
+    const generation=++requestGeneration;
+    clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=true;
+    el("pair-feedback").textContent="Создаём приглашение…";
+    try{
+      const result=await issue(role);
+      if(generation!==requestGeneration||!dialog.open)return;
+      inviteUrl=result.url;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
+      el("pair-feedback").textContent=role==="editor"?"Приглашение для рисования":"Приглашение для просмотра";
+      showExpiry();expiryTimer=setInterval(showExpiry,1000);
+    }catch(error){if(generation===requestGeneration)el("pair-feedback").textContent=error.message;}
+    finally{if(generation===requestGeneration)el("pair-phone").disabled=el("pair-screen").disabled=false;}
+  }
+  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();};
+  el("pair-close").onclick=()=>dialog.close();
+  dialog.addEventListener("close",()=>{requestGeneration++;clearInvite();el("owner-key").value="";el("pair-phone").disabled=el("pair-screen").disabled=false;});
+  el("pair-phone").onclick=()=>void createInvite("editor");
+  el("pair-screen").onclick=()=>void createInvite("viewer");
+  el("pair-copy").onclick=async()=>{if(!inviteUrl||Date.now()>=expires)return;try{await navigator.clipboard.writeText(inviteUrl);el("pair-feedback").textContent="Ссылка скопирована";}catch{el("pair-feedback").textContent="Не удалось скопировать. Используйте QR-код.";}};
+  el("pair-self").onclick=async()=>{
+    el("pair-self").disabled=true;
+    try{const result=await issue("viewer");if(joinRoom(new URL(result.url).hash.slice(6)))dialog.close();}
+    catch(error){el("pair-feedback").textContent=error.message;}
+    finally{el("pair-self").disabled=false;}
+  };
+  if(fragment){
+    try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}
+  }
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
   renderer.resize();
   report("Готово · локальное хранение");

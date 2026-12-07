@@ -44,6 +44,7 @@ struct State {
     room: RoomRuntime,
     invites: Invitations,
     subscribers: BTreeMap<u128, Subscriber>,
+    next_browser_peer: u128,
 }
 
 pub struct Gateway {
@@ -108,6 +109,7 @@ impl Gateway {
                 room,
                 invites: Invitations::default(),
                 subscribers: BTreeMap::new(),
+                next_browser_peer: 1u128 << 64,
             }),
             origin,
             clock: Instant::now(),
@@ -125,6 +127,24 @@ impl Gateway {
             .issue(peer, role, self.now(), INVITE_TTL, LEASE)
             .map_err(|_| Error::Unauthorized)?;
         Ok(invite.secret().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// Browser and console invitations share the exact same bounded registry.
+    /// The caller must already have authenticated the local operator.
+    pub fn browser_invitation(&self, role: Role) -> Result<String, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+        let peer = state.next_browser_peer;
+        state.next_browser_peer = peer.checked_add(1).ok_or(Error::Protocol)?;
+        let invite = state
+            .invites
+            .issue(peer, role, self.now(), INVITE_TTL, LEASE)
+            .map_err(|_| Error::Unauthorized)?;
+        let token: String = invite.secret().iter().map(|b| format!("{b:02x}")).collect();
+        Ok(format!("{}/#pair={token}", self.origin))
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 
     fn redeem(&self, token: &str, sender: SyncSender<Vec<u8>>) -> Result<(Grant, String), Error> {
