@@ -16,8 +16,8 @@ export class RoomConnection {
     this.stopped=true;this.low=false;
   }
   connect(token){
-    this.close();
     if(!this.endpoint()||! /^(?:resume:)?[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
+    this.close();
     this.stopped=false;this.retries=0;this.open(token);
   }
   open(auth){
