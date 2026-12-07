@@ -36,7 +36,7 @@ fn scaled_input_commits_through_document_owner() {
         Outcome::Applied
     );
     assert_eq!(
-        board.strokes().next().unwrap().points,
+        board.board().strokes().next().unwrap().points,
         vec![Point { x: 11.0, y: 22.0 }, Point { x: 13.0, y: 22.0 }]
     );
     assert!(input.preview().is_none());
