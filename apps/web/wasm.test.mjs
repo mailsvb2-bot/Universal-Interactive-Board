@@ -154,10 +154,29 @@ test("continuous eraser crosses unsampled geometry and commits bounded canonical
   }
   assert.equal(b.sweepEraser([{x:0,y:20},{x:60,y:20}],1).length,3);
   assert.equal(b.count(),3);
-  b.cancelEraser();assert.equal(b.count(),3);
+  assert.equal(b.displayCount(),0);
+  assert.equal(peer.displayCount(),3);
+  b.cancelEraser();assert.equal(b.count(),3);assert.equal(b.displayCount(),3);
   const hits=b.sweepEraser([{x:0,y:20},{x:60,y:20}],1);
   const packets=b.prepareEraser(hits.length);assert.equal(packets.length,3);
-  assert.equal(b.count(),3);b.confirmEraser();assert.equal(b.count(),0);
+  assert.equal(b.count(),3);assert.equal(b.displayCount(),0);b.confirmEraser();assert.equal(b.count(),0);assert.equal(b.displayCount(),0);
   for(const packet of packets.reverse()){peer.validate(packet);peer.restore(packet);}
   assert.equal(peer.count(),0);
+});
+
+test("live eraser splits a stroke immediately, preserves other objects, and restores exact bytes on cancel",async()=>{
+  const b=await board();
+  for(let i=0;i<2;i++){
+    assert(b.begin(i+1,0,i*100,1,0x112233ff,2,1));
+    assert.equal(b.append(i+1,[{x:20,y:i*100,time:2},{x:40,y:i*100,time:3},{x:60,y:i*100,time:4}]),3);
+    b.prepare(i+1,0);b.confirm();
+  }
+  const original=Array.from({length:b.count()},(_,i)=>b.render(i));
+  assert.equal(b.sweepEraser([{x:30,y:-5},{x:30,y:5}],1).length,1);
+  assert.equal(b.count(),2);assert.equal(b.displayCount(),3);
+  const preview=Array.from({length:b.displayCount()},(_,i)=>b.renderDisplay(i));
+  assert(preview.some(p=>original.some(q=>Buffer.from(p).equals(Buffer.from(q)))));
+  b.cancelEraser();
+  assert.equal(b.displayCount(),2);
+  for(let i=0;i<2;i++)assert.deepEqual(b.renderDisplay(i),original[i]);
 });

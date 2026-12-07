@@ -22,6 +22,7 @@ struct State {
     profile: InputProfile,
     staged_edit: Option<uib_board::edit::Edit>,
     eraser_hits: Vec<(u128, u32)>,
+    eraser_projection: Option<Vec<Stroke>>,
     staged_eraser: Vec<uib_board::edit::Edit>,
     author: u128,
 }
@@ -767,7 +768,10 @@ pub extern "C" fn sweep_eraser(radius: f64) -> i32 {
         if merged.len() > uib_board::eraser::MAX_ERASER_HITS {
             return -1;
         }
-        state.eraser_hits = merged.into_iter().collect();
+        if merged.len() != state.eraser_hits.len() {
+            state.eraser_hits = merged.into_iter().collect();
+            state.eraser_projection = Some(state.board.eraser_projection(&state.eraser_hits));
+        }
         state.buffer.clear();
         for (id, index) in &state.eraser_hits {
             state.buffer.extend_from_slice(&id.to_le_bytes());
@@ -828,6 +832,7 @@ pub extern "C" fn confirm_eraser() -> i32 {
             }
         }
         state.eraser_hits.clear();
+        state.eraser_projection = None;
         0
     })
 }
@@ -835,6 +840,38 @@ pub extern "C" fn confirm_eraser() -> i32 {
 pub extern "C" fn cancel_eraser() {
     STATE.with_borrow_mut(|state| {
         state.eraser_hits.clear();
+        state.eraser_projection = None;
         state.staged_eraser.clear();
     });
+}
+
+// Display-only ABI. Existing count/render remain the durable snapshot.
+#[no_mangle]
+pub extern "C" fn display_count() -> u32 {
+    STATE.with_borrow(|s| {
+        s.eraser_projection
+            .as_ref()
+            .map_or_else(|| s.board.strokes().count(), Vec::len) as u32
+    })
+}
+#[no_mangle]
+pub extern "C" fn render_display(index: u32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let stroke = match &s.eraser_projection {
+            Some(p) => p.get(index as usize),
+            None => s.board.strokes().nth(index as usize),
+        };
+        let Some(stroke) = stroke else {
+            return 0;
+        };
+        let Ok(packet) = (Message::Stroke {
+            room: 1,
+            stroke: stroke.clone(),
+        })
+        .encode() else {
+            return -1;
+        };
+        s.buffer = packet;
+        s.buffer.len() as i32
+    })
 }

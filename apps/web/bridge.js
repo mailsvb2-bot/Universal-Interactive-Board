@@ -75,6 +75,8 @@ export class BoardBridge {
   remoteCount(){return this.w.remote_preview_count();}
   renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
   count(){return this.w.stroke_count();}
+  displayCount(){return this.w.display_count();}
+  renderDisplay(index){const n=this.w.render_display(index);return n===0?null:this.read(n);}
   render(index){
     const len=this.w.render_stroke(index);
     return len===0?null:this.read(len);

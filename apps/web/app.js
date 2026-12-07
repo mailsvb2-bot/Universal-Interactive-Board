@@ -234,7 +234,7 @@ try{
   }
   function finishEraserUi(){
     if(erasing?.frame!==null&&erasing?.frame!==undefined)cancelAnimationFrame(erasing.frame);
-    erasing=null;renderer.eraserCursor=null;renderer.request();el("zoom").disabled=active!==null;updateEditControls();
+    erasing=null;renderer.eraserCursor=null;renderer.invalidate();el("zoom").disabled=active!==null;updateEditControls();
   }
   function abortEraser(message){
     bridge.cancelEraser();finishEraserUi();report(message);
@@ -246,7 +246,9 @@ try{
     const points=erasing.points.splice(0);
     if(erasing.last)points.unshift(erasing.last);
     try{
+      const previousCount=erasing.count;
       erasing.hits=bridge.sweepEraser(points,12/erasing.scale);erasing.count=erasing.hits.length;
+      if(erasing.count!==previousCount)renderer.invalidate();
       erasing.last=points.at(-1);
       report("Ластик: сегментов "+erasing.count);
       return true;
@@ -281,6 +283,7 @@ try{
     }catch(error){bridge.cancelEraser();report("Ластик: "+error.message);}
     finally{saving=false;finishEraserUi();}
   });
+  window.addEventListener("keydown",e=>{if(e.key==="Escape"&&erasing&&!saving)abortEraser("Стирание отменено");});
   for(const name of ["pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{
     if(erasing?.pointer===e.pointerId&&!saving)abortEraser("Стирание отменено");
   });
