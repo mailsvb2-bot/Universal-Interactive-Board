@@ -165,7 +165,10 @@ impl JournaledBoard {
             return Ok(Outcome::Duplicate);
         }
         self.append_record(&encode_edit(edit).map_err(|_| JournalError::InvalidRecord)?)?;
-        let outcome = self.board.apply_edit(edit).map_err(JournalError::Document)?;
+        let outcome = self
+            .board
+            .apply_edit(edit)
+            .map_err(JournalError::Document)?;
         self.operations.push((edit.id, 132));
         Ok(outcome)
     }

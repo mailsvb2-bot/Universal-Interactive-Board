@@ -59,6 +59,9 @@ pub enum Outcome {
 pub struct Board {
     strokes: BTreeMap<u128, Stroke>,
     total_points: usize,
+    max_clock: u64,
+    geometry: BTreeMap<u128, Stroke>,
+    bounds: BTreeMap<u128, (Point, Point)>,
     edits: BTreeMap<u128, edit::Edit>,
     winners: BTreeMap<u128, edit::Edit>,
     field_versions: BTreeMap<u128, [(u64, u128); 5]>,
@@ -124,6 +127,27 @@ impl Board {
     pub fn edits(&self) -> impl Iterator<Item = &edit::Edit> {
         self.edits.values()
     }
+    pub fn max_edit_clock(&self) -> u64 {
+        self.max_clock
+    }
+
+    pub(crate) fn geometry_candidates(
+        &self,
+        low: Point,
+        high: Point,
+        radius: f64,
+    ) -> impl Iterator<Item = &Stroke> {
+        self.bounds.iter().filter_map(move |(id, (a, b))| {
+            let stroke = self.geometry.get(id)?;
+            let margin = radius + stroke.width * 0.5;
+            (a.x <= high.x + margin
+                && b.x >= low.x - margin
+                && a.y <= high.y + margin
+                && b.y >= low.y - margin)
+                .then_some(stroke)
+        })
+    }
+
     pub fn edit(&self, id: u128) -> Option<&edit::Edit> {
         self.edits.get(&id)
     }
@@ -154,6 +178,7 @@ impl Board {
             return Ok(Outcome::Duplicate);
         }
         self.edits.insert(op.id, op);
+        self.max_clock = self.max_clock.max(op.clock);
         let old_layer = self.winners.get(&op.target).map_or(0, |e| e.layer);
         let mut changed = false;
         if op.mask == edit::SEGMENT {
@@ -328,14 +353,11 @@ impl Board {
             return None;
         }
         let mut best: Option<(f64, i32, u128, u32)> = None;
-        for base in self.strokes.values() {
+        let point = Point { x, y };
+        for s in self.geometry_candidates(point, point, radius) {
             let op = self
-                .winner(base.id)
-                .unwrap_or_else(|| edit::Edit::identity(base.id));
-            if !op.visible {
-                continue;
-            }
-            let s = op.project(base);
+                .winner(s.id)
+                .unwrap_or_else(|| edit::Edit::identity(s.id));
             for index in 0..s.points.len().saturating_sub(1).max(1) {
                 if !self.segment_visible(s.id, index as u32) {
                     continue;
@@ -369,7 +391,25 @@ impl Board {
     }
 
     fn refresh(&mut self, id: u128) {
-        let layer = self.winners.get(&id).map_or(0, |e| e.layer);
+        self.geometry.remove(&id);
+        self.bounds.remove(&id);
+        let op = self
+            .winner(id)
+            .unwrap_or_else(|| edit::Edit::identity(id));
+        if let Some(base) = self.strokes.get(&id).filter(|_| op.visible) {
+            let stroke = op.project(base);
+            let mut low = stroke.points[0];
+            let mut high = low;
+            for p in &stroke.points {
+                low.x = low.x.min(p.x);
+                low.y = low.y.min(p.y);
+                high.x = high.x.max(p.x);
+                high.y = high.y.max(p.y);
+            }
+            self.bounds.insert(id, (low, high));
+            self.geometry.insert(id, stroke);
+        }
+        let layer = op.layer;
         for (index, fragment) in self
             .fragments(id, Point { x: 0., y: 0. })
             .into_iter()
