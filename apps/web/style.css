@@ -34,3 +34,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 #board[data-mode="select"]{cursor:move}
 #board[data-mode="viewer"]{cursor:default}
 [hidden]{display:none!important}
+
+#pair-dialog{text-align:center;width:min(380px,calc(100% - 24px));padding:16px;max-height:calc(100dvh - 24px)}
+#pair-dialog h2{margin-bottom:4px}
+#pair-dialog p{margin:6px 0;font-size:.85rem}
+#pair-qr{width:min(100%,300px,50dvh);margin:8px auto}
+#pair-close{display:block;width:100%;margin:8px 0}
+#device-management{font-size:.85rem}

@@ -41,9 +41,13 @@ try{
   }
   async function boardRequest(action,token){
     const headers=token?{Authorization:"Bearer "+token}:{};
-    const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(10000)});
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),10000);
+    try{
+    const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:controller.signal});
     if(!response.ok){const error=new Error(response.status===401?"Доступ к доске завершён":response.status===429?"Лимит подключений. Попробуйте позже.":"Сеанс доски недоступен");error.status=response.status;throw error;}
-    return response.json();
+    return await response.json();
+    }finally{clearTimeout(timeout);}
   }
   async function transportToken(action,token){
     const data=await boardRequest(action,token);
@@ -82,6 +86,7 @@ try{
     el("pair-manual").hidden=Boolean(boardId);
     el("connect").textContent=boardId?"Восстановить связь":"Подключить";
     el("pair-create").hidden=Boolean(boardId&&!boardOwner);
+    el("device-management").hidden=!boardOwner;
   }
   el("connect").onclick=()=>{try{
     if(boardId){connection.recoverConnection();remember();return;}
@@ -93,16 +98,16 @@ try{
   };
   updateConnectionControls();
   const dialog=el("pair-dialog");
-  let inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
+  let invitedPeer=null,expires=0,expiryTimer=null,requestGeneration=0;
   function clearInvite(){
-    inviteUrl="";expires=0;el("pair-result").hidden=true;
+    invitedPeer=null;expires=0;el("pair-result").hidden=true;el("pair-expiry").textContent="";
     const c=el("pair-qr");c.getContext("2d").clearRect(0,0,c.width,c.height);
     if(expiryTimer!==null){clearInterval(expiryTimer);expiryTimer=null;}
   }
   function showExpiry(){
     const remaining=Math.max(0,Math.ceil((expires-Date.now())/1000));
     el("pair-expiry").textContent="Приглашение действует ещё "+remaining+" сек.";
-    if(!remaining){clearInvite();el("pair-feedback").textContent="Приглашение истекло. Создайте новое.";}
+    if(!remaining){clearInvite();el("pair-feedback").textContent="Код истёк";el("pair-renew").hidden=false;}
   }
   let creating=null;
   async function createBoard(){
@@ -148,26 +153,30 @@ try{
   }
   async function createInvite(role){
     const generation=++requestGeneration;
-    clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=true;
+    clearInvite();el("pair-renew").hidden=true;
     el("pair-feedback").textContent="Создаём приглашение…";
     try{
       const result=await issue(role);
       if(generation!==requestGeneration||!dialog.open)return;
-      inviteUrl=result.url;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
-      el("pair-feedback").textContent=role==="editor"?"Приглашение для рисования":"Приглашение для просмотра";
+      if(typeof result.peer!=="string"||!/^[0-9]+$/.test(result.peer))throw new Error("Некорректный номер подключения");
+      invitedPeer=result.peer;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
+      el("pair-feedback").textContent="Ожидаем подключения телефона…";
       showExpiry();expiryTimer=setInterval(showExpiry,1000);void refreshParticipants();
-    }catch(error){if(generation===requestGeneration)el("pair-feedback").textContent=error.message;}
-    finally{if(generation===requestGeneration)el("pair-phone").disabled=el("pair-screen").disabled=false;}
+    }catch(error){if(generation===requestGeneration){el("pair-feedback").textContent=error.message;el("pair-renew").hidden=false;}}
   }
-  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),3000);void createInvite("editor");};
+  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),750);void createInvite("editor");};
   el("pair-close").onclick=()=>dialog.close();
-  let participantRefresh=null,participantRequest=0;
+  let participantRefresh=null,participantRequest=0,participantBusy=false;
   async function refreshParticipants(){
-    if(!boardOwner||!dialog.open)return;
+    if(!boardOwner||participantBusy||(!dialog.open&&!el("device-management").open))return;
+    participantBusy=true;
     const generation=requestGeneration,request=++participantRequest;
     try{
       const data=await boardRequest("participants");
-      if(!dialog.open||generation!==requestGeneration||request!==participantRequest)return;
+      if(generation!==requestGeneration||request!==participantRequest)return;
+      if(dialog.open&&invitedPeer&&connection.paired&&data.participants.some(p=>p.id===invitedPeer&&p.online===true)){
+        dialog.close();report("Телефон подключён");return;
+      }
       const list=el("participants");list.replaceChildren();
       for(const participant of data.participants){
         if(!/^[0-9]+$/.test(participant.id))continue;
@@ -178,13 +187,13 @@ try{
         list.append(line);
       }
       el("participant-count").textContent="В сети: "+data.participants.filter(p=>p.online===true).length+" / "+data.participants.length;
-    }catch(error){if(dialog.open&&generation===requestGeneration&&request===participantRequest)el("participant-count").textContent=error.message;}
+    }catch(error){if(generation===requestGeneration&&request===participantRequest)el("participant-count").textContent=error.message;}
+    finally{participantBusy=false;}
   }
   el("refresh-participants").onclick=()=>void refreshParticipants();
-  dialog.addEventListener("close",()=>{requestGeneration++;participantRequest++;clearInterval(participantRefresh);participantRefresh=null;clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=false;});
-  el("pair-phone").onclick=()=>void createInvite("editor");
-  el("pair-screen").onclick=()=>void createInvite("viewer");
-  el("pair-copy").onclick=async()=>{if(!inviteUrl||Date.now()>=expires)return;try{await navigator.clipboard.writeText(inviteUrl);el("pair-feedback").textContent="Ссылка скопирована";}catch{el("pair-feedback").textContent="Не удалось скопировать. Используйте QR-код.";}};
+  dialog.addEventListener("close",()=>{requestGeneration++;participantRequest++;clearInterval(participantRefresh);participantRefresh=null;clearInvite();});
+  el("pair-renew").onclick=()=>void createInvite("editor");
+  el("device-management").addEventListener("toggle",()=>void refreshParticipants());
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
   renderer.resize();
   report("Готово · локальное хранение");
