@@ -228,3 +228,18 @@ pub extern "C" fn render_stroke(index: u32) -> i32 {
         state.buffer.len() as i32
     })
 }
+
+/// Validate a remote packet before its browser storage transaction.
+#[no_mangle]
+pub extern "C" fn validate_packet() -> i32 {
+    STATE.with_borrow(|state| {
+        let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
+            return -1;
+        };
+        if state.board.validate_stroke(&stroke).is_ok() {
+            0
+        } else {
+            -1
+        }
+    })
+}

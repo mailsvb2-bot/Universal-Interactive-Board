@@ -1,14 +1,34 @@
+import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer} from "./renderer.js";
-import {openStorage,restoreStorage,persist} from "./storage.js";
+import {openStorage,restoreStorage,persist,listPackets} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
-let active=null, saving=false, failed=false, queue=[], flushScheduled=false;
+let active=null, importing=false, saving=false, failed=false, queue=[], flushScheduled=false;
 function report(text){status.textContent=text;}
 try{
   const bridge=await BoardBridge.load(), db=await openStorage();
   await restoreStorage(db,packet=>bridge.restore(packet));
   const renderer=new Renderer(canvas,bridge);
+  const known=new Set();
+  const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
+  for(const p of await listPackets(db))known.add(key(p));
+  const connection=new RoomConnection({
+    packets:()=>listPackets(db),
+    report:message=>{el("network-status").textContent=message;},
+    receive:async packet=>{
+      bridge.validate(packet);
+      if(known.has(key(packet)))return;
+      // Do not mutate a board with an active local stroke. Reconnect will replay.
+      if(active!==null||saving)throw new Error("Завершите локальный штрих и подключитесь повторно");
+      importing=true;
+      try{await persist(db,packet);bridge.restore(packet);known.add(key(packet));renderer.invalidate();}finally{importing=false;}
+    }
+  });
+  const fragment=new URLSearchParams(location.hash.slice(1)).get("pair");
+  if(fragment){el("pair").value=fragment;history.replaceState(null,"",location.pathname);}
+  el("connect").onclick=()=>{try{if(!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return;connection.connect(el("pair").value.trim());el("pair").value="";}catch(error){el("network-status").textContent=error.message;}};
+  el("disconnect").onclick=()=>{connection.close();el("network-status").textContent="Локально";};
   new ResizeObserver(()=>renderer.resize()).observe(canvas);
   renderer.resize();
   report("Готово · локальное хранение");
@@ -25,7 +45,7 @@ try{
   }
   function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
   canvas.addEventListener("pointerdown",e=>{
-    if(active!==null||saving||e.button!==0)return;
+    if(active!==null||saving||importing||(connection.paired&&!connection.editor)||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     const color=(parseInt(el("color").value.slice(1),16)*256+255)>>>0;
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
@@ -42,7 +62,7 @@ try{
     saving=true;failed=false;tools();report("Сохранение…");
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
-      await persist(db,packet);bridge.confirm();active=null;renderer.invalidate();report("Сохранено локально");
+      await persist(db,packet);bridge.confirm();known.add(key(packet));active=null;void connection.pump().catch(()=>connection.close());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();}
   }

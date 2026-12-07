@@ -1,3 +1,3 @@
 [workspace]
-members = ["core/board", "adapters/lan", "adapters/web"]
+members = ["core/board", "adapters/lan", "adapters/web", "adapters/browser-host"]
 resolver = "2"

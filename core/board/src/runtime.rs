@@ -99,6 +99,13 @@ impl RoomRuntime {
         self.previews.disconnect(peer);
     }
 
+    /// Revoke only the grant associated with the disconnected transport.
+    pub fn disconnect(&mut self, grant: Grant, now: u64) {
+        if self.authorize(grant, false, now).is_ok() {
+            self.revoke(grant.peer);
+        }
+    }
+
     pub fn close(&mut self) {
         self.session.close();
         self.peers.clear();

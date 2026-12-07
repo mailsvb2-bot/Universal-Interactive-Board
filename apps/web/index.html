@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss:; object-src 'none'; base-uri 'none'">
 <title>Universal Interactive Board</title>
 <link rel="stylesheet" href="./style.css">
 </head>
@@ -17,9 +17,9 @@
 <label><input type="checkbox" id="low"> Экономия энергии</label>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
-</section>
+<label>Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><span id="network-status" role="status">Локально</span></section>
 <main><canvas id="board" aria-label="Область рисования"></canvas></main>
-<footer>Локальная доска · без обязательного облака · сетевое сопряжение пока недоступно в браузере</footer>
+<footer>Локальная доска · без обязательного облака · защищённое сопряжение по приглашению</footer>
 <script type="module" src="./app.js"></script>
 </body>
 </html>
