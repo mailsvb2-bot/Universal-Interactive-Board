@@ -1,50 +1,129 @@
-// Durable delivery from the existing local document store, with bounded in-flight packets.
+// Canonical durable packets are replayed from IndexedDB after every reconnect.
+// Continuation credentials exist only in this connection object, never in URLs or storage.
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
+const MAX_RETRIES=8;
 export class RoomConnection {
-  constructor({packets,receive,preview,resetPreviews,report}) {
-    this.packets=packets;this.receive=receive;this.preview=preview;this.resetPreviews=resetPreviews;this.report=report;
-    this.ws=null;this.paired=false;this.editor=false;this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();
-    this.timer=null;this.pumping=false;
+  constructor({packets,receive,preview,resetPreviews,report, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,preview,resetPreviews,report});
+    this.socketFactory=socketFactory??(url=>new WebSocket(url));
+    this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
+    this.schedule=schedule??setTimeout;this.unschedule=unschedule??clearTimeout;
+    this.ws=null;this.paired=false;this.editor=false;this.role=null;
+    this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();
+    this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
+    this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
+    this.stopped=true;this.low=false;
   }
   connect(token){
     this.close();
-    if(location.protocol!=="https:"||! /^[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
-    const ws=new WebSocket("wss://"+location.host+"/room");ws.binaryType="arraybuffer";this.ws=ws;
-    ws.onopen=()=>ws.send(token);
-    ws.onmessage=e=>{this.chain=this.chain.then(async()=>{
-      if(this.ws!==ws)return;
-      if(e.data==="paired-editor"||e.data==="paired-viewer"){this.paired=true;this.editor=e.data==="paired-editor";this.report("Подключено");await this.pump();ws.send("replay");this.timer=setInterval(()=>{if(this.ws===ws&&this.paired&&ws.bufferedAmount<300000){ws.send("replay");void this.pump().catch(()=>this.close());}},100);return;}
-      if(e.data==="replay-end")return;
-      if(!(e.data instanceof ArrayBuffer))throw new Error("Protocol");
-      const data=e.data,view=new DataView(data);
-      if(view.getUint8(0)!==1)throw new Error("Version");
-      if(view.getUint8(1)===2){if(data.byteLength!==34)throw new Error("ACK");const key=id(data);if(this.pending.delete(key))this.confirmed.add(key);await this.pump();return;}
-      if([3,4,5].includes(view.getUint8(1))){this.preview(data);return;}
-      if(view.getUint8(1)!==1)throw new Error("Packet");
-      await this.receive(data);
-      this.confirmed.add(id(data));
-      const ack=new Uint8Array(34);ack.set(new Uint8Array(data,0,34));ack[1]=2;
-      if(this.ws===ws&&this.paired)ws.send(ack);
-    }).catch(error=>{this.report("Ошибка синхронизации: "+error.message);this.close();});};
-    ws.onerror=()=>this.report("Ошибка защищённого соединения");
-    ws.onclose=()=>{if(this.ws===ws){this.close();this.report("Отключено. Данные сохранены локально; нужно новое приглашение.");}};
+    if(!this.endpoint()||! /^[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
+    this.stopped=false;this.retries=0;this.open(token);
   }
-  sendPreview(packet){const ws=this.ws;if(!this.paired||!this.editor||!ws||ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>300000)return false;ws.send(packet);return true;}
+  open(auth){
+    const url=this.endpoint();
+    if(!url){this.close();return;}
+    const generation=++this.generation,ws=this.socketFactory(url);
+    this.ws=ws;ws.binaryType="arraybuffer";
+    this.handshakeTimer=this.schedule(()=>{if(this.ws===ws&&!this.paired)ws.close();},5000);
+    ws.onopen=()=>{if(this.ws===ws)ws.send(auth);};
+    ws.onmessage=e=>{
+      this.chain=this.chain.then(async()=>{
+        if(this.ws!==ws||this.generation!==generation)return;
+        await this.message(ws,e.data,generation);
+      }).catch(error=>{
+        if(this.ws!==ws)return;
+        this.report("Ошибка синхронизации: "+error.message);
+        ws.close();
+      });
+    };
+    ws.onerror=()=>{if(this.ws===ws)this.report("Ошибка защищённого соединения");};
+    ws.onclose=()=>{
+      if(this.ws!==ws)return;
+      this.detach();
+      if(this.stopped)return;
+      if(!this.resume||this.retries>=MAX_RETRIES){this.resume=null;this.role=null;this.stopped=true;this.report("Связь потеряна. Нужно новое приглашение.");return;}
+      const delay=Math.min(8000,250*2**this.retries++);
+      this.report("Восстановление связи… Локальные данные сохранены.");
+      this.retryTimer=this.schedule(()=>{this.retryTimer=null;if(!this.stopped&&this.resume)this.open("resume:"+this.resume);},delay);
+    };
+  }
+  async message(ws,data,generation){
+    if(typeof data==="string"&&/^resume:[0-9a-f]{64}$/.test(data)){
+      this.resume=data.slice(7);return;
+    }
+    if(data==="paired-editor"||data==="paired-viewer"){
+      this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
+      this.paired=true;this.editor=data==="paired-editor";this.role=this.editor?"editor":"viewer";
+      this.retries=0;this.report("Подключено");
+      await this.pump();
+      if(this.ws===ws){this.requestReplay();this.tick(generation);}
+      return;
+    }
+    if(!this.paired)throw new Error("No grant");
+    if(data==="replay-end"){this.replayPending=false;return;}
+    if(!(data instanceof ArrayBuffer)||data.byteLength<18)throw new Error("Protocol");
+    const view=new DataView(data);
+    if(view.getUint8(0)!==1)throw new Error("Version");
+    const kind=view.getUint8(1);
+    if(kind===2){
+      if(data.byteLength!==34)throw new Error("ACK");
+      const key=id(data);
+      if(this.pending.delete(key))this.confirmed.add(key);
+      await this.pump();return;
+    }
+    if(kind>=3&&kind<=5){this.preview(data);return;}
+    if(kind!==1)throw new Error("Packet");
+    await this.receive(data);
+    if(this.ws!==ws||this.generation!==generation)return;
+    this.confirmed.add(id(data));
+    const ack=new Uint8Array(34);ack.set(new Uint8Array(data,0,34));ack[1]=2;
+    ws.send(ack);
+  }
+  requestReplay(){
+    if(!this.paired||this.replayPending||!this.ws||this.ws.bufferedAmount>300000)return;
+    this.replayPending=true;this.ws.send("replay");
+  }
+  tick(generation){
+    this.timer=this.schedule(()=>{
+      this.timer=null;
+      if(!this.paired||generation!==this.generation)return;
+      this.requestReplay();void this.pump().catch(()=>this.ws?.close());
+      this.tick(generation);
+    },this.low?1000:100);
+  }
+  setLowPower(low){this.low=Boolean(low);}
+  sendPreview(packet){
+    const ws=this.ws;
+    if(!this.paired||!this.editor||!ws||ws.readyState!==1||ws.bufferedAmount>300000)return false;
+    ws.send(packet);return true;
+  }
   async pump(){
-    const ws=this.ws;if(!this.paired||!this.editor||!ws||ws.readyState!==WebSocket.OPEN)return;
-    if(this.pumping)return;this.pumping=true;
-    try{for(const packet of await this.packets()){
-      if(this.ws!==ws||!this.paired)return;
-      const key=id(packet);
-      if(this.confirmed.has(key)||this.pending.has(key))continue;
-      if(this.pending.size>=16||ws.bufferedAmount>300000)break;
-      this.pending.set(key,packet);ws.send(packet);
-    }}finally{this.pumping=false;}
+    const ws=this.ws;
+    if(!this.paired||!this.editor||!ws||ws.readyState!==1)return;
+    if(this.pumping===ws)return;
+    this.pumping=ws;
+    try{
+      for(const packet of await this.packets()){
+        if(this.ws!==ws||!this.paired)return;
+        const key=id(packet);
+        if(this.confirmed.has(key)||this.pending.has(key))continue;
+        if(this.pending.size>=16||ws.bufferedAmount>300000)break;
+        this.pending.set(key,packet);ws.send(packet);
+      }
+    }finally{if(this.pumping===ws)this.pumping=null;}
+  }
+  detach(){
+    this.unschedule(this.timer);this.timer=null;
+    this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
+    this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;
+    this.pending.clear();this.confirmed.clear();this.pumping=null;this.resetPreviews?.();
   }
   close(){
-    this.resetPreviews?.();
-    clearInterval(this.timer);this.timer=null;this.paired=false;this.editor=false;this.pending.clear();this.confirmed.clear();
-    const ws=this.ws;this.ws=null;if(ws)ws.close();
+    this.stopped=true;this.resume=null;this.role=null;++this.generation;
+    this.unschedule(this.retryTimer);this.retryTimer=null;
+    const ws=this.ws;
+    if(ws&&this.paired&&ws.readyState===1){try{ws.send("leave");}catch{}}
+    this.detach();if(ws)ws.close();
   }
 }
