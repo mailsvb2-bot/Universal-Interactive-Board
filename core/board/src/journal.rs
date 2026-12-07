@@ -2,7 +2,7 @@
 //! Incomplete tails are reported and retained until explicit recovery approval.
 use crate::{ApplyError, Board, Outcome, Point, Stroke, MAX_POINTS};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"UIBJNL01";
@@ -48,8 +48,9 @@ impl JournaledBoard {
     fn open_inner(path: &Path, recover_tail: bool) -> Result<Self, JournalError> {
         let mut file = OpenOptions::new()
             .read(true)
-            .append(true)
+            .write(true)
             .create(true)
+            .truncate(false)
             .open(path)?;
         file.try_lock().map_err(io::Error::from)?;
         let mut bytes = file.metadata()?.len();
@@ -133,7 +134,8 @@ impl JournaledBoard {
         frame.extend_from_slice(&payload);
         if let Err(error) = self
             .file
-            .write_all(&frame)
+            .seek(SeekFrom::Start(self.bytes))
+            .and_then(|_| self.file.write_all(&frame))
             .and_then(|()| self.file.sync_all())
         {
             self.poisoned = true;
