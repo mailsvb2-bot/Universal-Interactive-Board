@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 pub mod coordinates;
 pub mod edit;
+pub mod history;
 pub mod ink;
 pub mod input;
 pub mod input_profile;
@@ -190,6 +191,50 @@ impl Board {
             self.refresh(op.target);
         }
         Ok(Outcome::Applied)
+    }
+
+    pub fn is_current_edit(&self, op: edit::Edit) -> bool {
+        if op.mask == edit::SEGMENT {
+            return self
+                .segment_versions
+                .get(&(op.target, op.segment))
+                .is_some_and(|e| e.id == op.id);
+        }
+        self.field_versions.get(&op.target).is_some_and(|versions| {
+            edit::FIELDS
+                .iter()
+                .enumerate()
+                .all(|(i, f)| op.mask & f == 0 || versions[i] == op.order())
+        })
+    }
+
+    /// Return the subset still owned by an exact operation.
+    /// This is a local undo guard, not a second conflict resolution engine.
+    pub fn owned_fields(&self, target: u128, operation: u128, mask: u8, segment: u32) -> u8 {
+        if mask == edit::SEGMENT {
+            return if self
+                .segment_versions
+                .get(&(target, segment))
+                .is_some_and(|e| e.id == operation)
+            {
+                mask
+            } else {
+                0
+            };
+        }
+        let Some(versions) = self.field_versions.get(&target) else {
+            return 0;
+        };
+        edit::FIELDS
+            .into_iter()
+            .zip(versions)
+            .fold(0, |owned, (field, version)| {
+                if mask & field != 0 && version.1 == operation {
+                    owned | field
+                } else {
+                    owned
+                }
+            })
     }
 
     pub fn segment_visible(&self, id: u128, index: u32) -> bool {

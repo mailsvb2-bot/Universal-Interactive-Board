@@ -36,7 +36,7 @@ impl Replay {
             .board()
             .base_strokes()
             .map(|s| (s.id, 50 + s.points.len() * 16))
-            .chain(board.board().edits().map(|e| (e.id, 100)))
+            .chain(board.board().edits().map(|e| (e.id, 132)))
         {
             if self.confirmed.contains(&id) || sync.is_pending(id) {
                 continue;

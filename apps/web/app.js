@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer} from "./renderer.js";
-import {openStorage,restoreStorage,persist,listPackets} from "./storage.js";
+import {openStorage,restoreStorage,persist,listPackets,loadHistory,saveHistory} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let active=null, importing=false, saving=false, failed=false, invalidStroke=false, queue=[], flushScheduled=false;
@@ -63,14 +63,18 @@ try{
   }
   function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
   let editMode=null,selected=null;
-  const undo=[],redo=[];
+  // Only locally created actions enter this history; received peer packets never do.
+  // The packet and cursor are persisted in the same IndexedDB transaction.
+  let history=await loadHistory(db);
+  const opId=packet=>packet.slice(18,34);
+  const historyLimit=256;
   const updateEditControls=()=>{
     for(const id of ["segment-mode","erase-mode","select-mode","move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||connection.role==="viewer";
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("erase-mode").setAttribute("aria-pressed",String(editMode==="erase"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
-  async function edit(target,next,record=true,mask=0,segment=0){
+  async function edit(target,next,record=true,mask=0,segment=0,transition=null){
     if(!target||saving||importing||active!==null||connection.role==="viewer")return false;
     const before=bridge.objectState(target);if(!before)return false;
     if(mask===32)before.visible=bridge.segmentVisible(target,segment);
@@ -80,8 +84,42 @@ try{
     saving=true;updateEditControls();
     try{
       const packet=bridge.prepareMasked(target,after,mask,segment);
-      await persist(db,packet);bridge.confirmEdit();known.add(key(packet));renderer.invalidate();
-      if(record){undo.push({target,before,after,mask,segment});redo.length=0;if(undo.length>256)undo.shift();}
+      let nextHistory=history;
+      const operation=opId(packet);
+      const sameTarget=(a,b)=>new Uint8Array(a).every((v,i)=>v===new Uint8Array(b)[i]);
+      const overlap=(a,b)=>sameTarget(a.target,b.target)&&(a.mask===32||b.mask===32?(a.mask===b.mask&&a.segment===b.segment):Boolean(a.mask&b.mask));
+      if(record){
+        const predecessors=[];
+        let pending=mask;
+        for(let i=history.undo.length-1;i>=0&&pending;i--){
+          const prev=history.undo[i];
+          if(!overlap(prev,{target,mask:pending,segment}))continue;
+          const shared=bridge.ownedFields(target,prev.operation,prev.mask&pending,segment);
+          if(shared){predecessors.push({operation:prev.operation,mask:shared});pending&=~shared;}
+        }
+        nextHistory={undo:[...history.undo,{target,before,after,mask,segment,operation,predecessors}].slice(-historyLimit),redo:[]};
+      }else if(transition){
+        const {direction,item}=transition;
+        const moved={...item,mask,operation};
+        const remaining=history[direction].slice(0,-1);
+        // Transfer ownership only for fields actually reversed. Split a multi-field
+        // earlier action when only part of its current version can be restored.
+        const updated=remaining.slice();
+        let pending=mask;
+        for(let i=updated.length-1;i>=0&&pending;i--){
+          const prev=updated[i];
+          if(!overlap(prev,{...item,mask:pending}))continue;
+          const linked=(item.predecessors??[]).filter(p=>sameTarget(p.operation,prev.operation)).reduce((m,p)=>m|p.mask,0);
+          const shared=prev.mask&pending&linked;
+          if(!shared)continue;
+          const unchanged=prev.mask&~shared;
+          if(unchanged)updated.splice(i,1,{...prev,mask:unchanged},{...prev,mask:shared,operation});
+          else updated[i]={...prev,operation};
+          pending&=~shared;
+        }
+        nextHistory=direction==="undo"?{undo:updated.slice(-historyLimit),redo:[...history.redo,moved].slice(-historyLimit)}:{undo:[...history.undo,moved].slice(-historyLimit),redo:updated.slice(-historyLimit)};
+      }
+      await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;known.add(key(packet));renderer.invalidate();
       void connection.pump().catch(()=>connection.close());report("Изменение сохранено");return true;
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
     finally{saving=false;updateEditControls();}
@@ -102,8 +140,21 @@ try{
   canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
   canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
   canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
-  el("undo-edit").onclick=async()=>{const item=undo.at(-1);if(item&&await edit(item.target,item.before,false,item.mask,item.segment)){undo.pop();redo.push(item);}};
-  el("redo-edit").onclick=async()=>{const item=redo.at(-1);if(item&&await edit(item.target,item.after,false,item.mask,item.segment)){redo.pop();undo.push(item);}};
+  async function replayHistory(direction){
+    if(saving||importing||active!==null||connection.role==="viewer")return;
+    const item=history[direction].at(-1);if(!item)return;
+    const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
+    if(!mask){
+      saving=true;updateEditControls();
+      try{const next={...history,[direction]:history[direction].slice(0,-1)};await saveHistory(db,next);history=next;report("Пропущено: объект уже изменён другим действием");}
+      catch(error){report("Не удалось сохранить историю: "+error.message);}
+      finally{saving=false;updateEditControls();}
+      return;
+    }
+    await edit(item.target,direction==="undo"?item.before:item.after,false,mask,item.segment,{direction,item});
+  }
+  el("undo-edit").onclick=()=>void replayHistory("undo");
+  el("redo-edit").onclick=()=>void replayHistory("redo");
   updateEditControls();
   canvas.addEventListener("pointerdown",e=>{
     if(active!==null||saving||importing||connection.role==="viewer"||e.button!==0)return;

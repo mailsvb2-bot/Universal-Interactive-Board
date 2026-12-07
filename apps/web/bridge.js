@@ -26,6 +26,7 @@ export class BoardBridge {
   segmentVisible(target,segment){const v=new DataView(target);return this.w.segment_visible(v.getBigUint64(8,true),v.getBigUint64(0,true),segment)===1;}
   prepareMasked(target,state,mask,segment=0){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_masked_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),state.visible?1:0,state.dx,state.dy,state.scale??1,state.rotation??0,state.layer??0,mask,segment));}
   renderFragment(target,dx,dy,index){const v=new DataView(target);const n=this.w.render_fragment(v.getBigUint64(8,true),v.getBigUint64(0,true),dx,dy,index);return n===0?null:this.read(n);}
+  ownedFields(target,operation,mask,segment){const t=new DataView(target),o=new DataView(operation);return this.w.owned_fields(t.getBigUint64(8,true),t.getBigUint64(0,true),o.getBigUint64(8,true),o.getBigUint64(0,true),mask,segment);}
   confirmEdit(){if(this.w.confirm_edit()!==0)throw new Error("Edit confirmation failed");}
   abortEdit(){this.w.abort_edit();}
   configureInput(device,tool,x,y,sensitivity){return this.w.configure_input(device,tool,x,y,sensitivity)===0;}

@@ -338,7 +338,7 @@ impl RoomRuntime {
         let mut packets = Vec::new();
         for id in ids {
             let size = if self.journal.board().edit(id).is_some() {
-                100
+                132
             } else {
                 50 + self
                     .journal
