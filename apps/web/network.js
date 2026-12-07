@@ -15,10 +15,22 @@ export class RoomConnection {
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
     this.stopped=true;this.low=false;
   }
-  connect(token){
+  connect(token,{preserveRole=false}={}){
     if(!this.endpoint()||! /^(?:resume:)?[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
-    this.close();
+    const role=this.role;
+    this.close({leave:!preserveRole});
+    if(preserveRole)this.role=role;
     this.stopped=false;this.retries=0;this.open(token);
+  }
+  recoverConnection(){
+    if(!this.endpoint()||!this.recover)throw new Error("Нет сохранённого подключения");
+    if(!this.stopped)return;
+    this.stopped=false;this.retries=0;this.reconnect();
+  }
+  pause(){
+    const role=this.role;
+    this.close({leave:false});
+    this.role=role;
   }
   open(auth){
     const url=this.endpoint();
@@ -144,13 +156,13 @@ export class RoomConnection {
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;
-    this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.resetPreviews?.();
+    this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();this.resetPreviews?.();
   }
-  close(){
+  close({leave=true}={}){
     this.stopped=true;this.resume=null;this.role=null;++this.generation;
     this.unschedule(this.retryTimer);this.retryTimer=null;
     const ws=this.ws;
-    if(ws&&this.paired&&ws.readyState===1){try{ws.send("leave");}catch{}}
+    if(leave&&ws&&this.paired&&ws.readyState===1){try{ws.send("leave");}catch{}}
     this.detach();if(ws)ws.close();
   }
 }

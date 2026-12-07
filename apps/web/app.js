@@ -41,7 +41,7 @@ try{
   }
   async function boardRequest(action,token){
     const headers=token?{Authorization:"Bearer "+token}:{};
-    const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+    const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(10000)});
     if(!response.ok){const error=new Error(response.status===401?"Доступ к доске завершён":response.status===429?"Лимит подключений. Попробуйте позже.":"Сеанс доски недоступен");error.status=response.status;throw error;}
     return response.json();
   }
@@ -78,8 +78,20 @@ try{
   }
   if(boardId&&!boardOwner)connection.role=previousRole??"viewer";
   if(fragment&&!boardId)el("pair").value=fragment;
-  el("connect").onclick=()=>{try{if(boardId)throw new Error("Отсканируйте новое приглашение");joinRoom(el("pair").value.trim());}catch(error){el("network-status").textContent=error.message;}};
-  el("disconnect").onclick=()=>{const role=connection.role;connection.close();if(boardId&&!boardOwner)connection.role=role??"viewer";remember(false);updateEditControls();el("network-status").textContent="Локально";};
+  function updateConnectionControls(){
+    el("pair-manual").hidden=Boolean(boardId);
+    el("connect").textContent=boardId?"Восстановить связь":"Подключить";
+    el("pair-create").hidden=Boolean(boardId&&!boardOwner);
+  }
+  el("connect").onclick=()=>{try{
+    if(boardId){connection.recoverConnection();remember();return;}
+    joinRoom(el("pair").value.trim());
+  }catch(error){el("network-status").textContent=error.message;}};
+  el("disconnect").onclick=()=>{
+    if(boardId)connection.pause();else connection.close();
+    remember(false);updateEditControls();el("network-status").textContent=boardId?"Связь приостановлена · данные сохранены":"Локально";
+  };
+  updateConnectionControls();
   const dialog=el("pair-dialog");
   let inviteUrl="",expires=0,expiryTimer=null,requestGeneration=0;
   function clearInvite(){
@@ -107,8 +119,8 @@ try{
       await persistBatch(nextDb,packetCache,history);
       const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
       boardId=data.board;boardOwner=true;
-      remember();
-      connection.connect(data.token);
+      updateConnectionControls();remember();
+      connection.connect(data.token,{preserveRole:true});
       return data.invite;
     }finally{
       nextDb?.close();importing=false;notifyWrites();updateEditControls();
@@ -122,7 +134,7 @@ try{
       if(role==="editor")result=initial;
     }
     if(!boardOwner)throw new Error("Приглашения создаёт компьютер, открывший доску.");
-    if(connection.stopped){connection.connect(await transportToken("connect"));remember();}
+    if(connection.stopped){connection.recoverConnection();remember();}
     if(!result)result=await boardRequest(role);
     const url=new URL(result.url);
     if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+boardId+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
@@ -411,11 +423,14 @@ try{
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{renderer.scale=Number(el("zoom").value);renderer.invalidate();};
   el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();};
-  if(boardId&&(fragment||autoReconnect)){
+  if(boardId&&fragment){
     try{
-      connection.connect(await transportToken(fragment?"join":boardOwner?"connect":"resume",fragment||undefined));
+      connection.connect(await transportToken("join",fragment),{preserveRole:true});
       remember();
     }catch(error){remember(false);el("network-status").textContent=error.message;}
+  }else if(boardId&&autoReconnect){
+    try{connection.recoverConnection();remember();}
+    catch(error){el("network-status").textContent=error.message;}
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}
