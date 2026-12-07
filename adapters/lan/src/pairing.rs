@@ -239,6 +239,16 @@ impl Invitations {
         })
     }
 
+    /// Include disconnected but still authorized browsers in owner management.
+    pub fn browser_participants(&mut self, now: u64) -> Result<Vec<(u128, Role)>, PairingError> {
+        self.tick(now)?;
+        Ok(self
+            .devices
+            .values()
+            .map(|entry| (entry.peer, entry.role))
+            .collect())
+    }
+
     pub fn revoke_peer(&mut self, peer: u128) {
         self.pending.retain(|_, entry| entry.peer != peer);
         self.resumes.retain(|_, entry| entry.peer != peer);

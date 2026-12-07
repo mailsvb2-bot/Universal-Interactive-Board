@@ -146,26 +146,29 @@ try{
     }catch(error){if(generation===requestGeneration)el("pair-feedback").textContent=error.message;}
     finally{if(generation===requestGeneration)el("pair-phone").disabled=el("pair-screen").disabled=false;}
   }
-  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();void createInvite("editor");};
+  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),3000);void createInvite("editor");};
   el("pair-close").onclick=()=>dialog.close();
+  let participantRefresh=null,participantRequest=0;
   async function refreshParticipants(){
     if(!boardOwner||!dialog.open)return;
+    const generation=requestGeneration,request=++participantRequest;
     try{
       const data=await boardRequest("participants");
-      if(!dialog.open)return;
+      if(!dialog.open||generation!==requestGeneration||request!==participantRequest)return;
       const list=el("participants");list.replaceChildren();
       for(const participant of data.participants){
         if(!/^[0-9]+$/.test(participant.id))continue;
         const line=document.createElement("li");
         line.textContent=participant.id==="1"?"Этот компьютер":participant.role==="editor"?"Устройство · рисование":"Устройство · просмотр";
+        line.textContent+=participant.online===true?" · в сети":" · не в сети";
         if(participant.id!=="1"){const button=document.createElement("button");button.textContent="Отключить";button.onclick=async()=>{try{await boardRequest("revoke/"+participant.id);await refreshParticipants();}catch(error){el("pair-feedback").textContent=error.message;}};line.append(" ",button);}
         list.append(line);
       }
-      el("participant-count").textContent="Подключено устройств: "+data.participants.length;
-    }catch(error){el("participant-count").textContent=error.message;}
+      el("participant-count").textContent="В сети: "+data.participants.filter(p=>p.online===true).length+" / "+data.participants.length;
+    }catch(error){if(dialog.open&&generation===requestGeneration&&request===participantRequest)el("participant-count").textContent=error.message;}
   }
   el("refresh-participants").onclick=()=>void refreshParticipants();
-  dialog.addEventListener("close",()=>{requestGeneration++;clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=false;});
+  dialog.addEventListener("close",()=>{requestGeneration++;participantRequest++;clearInterval(participantRefresh);participantRefresh=null;clearInvite();el("pair-phone").disabled=el("pair-screen").disabled=false;});
   el("pair-phone").onclick=()=>void createInvite("editor");
   el("pair-screen").onclick=()=>void createInvite("viewer");
   el("pair-copy").onclick=async()=>{if(!inviteUrl||Date.now()>=expires)return;try{await navigator.clipboard.writeText(inviteUrl);el("pair-feedback").textContent="Ссылка скопирована";}catch{el("pair-feedback").textContent="Не удалось скопировать. Используйте QR-код.";}};

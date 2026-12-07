@@ -23,10 +23,15 @@ export class RoomConnection {
   open(auth){
     const url=this.endpoint();
     if(!url){this.close();return;}
-    const generation=++this.generation,ws=this.socketFactory(url);
+    const generation=++this.generation;
+    let ws;
+    try{ws=this.socketFactory(url);}catch(error){
+      this.report("Ошибка защищённого соединения: "+error.message);
+      this.reconnect();return;
+    }
     this.ws=ws;ws.binaryType="arraybuffer";
     this.handshakeTimer=this.schedule(()=>{if(this.ws===ws&&!this.paired)ws.close();},5000);
-    ws.onopen=()=>{if(this.ws===ws)ws.send(auth);};
+    ws.onopen=()=>{if(this.ws===ws){try{ws.send(auth);}catch{ws.close();}}};
     ws.onmessage=e=>{
       this.chain=this.chain.then(async()=>{
         if(this.ws!==ws||this.generation!==generation)return;

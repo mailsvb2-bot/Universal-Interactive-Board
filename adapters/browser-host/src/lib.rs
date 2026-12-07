@@ -194,6 +194,29 @@ impl Gateway {
             .collect())
     }
 
+    /// Owner view includes offline browser grants, not just live sockets.
+    pub fn managed_participants(&self) -> Result<Vec<(u128, Role, bool)>, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+        let now = self.now();
+        let devices = state
+            .invites
+            .browser_participants(now)
+            .map_err(|_| Error::Unauthorized)?;
+        let mut peers = BTreeMap::new();
+        for (peer, role) in devices {
+            peers.insert(peer, (role, false));
+        }
+        for (grant, _, _) in state.subscribers.values() {
+            if grant.expires_ms > now {
+                peers.insert(grant.peer, (grant.role, true));
+            }
+        }
+        Ok(peers
+            .into_iter()
+            .map(|(peer, (role, online))| (peer, role, online))
+            .collect())
+    }
+
     fn redeem(&self, token: &str, sender: SyncSender<Vec<u8>>) -> Result<(Grant, String), Error> {
         let (resume, token) = token
             .strip_prefix("resume:")
