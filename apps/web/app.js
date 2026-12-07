@@ -65,23 +65,28 @@ try{
   let editMode=null,selected=null;
   const undo=[],redo=[];
   const updateEditControls=()=>{
-    for(const id of ["erase-mode","select-mode","move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||connection.role==="viewer";
+    for(const id of ["segment-mode","erase-mode","select-mode","move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down","undo-edit","redo-edit"])el(id).disabled=saving||importing||active!==null||connection.role==="viewer";
+    el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("erase-mode").setAttribute("aria-pressed",String(editMode==="erase"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
-  async function edit(target,next,record=true){
+  async function edit(target,next,record=true,mask=0,segment=0){
     if(!target||saving||importing||active!==null||connection.role==="viewer")return false;
     const before=bridge.objectState(target);if(!before)return false;
+    if(mask===32)before.visible=bridge.segmentVisible(target,segment);
+    const after={...before,...next};
+    if(!mask){mask=(before.visible!==after.visible?1:0)|(before.dx!==after.dx||before.dy!==after.dy?2:0)|(before.scale!==after.scale?4:0)|(before.rotation!==after.rotation?8:0)|(before.layer!==after.layer?16:0);}
+    if(!mask)return false;
     saving=true;updateEditControls();
     try{
-      const packet=bridge.prepareTransform(target,{...before,...next});
+      const packet=bridge.prepareMasked(target,after,mask,segment);
       await persist(db,packet);bridge.confirmEdit();known.add(key(packet));renderer.invalidate();
-      if(record){undo.push({target,before,after:{...before,...next}});redo.length=0;if(undo.length>256)undo.shift();}
+      if(record){undo.push({target,before,after,mask,segment});redo.length=0;if(undo.length>256)undo.shift();}
       void connection.pump().catch(()=>connection.close());report("Изменение сохранено");return true;
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
     finally{saving=false;updateEditControls();}
   }
-  for(const [id,mode] of [["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();report(editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
+  for(const [id,mode] of [["segment-mode","segment"],["erase-mode","erase"],["select-mode","select"]])el(id).onclick=()=>{editMode=editMode===mode?null:mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();report(editMode==="segment"?"Коснитесь сегмента для стирания":editMode==="erase"?"Коснитесь объекта для удаления":editMode==="select"?"Коснитесь объекта для выделения":"Рисование");};
   for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
   const actions={
     grow:s=>({...s,scale:Math.min(20,s.scale*1.25)}),
@@ -97,12 +102,18 @@ try{
   canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
   canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
   canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();});
-  el("undo-edit").onclick=async()=>{const item=undo.at(-1);if(item&&await edit(item.target,item.before,false)){undo.pop();redo.push(item);}};
-  el("redo-edit").onclick=async()=>{const item=redo.at(-1);if(item&&await edit(item.target,item.after,false)){redo.pop();undo.push(item);}};
+  el("undo-edit").onclick=async()=>{const item=undo.at(-1);if(item&&await edit(item.target,item.before,false,item.mask,item.segment)){undo.pop();redo.push(item);}};
+  el("redo-edit").onclick=async()=>{const item=redo.at(-1);if(item&&await edit(item.target,item.after,false,item.mask,item.segment)){redo.pop();undo.push(item);}};
   updateEditControls();
   canvas.addEventListener("pointerdown",e=>{
     if(active!==null||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
+    if(editMode==="segment"){
+      const hit=bridge.selectSegment(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);
+      if(hit)void edit(hit.target,{visible:false},true,32,hit.segment);
+      else report("Сегмент не найден");
+      return;
+    }
     if(editMode){
       selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);renderer.selection=selected;renderer.request();
       if(selected&&editMode==="erase"){const state=bridge.objectState(selected);void edit(selected,{...state,visible:false});}

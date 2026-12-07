@@ -48,8 +48,7 @@ export class Renderer {
     const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
     if(this.selection){
       const offset=this.dragOffset??{x:0,y:0};
-      const packet=bridge.renderObject(this.selection,offset.x,offset.y);
-      if(packet){
+      for(let index=0,packet;(packet=bridge.renderFragment(this.selection,offset.x,offset.y,index));index++){
         if(this.dragOffset){ctx.save();ctx.globalAlpha=.55;drawPacket(ctx,packet,scale);ctx.restore();}
         const v=new DataView(packet),n=v.getUint32(46,true);
         let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
