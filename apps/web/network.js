@@ -14,7 +14,7 @@ export class RoomConnection {
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
     this.stopped=true;this.low=false;
-    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;
+    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;
   }
   connect(token,{preserveRole=false}={}){
     if(!this.endpoint()||! /^(?:resume:)?[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
@@ -101,9 +101,14 @@ export class RoomConnection {
       return;
     }
     if(!this.paired)throw new Error("No grant");
+    if(data==="changed"){
+      this.replayWake=true;this.idlePolls=0;this.requestReplay();return;
+    }
     if(data==="replay-end"){
       this.replayPending=false;this.replayDeadline=0;
-      this.idlePolls=this.replayReceived?0:Math.min(4,this.idlePolls+1);return;
+      this.idlePolls=this.replayReceived?0:Math.min(4,this.idlePolls+1);
+      if(this.replayWake||this.replayReceived)this.requestReplay();
+      return;
     }
     if(!(data instanceof ArrayBuffer)||data.byteLength<18)throw new Error("Protocol");
     const view=new DataView(data);
@@ -126,7 +131,7 @@ export class RoomConnection {
   }
   requestReplay(){
     if(!this.paired||this.replayPending||!this.ws||this.ws.bufferedAmount>300000)return;
-    this.replayPending=true;this.replayReceived=false;this.replayDeadline=Date.now()+15000;
+    this.replayPending=true;this.replayReceived=false;this.replayWake=false;this.replayDeadline=Date.now()+15000;
     this.ws.send("replay");
   }
   tick(generation){
@@ -170,7 +175,7 @@ export class RoomConnection {
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;
     this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();
-    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.resetPreviews?.();
+    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();
   }
   close({leave=true}={}){
     this.stopped=true;this.resume=null;this.role=null;++this.generation;

@@ -15,14 +15,29 @@ export function drawPacket(ctx,packet,scale){
   for(let i=1;i<count;i++)ctx.lineTo(x(i),y(i));
   ctx.stroke();
 }
+// Canonical page coordinates are independent of device CSS pixels.
+export const PAGE_WIDTH=1600,PAGE_HEIGHT=900;
+export function fitScale(width,height,zoom=1){
+  return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
+}
 export class Renderer {
   constructor(canvas,bridge){
-    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
   }
   resize(){
-    const rect=this.canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,3);
-    this.canvas.width=Math.max(1,Math.round(rect.width*dpr));this.canvas.height=Math.max(1,Math.round(rect.height*dpr));
-    this.dpr=dpr;this.dirty=true;this.request();
+    const viewport=this.canvas.parentElement,style=getComputedStyle(viewport);
+    const width=Math.max(1,viewport.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight));
+    const height=Math.max(1,viewport.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom));
+    const scale=fitScale(width,height,this.zoom),dpr=Math.min(devicePixelRatio||1,3);
+    const w=PAGE_WIDTH*scale,h=PAGE_HEIGHT*scale;
+    const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
+    // Do not resize the backing buffer unless its size actually changes.
+    // Canvas CSS dimensions and backing pixels use the same aspect ratio.
+    this.canvas.style.width=w+"px";this.canvas.style.height=h+"px";
+    const bw=Math.max(1,Math.round(w*density)),bh=Math.max(1,Math.round(h*density));
+    if(this.canvas.width===bw&&this.canvas.height===bh&&this.scale===scale&&this.dpr===density)return;
+    this.canvas.width=bw;this.canvas.height=bh;
+    this.scale=scale;this.dpr=density;this.dirty=true;this.request();
   }
   invalidate(){this.dirty=true;this.request();}
   request(){

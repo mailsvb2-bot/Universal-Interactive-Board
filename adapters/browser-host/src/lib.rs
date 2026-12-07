@@ -81,6 +81,11 @@ impl State {
                 }
                 Message::Update { stroke_id, .. } => seen.contains(stroke_id),
                 Message::Cancel { stroke_id, .. } => seen.remove(stroke_id),
+                Message::Stroke { stroke, .. } => {
+                    seen.remove(&stroke.id);
+                    true
+                }
+                Message::Edit { .. } => true,
                 _ => false,
             };
             if !deliver {
@@ -88,7 +93,14 @@ impl State {
             }
             if peer != source
                 && matches!(
-                    sender.try_send(packet.to_vec()),
+                    sender.try_send(
+                        if matches!(&message, Message::Stroke { .. } | Message::Edit { .. }) {
+                            // A wakeup is not an operation: canonical replay still owns durable delivery.
+                            Vec::new()
+                        } else {
+                            packet.to_vec()
+                        }
+                    ),
                     Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
                 )
             {
@@ -360,8 +372,17 @@ impl Gateway {
                         return Err(Error::Unauthorized);
                     }
                 }
+                let mut changed = false;
                 for packet in receiver.try_iter().take(64) {
-                    ws.send(WsMessage::Binary(packet.into()))
+                    if packet.is_empty() {
+                        changed = true;
+                    } else {
+                        ws.send(WsMessage::Binary(packet.into()))
+                            .map_err(Error::WebSocket)?;
+                    }
+                }
+                if changed {
+                    ws.send(WsMessage::Text("changed".into()))
                         .map_err(Error::WebSocket)?;
                 }
                 let message = match ws.read() {
@@ -390,17 +411,10 @@ impl Gateway {
                                 Message::Begin { .. }
                                 | Message::Update { .. }
                                 | Message::Cancel { .. } => state.broadcast(grant.peer, &bytes),
-                                Message::Stroke { stroke, .. } => {
-                                    if let Ok(cancel) = (Message::Cancel {
-                                        room: 1,
-                                        stroke_id: stroke.id,
-                                    })
-                                    .encode()
-                                    {
-                                        state.broadcast(grant.peer, &cancel);
-                                    }
+                                Message::Stroke { .. } | Message::Edit { .. } => {
+                                    state.broadcast(grant.peer, &bytes);
                                 }
-                                Message::DurableAck { .. } | Message::Edit { .. } => {}
+                                Message::DurableAck { .. } => {}
                             }
                             response
                         };
