@@ -18,8 +18,10 @@ export class BoardBridge {
   validate(packet){this.write(packet);if(this.w.validate_packet()!==0)throw new Error("Invalid remote stroke");}
   restore(packet){this.write(packet);if(this.w.restore()!==0)throw new Error("Invalid stored stroke");}
   selectObject(x,y,radius){const n=this.w.select_object(x,y,radius);return n===0?null:this.read(n);}
-  objectState(target){const v=new DataView(target);const n=this.w.object_state(v.getBigUint64(8,true),v.getBigUint64(0,true));if(n===0)return null;const p=new DataView(this.read(n));return {visible:p.getUint8(0)===1,dx:p.getFloat64(1,true),dy:p.getFloat64(9,true)};}
+  objectState(target){const v=new DataView(target);const n=this.w.object_state(v.getBigUint64(8,true),v.getBigUint64(0,true));if(n===0)return null;const p=new DataView(this.read(n));return {visible:p.getUint8(0)===1,dx:p.getFloat64(1,true),dy:p.getFloat64(9,true),scale:p.getFloat64(17,true),rotation:p.getFloat64(25,true),layer:p.getInt32(33,true)};}
   prepareEdit(target,visible,dx,dy){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),visible?1:0,dx,dy));}
+  renderObject(target,dx=0,dy=0){const v=new DataView(target);const n=this.w.render_object(v.getBigUint64(8,true),v.getBigUint64(0,true),dx,dy);return n===0?null:this.read(n);}
+  prepareTransform(target,state){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_transform(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),state.visible?1:0,state.dx,state.dy,state.scale??1,state.rotation??0,state.layer??0));}
   confirmEdit(){if(this.w.confirm_edit()!==0)throw new Error("Edit confirmation failed");}
   abortEdit(){this.w.abort_edit();}
   configureInput(device,tool,x,y,sensitivity){return this.w.configure_input(device,tool,x,y,sensitivity)===0;}

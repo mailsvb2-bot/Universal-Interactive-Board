@@ -206,17 +206,22 @@ pub(crate) fn encode_edit(edit: Edit) -> Result<Vec<u8>, CodecError> {
     if !edit.valid() {
         return Err(CodecError::InvalidRecord);
     }
-    let mut b = Vec::with_capacity(57);
+    let mut b = Vec::with_capacity(77);
     b.extend_from_slice(&edit.id.to_le_bytes());
     b.extend_from_slice(&edit.target.to_le_bytes());
     b.extend_from_slice(&edit.clock.to_le_bytes());
     b.push(u8::from(edit.visible));
     b.extend_from_slice(&edit.translation.x.to_le_bytes());
     b.extend_from_slice(&edit.translation.y.to_le_bytes());
+    if edit.scale != 1. || edit.rotation != 0. || edit.layer != 0 {
+        b.extend_from_slice(&edit.scale.to_le_bytes());
+        b.extend_from_slice(&edit.rotation.to_le_bytes());
+        b.extend_from_slice(&edit.layer.to_le_bytes());
+    }
     Ok(b)
 }
 pub(crate) fn decode_edit(b: &[u8]) -> Result<Edit, CodecError> {
-    if b.len() != 57 || b[40] > 1 {
+    if !matches!(b.len(), 57 | 77) || b[40] > 1 {
         return Err(CodecError::InvalidRecord);
     }
     let edit = Edit {
@@ -224,6 +229,21 @@ pub(crate) fn decode_edit(b: &[u8]) -> Result<Edit, CodecError> {
         target: u128::from_le_bytes(b[16..32].try_into().unwrap()),
         clock: u64::from_le_bytes(b[32..40].try_into().unwrap()),
         visible: b[40] == 1,
+        scale: if b.len() == 77 {
+            f64::from_le_bytes(b[57..65].try_into().unwrap())
+        } else {
+            1.
+        },
+        rotation: if b.len() == 77 {
+            f64::from_le_bytes(b[65..73].try_into().unwrap())
+        } else {
+            0.
+        },
+        layer: if b.len() == 77 {
+            i32::from_le_bytes(b[73..77].try_into().unwrap())
+        } else {
+            0
+        },
         translation: Point {
             x: f64::from_le_bytes(b[41..49].try_into().unwrap()),
             y: f64::from_le_bytes(b[49..57].try_into().unwrap()),

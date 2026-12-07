@@ -98,6 +98,11 @@ try {
   resumed.ws.send(restoration);const restorationAck=await resumed.next();
   viewer.ws.send("replay");target.restore(await viewer.next());assert.equal(target.count(),2);
   viewer.ws.send(restorationAck);assert.equal(await viewer.next(),"replay-end");
+  const transform=source.prepareTransform(selected,{visible:true,dx:12,dy:3,scale:1.5,rotation:30,layer:7});source.confirmEdit();
+  resumed.ws.send(transform);const transformAck=await resumed.next();
+  viewer.ws.send("replay");const receivedTransform=await viewer.next();target.restore(receivedTransform);
+  assert.deepEqual(receivedTransform,transform);assert.deepEqual(target.objectState(selected),source.objectState(selected));
+  viewer.ws.send(transformAck);assert.equal(await viewer.next(),"replay-end");
   const old=await connect(editorResume);
   await waitFor(()=>old.ws.readyState===3);
   resumed.ws.send("leave");await waitFor(()=>resumed.ws.readyState===3);
