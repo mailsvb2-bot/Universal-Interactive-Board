@@ -19,6 +19,11 @@ try{
     boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
     previousRole=previous.role==="editor"?"editor":"viewer";
   }
+  // Keep the board identity across a reload even if the join request is interrupted.
+  // Never persist the bearer invitation itself.
+  if(boardId&&fragment){
+    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
+  }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
   const bridge=await BoardBridge.load();
   let db=await openStorage(boardId);
@@ -63,15 +68,14 @@ try{
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;},
     receive:async (packet,isCurrent)=>{
-      bridge.validate(packet);
-      if(known.has(key(packet)))return;
+      // Validate duplicates too: identical IDs must never hide divergent bytes.
       // Remote commits can coexist with unstaged local ink. During an eraser
       // gesture or local durable transaction, wait without acknowledging.
       await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing);
       if(!isCurrent())throw new Error("Сеанс завершён");
-      if(known.has(key(packet)))return;
       bridge.validate(packet);
-      importing=true;
+      if(known.has(key(packet)))return;
+      importing=true;updateEditControls();
       try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
@@ -208,7 +212,7 @@ try{
   let streaming=false,streamGeneration=0;
   function streamPreview(){
     if(!streaming)return;
-    if(connection.generation!==streamGeneration){streaming=false;return;}
+    if(!connection.paired||connection.generation!==streamGeneration){streaming=false;return;}
     for(let packet; (packet=bridge.nextPreview());){
       if(!connection.sendPreview(packet)){const cancel=bridge.cancelPreview();if(cancel)connection.sendPreview(cancel);streaming=false;break;}
     }
@@ -314,8 +318,8 @@ try{
   for(const [id,action] of Object.entries(actions))el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,action(state));};
   canvas.addEventListener("pointermove",e=>{if(drag?.pointer===e.pointerId){const p=pos(e);drag.last=p;renderer.dragOffset={x:(p.x-drag.start.x)/renderer.scale,y:(p.y-drag.start.y)/renderer.scale};renderer.request();report("Перемещение объекта");}});
   canvas.addEventListener("pointerup",e=>{if(drag?.pointer!==e.pointerId)return;const item=drag;drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();const p=pos(e);const dx=(p.x-item.start.x)/renderer.scale,dy=(p.y-item.start.y)/renderer.scale;const current=bridge.objectState(item.target);if(current?.visible&&Math.hypot(dx,dy)>0.5)void edit(item.target,{...current,dx:current.dx+dx,dy:current.dy+dy});});
-  canvas.addEventListener("pointercancel",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();});
-  canvas.addEventListener("lostpointercapture",()=>{drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();});
+  canvas.addEventListener("pointercancel",e=>{if(drag?.pointer!==e.pointerId)return;drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();});
+  canvas.addEventListener("lostpointercapture",e=>{if(drag?.pointer!==e.pointerId)return;drag=null;renderer.dragOffset=null;renderer.request();notifyWrites();updateEditControls();});
   async function replayHistory(direction){
     if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
     const item=history[direction].at(-1);if(!item)return;
@@ -454,7 +458,12 @@ try{
     try{
       connection.connect(await transportToken("join",fragment),{preserveRole:true});
       remember();
-    }catch(error){remember(false);el("network-status").textContent=error.message;}
+    }catch(error){
+      // A claim may have succeeded before its response or socket was interrupted.
+      // Recover via the scoped cookie rather than discard the saved board.
+      remember(true);
+      try{connection.recoverConnection();}catch{el("network-status").textContent=error.message;}
+    }
   }else if(boardId&&autoReconnect){
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}

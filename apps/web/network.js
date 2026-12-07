@@ -26,7 +26,8 @@ export class RoomConnection {
   recoverConnection(){
     if(!this.endpoint()||!this.recover)throw new Error("Нет сохранённого подключения");
     if(this.paired)return;
-    this.pause();this.stopped=false;this.retries=0;this.reconnect();
+    const resume=this.resume;
+    this.pause();this.resume=resume;this.stopped=false;this.retries=0;this.reconnect();
   }
   pause(){
     const role=this.role;
@@ -145,7 +146,7 @@ export class RoomConnection {
   sendPreview(packet){
     const ws=this.ws;
     if(!this.paired||!this.editor||!ws||ws.readyState!==1||ws.bufferedAmount>300000)return false;
-    ws.send(packet);return true;
+    try{ws.send(packet);return true;}catch{this.interrupt();return false;}
   }
   async pump(){
     const ws=this.ws;
