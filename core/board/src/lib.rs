@@ -5,8 +5,12 @@ pub mod coordinates;
 pub mod ink;
 pub mod input;
 pub mod journal;
+pub mod preview;
 pub mod protocol;
+pub mod runtime;
+pub mod session;
 pub mod sync;
+pub mod transport;
 
 pub const MAX_POINTS: usize = 16_384;
 pub const MAX_STROKES: usize = 10_000;

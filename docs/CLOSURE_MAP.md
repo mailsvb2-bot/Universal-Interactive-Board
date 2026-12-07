@@ -5,9 +5,10 @@
 | Complete stroke validation and deduplication | P0 | Rust implementation, unit tests; CI 47790434590 green | Partial |
 | Input sampling, filtering, calibration, coordinate mapping | P0 | Pointer lifecycle, viewport, final ink filter | Partial; calibration/device adapters open |
 | Browser/mobile/desktop rendering | P0 | None | Open |
-| Secure LAN pairing and synchronization | P0 | Versioned stroke/ACK codec, room/write gate, bounded in-flight set, durable receive and retry | Partial; authenticated session/transport, persistent reconciliation, streaming preview and device tests open |
+| Secure LAN pairing and synchronization | P0 | Versioned stroke/ACK codec, room/write gate, bounded in-flight set, durable receive and retry | Partial; room runtime, expiring grants, revocation, preview lifecycle and bounded stream framing implemented; cryptographic pairing, concrete TLS/WebRTC adapter, persistent reconciliation and device tests open |
 | Durable journal, recovery and ACK | P0 | Versioned CRC frames, sync_all before local commit, replay, fail-closed | Partial; OS file lock and explicit incomplete-tail recovery tested in CI 47795775337; protocol durable ACK added; new CI pending; parent directory durability and partial magic recovery open |
 | Resource governor and local diagnostics | P0 | None | Open |
 | Zero-cloud and thermal device acceptance | P0 | None | Open |
 | Other P1/P2 modules | P1/P2 | None | Open |
 Stop condition: physical phone-to-PC acceptance, secure pairing, durable operations, WAN-denied network capture, measured input latency and energy/thermal testing. No readiness percentage inferred from code count.
+RoomRuntime connects InputEngine, Session, Previews, SyncSession and JournaledBoard. Grants are in-process authorization records, not network credentials. Stream framing does not establish authentication or encryption; no raw network listener is exposed.

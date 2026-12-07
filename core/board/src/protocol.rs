@@ -15,8 +15,28 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
-    Stroke { room: u128, stroke: Stroke },
-    DurableAck { room: u128, stroke_id: u128 },
+    Stroke {
+        room: u128,
+        stroke: Stroke,
+    },
+    DurableAck {
+        room: u128,
+        stroke_id: u128,
+    },
+    Begin {
+        room: u128,
+        stroke: Stroke,
+    },
+    Update {
+        room: u128,
+        stroke_id: u128,
+        sequence: u32,
+        points: Vec<Point>,
+    },
+    Cancel {
+        room: u128,
+        stroke_id: u128,
+    },
 }
 
 impl Message {
@@ -24,6 +44,9 @@ impl Message {
         let (kind, room) = match self {
             Self::Stroke { room, .. } => (1, *room),
             Self::DurableAck { room, .. } => (2, *room),
+            Self::Begin { room, .. } => (3, *room),
+            Self::Update { room, .. } => (4, *room),
+            Self::Cancel { room, .. } => (5, *room),
         };
         if room == 0 {
             return Err(CodecError::InvalidMessage);
@@ -31,17 +54,36 @@ impl Message {
         let mut bytes = vec![VERSION, kind];
         bytes.extend_from_slice(&room.to_le_bytes());
         match self {
-            Self::Stroke { stroke, .. } => {
+            Self::Stroke { stroke, .. } | Self::Begin { stroke, .. } => {
                 if stroke.id == 0 || stroke.points.is_empty() || stroke.points.len() > MAX_POINTS {
+                    return Err(CodecError::InvalidRecord);
+                }
+                if matches!(self, Self::Begin { .. }) && stroke.points.len() != 1 {
                     return Err(CodecError::InvalidRecord);
                 }
                 bytes.extend_from_slice(&encode(stroke));
             }
-            Self::DurableAck { stroke_id, .. } => {
+            Self::DurableAck { stroke_id, .. } | Self::Cancel { stroke_id, .. } => {
                 if *stroke_id == 0 {
                     return Err(CodecError::InvalidMessage);
                 }
                 bytes.extend_from_slice(&stroke_id.to_le_bytes());
+            }
+            Self::Update {
+                stroke_id,
+                sequence,
+                points,
+                ..
+            } => {
+                if *stroke_id == 0 || *sequence == 0 || points.is_empty() || points.len() > 128 {
+                    return Err(CodecError::InvalidMessage);
+                }
+                bytes.extend_from_slice(&stroke_id.to_le_bytes());
+                bytes.extend_from_slice(&sequence.to_le_bytes());
+                for point in points {
+                    bytes.extend_from_slice(&point.x.to_le_bytes());
+                    bytes.extend_from_slice(&point.y.to_le_bytes());
+                }
             }
         }
         Ok(bytes)
@@ -60,19 +102,51 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
-            1 => {
+            1 | 3 => {
                 let stroke = decode(payload)?;
                 if stroke.id == 0 {
                     return Err(CodecError::InvalidRecord);
                 }
-                Ok(Self::Stroke { room, stroke })
+                if bytes[1] == 3 {
+                    if stroke.points.len() != 1 {
+                        return Err(CodecError::InvalidRecord);
+                    }
+                    Ok(Self::Begin { room, stroke })
+                } else {
+                    Ok(Self::Stroke { room, stroke })
+                }
             }
-            2 if payload.len() == 16 => {
+            2 | 5 if payload.len() == 16 => {
                 let stroke_id = u128::from_le_bytes(payload.try_into().unwrap());
                 if stroke_id == 0 {
                     return Err(CodecError::InvalidMessage);
                 }
-                Ok(Self::DurableAck { room, stroke_id })
+                if bytes[1] == 5 {
+                    Ok(Self::Cancel { room, stroke_id })
+                } else {
+                    Ok(Self::DurableAck { room, stroke_id })
+                }
+            }
+            4 if payload.len() >= 36 && payload.len() <= 20 + 128 * 16 => {
+                let stroke_id = u128::from_le_bytes(payload[..16].try_into().unwrap());
+                let sequence = u32::from_le_bytes(payload[16..20].try_into().unwrap());
+                let (pairs, rest) = payload[20..].as_chunks::<16>();
+                if stroke_id == 0 || sequence == 0 || !rest.is_empty() {
+                    return Err(CodecError::InvalidMessage);
+                }
+                let points = pairs
+                    .iter()
+                    .map(|pair| Point {
+                        x: f64::from_le_bytes(pair[..8].try_into().unwrap()),
+                        y: f64::from_le_bytes(pair[8..].try_into().unwrap()),
+                    })
+                    .collect();
+                Ok(Self::Update {
+                    room,
+                    stroke_id,
+                    sequence,
+                    points,
+                })
             }
             _ => Err(CodecError::InvalidMessage),
         }
