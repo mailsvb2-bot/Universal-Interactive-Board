@@ -3,3 +3,6 @@ Read docs/SYSTEM_TZ_CANONICAL.md before changes. The specification is requiremen
 
 ## Mandatory technology decision
 Rust is the canonical core language; Rust + Tauri 2 + TypeScript is the target stack. Browser clients reuse Rust via WASM. Kotlin/Swift are platform adapters, not alternate engines. Read section 34 of the canonical specification before choosing dependencies or writing a new subsystem. Do not rewrite the core in another language or introduce an alternative execution path without explicit owner approval and an ADR. Renderer/mobile shell changes require measured prototype evidence and an ADR. Keep strict local mode cloud-free and high-frequency input batched/native. Never treat a technology decision as proof of performance or implementation.
+
+## Mandatory preflight
+Use the exact toolchain in rust-toolchain.toml; never override it with floating stable. Before publishing, run cargo fmt --all -- --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace, and for browser changes the WASM clippy/build and Node WASM tests from CI. Record actual results; do not claim cross-platform or device acceptance from local checks. Toolchain upgrades must update the pin and pass the same gates.

@@ -1,7 +1,10 @@
 use crate::coordinates::Viewport;
 use crate::ink::InkProfile;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::journal::{JournalError, JournaledBoard};
-use crate::{Outcome, Point, Stroke, MAX_POINTS};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Outcome;
+use crate::{Point, Stroke, MAX_POINTS};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
@@ -18,6 +21,7 @@ pub enum InputError {
     InvalidSample,
     OutOfOrder,
     Capacity,
+    #[cfg(not(target_arch = "wasm32"))]
     Document(JournalError),
 }
 
@@ -89,18 +93,26 @@ impl InputEngine {
         self.active.as_ref().map(|active| &active.stroke)
     }
 
-    pub fn finish(
-        &mut self,
-        pointer: u64,
-        profile: InkProfile,
-        board: &mut JournaledBoard,
-    ) -> Result<Outcome, InputError> {
+    /// Prepare a finalized stroke without clearing the active input.
+    /// The caller must complete its storage transaction before clearing it.
+    pub fn prepare(&self, pointer: u64, profile: InkProfile) -> Result<Stroke, InputError> {
         let active = self.active.as_ref().ok_or(InputError::NoStroke)?;
         if active.pointer != pointer {
             return Err(InputError::WrongPointer);
         }
         let mut stroke = active.stroke.clone();
         profile.finalize(&mut stroke.points);
+        Ok(stroke)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish(
+        &mut self,
+        pointer: u64,
+        profile: InkProfile,
+        board: &mut JournaledBoard,
+    ) -> Result<Outcome, InputError> {
+        let stroke = self.prepare(pointer, profile)?;
         let result = board.commit(stroke).map_err(InputError::Document)?;
         self.active = None;
         Ok(result)

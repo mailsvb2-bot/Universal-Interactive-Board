@@ -16,3 +16,5 @@ RoomRuntime connects InputEngine, Session, Previews, SyncSession and JournaledBo
 Replay uses the existing immutable durable stroke set. A fresh grant replays from scratch; duplicate commits are safe. ACK knowledge is volatile and no global convergence is claimed. Thermal policy suppresses optional remote previews but never discards durable operations. No actual thermal measurements are inferred.
 
 Native LAN adapter: TLS 1.3, explicit private/local endpoint, certificate supplied out of band, random single-use invitation and lease, existing RoomRuntime protocol and durable ACK. No discovery, QR UI, persistent trusted identity, client certificate or browser adapter yet. Blocking prototype; device and denial-of-service acceptance remain open.
+
+Browser local prototype: Rust WASM ABI, shared input preparation and canonical validation, Canvas renderer, coalesced pointer batches, IndexedDB transaction completion before commit confirmation, restoration. Native file journal remains native. Browser TLS/WebRTC, multi-tab coordination, hardware/energy tests and full UI acceptance open.
