@@ -645,9 +645,55 @@ pub extern "C" fn prepare_masked_edit(
     mask: u32,
     segment: u32,
 ) -> i32 {
+    prepare_edit_inner(
+        id_hi, id_lo, target_hi, target_lo, visible, dx, dy, scale, rotation, layer, mask, segment,
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_guarded_history(
+    id_hi: u64,
+    id_lo: u64,
+    target_hi: u64,
+    target_lo: u64,
+    visible: u32,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    rotation: f64,
+    layer: i32,
+    mask: u32,
+    segment: u32,
+    source_hi: u64,
+    source_lo: u64,
+) -> i32 {
+    prepare_edit_inner(
+        id_hi, id_lo, target_hi, target_lo, visible, dx, dy, scale, rotation, layer, mask, segment,
+        Some((u128::from(source_hi) << 64) | u128::from(source_lo)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_edit_inner(
+    id_hi: u64,
+    id_lo: u64,
+    target_hi: u64,
+    target_lo: u64,
+    visible: u32,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    rotation: f64,
+    layer: i32,
+    mask: u32,
+    segment: u32,
+    source: Option<u128>,
+) -> i32 {
     STATE.with_borrow_mut(|state| {
         if state.staged.is_some()
             || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
             || state.input.preview().is_some()
             || visible > 1
             || mask > 255
@@ -684,9 +730,17 @@ pub extern "C" fn prepare_masked_edit(
             author: state.author,
             parent: 0,
         };
-        if state.board.validate_edit(edit).is_err() {
-            return -1;
-        }
+        let edit = if let Some(source) = source {
+            let Ok(guarded) = state.board.guard_history_edit(source, edit) else {
+                return -1;
+            };
+            guarded
+        } else {
+            if state.board.validate_edit(edit).is_err() {
+                return -1;
+            }
+            edit
+        };
         let Ok(packet) = (Message::Edit { room: 1, edit }).encode() else {
             return -1;
         };

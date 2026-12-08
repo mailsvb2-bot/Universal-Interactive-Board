@@ -139,7 +139,8 @@ test("undo ownership survives replay and excludes superseded peer fields",async(
   const remote=peer.prepareMasked(target,{...peer.objectState(target),rotation:90},8);peer.confirmEdit();
   for(const p of [remote,stroke,local])restart.restore(p);
   assert.equal(restart.ownedFields(target,local.slice(18,34),10,0),2);
-  const inverse=restart.prepareMasked(target,state,2);restart.confirmEdit();
+  assert.throws(()=>restart.prepareGuardedHistory(target,state,10,0,local.slice(18,34)));
+  const inverse=restart.prepareGuardedHistory(target,state,2,0,local.slice(18,34));restart.confirmEdit();
   assert.equal(restart.objectState(target).dx,0);
   assert.equal(restart.objectState(target).rotation,90);
   assert.equal(restart.ownedFields(target,inverse.slice(18,34),2,0),2);
@@ -204,4 +205,12 @@ test("resource profile is owned by the core Governor",async()=>{
   assert.deepEqual(b.configureResources(false),{renderFps:60,replayPackets:16});
   assert.deepEqual(b.configureResources(true),{renderFps:30,replayPackets:4});
   assert.deepEqual(b.configureResources(false),{renderFps:60,replayPackets:16});
+});
+
+test("guarded undo and redo of a newly created stroke use canonical visibility ownership",async()=>{
+  const b=await board();assert(b.begin(1,10,20,1,0x112233ff,2,1));
+  b.prepare(1,0);b.confirm();const target=b.selectObject(10,20,4),state=b.objectState(target),zero=new ArrayBuffer(16);
+  const undo=b.prepareGuardedHistory(target,{...state,visible:false},1,0,zero);b.confirmEdit();assert.equal(b.objectState(target).visible,false);
+  assert.throws(()=>b.prepareGuardedHistory(target,state,1,0,zero));
+  b.prepareGuardedHistory(target,state,1,0,undo.slice(18,34));b.confirmEdit();assert.equal(b.objectState(target).visible,true);
 });

@@ -368,7 +368,7 @@ try{
     if(!mask)return false;
     saving=true;updateEditControls();
     try{
-      const packet=bridge.prepareMasked(target,after,mask,segment);
+      const packet=transition?bridge.prepareGuardedHistory(target,after,mask,segment,transition.item.operation):bridge.prepareMasked(target,after,mask,segment);
       let nextHistory=history;
       const operation=opId(packet);
       const sameTarget=(a,b)=>new Uint8Array(a).every((v,i)=>v===new Uint8Array(b)[i]);
