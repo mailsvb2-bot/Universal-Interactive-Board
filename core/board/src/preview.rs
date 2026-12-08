@@ -34,7 +34,12 @@ impl Previews {
         self.begin_page(peer, crate::pages::FIRST_PAGE, stroke)
     }
 
-    pub fn begin_page(&mut self, peer: u128, page: u128, stroke: Stroke) -> Result<(), PreviewError> {
+    pub fn begin_page(
+        &mut self,
+        peer: u128,
+        page: u128,
+        stroke: Stroke,
+    ) -> Result<(), PreviewError> {
         if page == 0
             || peer == 0
             || stroke.id == 0
