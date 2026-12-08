@@ -82,3 +82,11 @@ test("rotated input is inverse of a clockwise display transform",async()=>{
   assert.deepEqual(canvasPoint(250,120,rect,true),{x:100,y:60});
   assert.deepEqual(canvasPoint(110,80,rect,false),{x:100,y:60});
 });
+
+test("a progressing replay refreshes the initial inactivity deadline",async()=>{
+  const socket={readyState:1,bufferedAmount:0,send(){},close(){}};
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-viewer",c.generation);c.initialDeadline=Date.now()-1;
+  const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,1);
+  await c.message(socket,p,c.generation);assert(c.initialDeadline>Date.now());c.close();
+});

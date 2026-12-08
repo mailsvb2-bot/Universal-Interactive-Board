@@ -133,6 +133,7 @@ export class RoomConnection {
     await this.receive(data,()=>this.ws===ws&&this.generation===generation);
     if(this.ws!==ws||this.generation!==generation)return;
     this.confirmed.add(id(data));
+    if(this.synchronizing){this.initialStarted=Date.now();this.initialDeadline=this.initialStarted+45000;}
     const ack=new Uint8Array(34);ack.set(new Uint8Array(data,0,34));ack[1]=2;
     ws.send(ack);
   }
