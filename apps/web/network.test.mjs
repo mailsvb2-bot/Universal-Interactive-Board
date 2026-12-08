@@ -56,3 +56,12 @@ test("initial replay publishes only after an empty replay with no pending writes
   assert.deepEqual(transitions,[true]);await c.message(socket,"replay-end",c.generation);
   assert.deepEqual(transitions,[true,false]);c.close();
 });
+
+test("wide and tall content retain a common landscape document ratio",async()=>{
+  const {landscapeBounds,PAGE_WIDTH,PAGE_HEIGHT}=await import("./renderer.js");
+  for(const bounds of [{minX:0,minY:0,maxX:1600,maxY:900},{minX:-105,minY:0,maxX:2005,maxY:1205},{minX:0,minY:-100,maxX:1600,maxY:2500}]){
+    const fitted=landscapeBounds(bounds);
+    assert(Math.abs((fitted.maxX-fitted.minX)/(fitted.maxY-fitted.minY)-PAGE_WIDTH/PAGE_HEIGHT)<1e-10);
+    assert(fitted.minX<=bounds.minX&&fitted.minY<=bounds.minY&&fitted.maxX>=bounds.maxX&&fitted.maxY>=bounds.maxY);
+  }
+});

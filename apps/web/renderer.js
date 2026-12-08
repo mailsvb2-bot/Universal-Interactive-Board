@@ -20,6 +20,11 @@ export const PAGE_WIDTH=1600,PAGE_HEIGHT=900;
 export function fitScale(width,height,zoom=1){
   return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
 }
+export function landscapeBounds(bounds){
+  const width=bounds.maxX-bounds.minX,height=bounds.maxY-bounds.minY;
+  const targetWidth=Math.max(width,height*PAGE_WIDTH/PAGE_HEIGHT),targetHeight=Math.max(height,width*PAGE_HEIGHT/PAGE_WIDTH);
+  return {minX:bounds.minX-(targetWidth-width)/2,maxX:bounds.maxX+(targetWidth-width)/2,minY:bounds.minY-(targetHeight-height)/2,maxY:bounds.maxY+(targetHeight-height)/2};
+}
 export function packetBounds(packet,bounds){
   const v=new DataView(packet),n=v.getUint32(46,true),r=v.getFloat64(38,true)/2;
   for(let i=0;i<n;i++){
@@ -42,7 +47,7 @@ export class Renderer {
       for(let i=0,n=this.bridge.displayCount();i<n;i++){
         const packet=this.bridge.renderDisplay(i);if(packet)packetBounds(packet,bounds);
       }
-      this.bounds=bounds;this.boundsDirty=false;
+      this.bounds=landscapeBounds(bounds);this.boundsDirty=false;
     }
     const bounds=this.bounds;
     const scale=Math.max(.000001,Math.min(width/(bounds.maxX-bounds.minX),height/(bounds.maxY-bounds.minY)))*this.zoom;
@@ -83,7 +88,9 @@ export class Renderer {
     if(this.restoring)return;
     if(this.dirty){
       this.committed.width=canvas.width;this.committed.height=canvas.height;
-      const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
+      const cache=this.committed.getContext("2d");cache.setTransform(1,0,0,1,0,0);cache.fillStyle="#e2e8f0";cache.fillRect(0,0,canvas.width,canvas.height);
+      cache.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
+      cache.fillStyle="#fff";const b=this.bounds;cache.fillRect(b.minX*scale,b.minY*scale,(b.maxX-b.minX)*scale,(b.maxY-b.minY)*scale);
       for(let i=0,n=bridge.displayCount();i<n;i++)drawPacket(cache,bridge.renderDisplay(i),scale);
       this.dirty=false;
     }
