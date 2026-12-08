@@ -10,6 +10,7 @@ pub mod input;
 pub mod input_profile;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod journal;
+pub mod pages;
 pub mod preview;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,6 +58,7 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct Board {
+    pages: pages::Pages,
     strokes: BTreeMap<u128, Stroke>,
     total_points: usize,
     max_clock: u64,
@@ -70,6 +72,22 @@ pub struct Board {
 }
 
 impl Board {
+    pub fn pages(&self) -> &pages::Pages {
+        &self.pages
+    }
+
+    pub fn validate_page(&self, edit: &pages::PageEdit) -> Result<Outcome, ApplyError> {
+        if self.strokes.contains_key(&edit.id) || self.edits.contains_key(&edit.id) {
+            return Err(ApplyError::ConflictingId);
+        }
+        self.pages.validate(edit)
+    }
+
+    pub fn apply_page(&mut self, edit: pages::PageEdit) -> Result<Outcome, ApplyError> {
+        self.validate_page(&edit)?;
+        self.pages.apply(edit)
+    }
+
     pub fn validate_stroke(&self, stroke: &Stroke) -> Result<Outcome, ApplyError> {
         if stroke.id == 0
             || stroke.points.is_empty()
@@ -85,7 +103,7 @@ impl Board {
         {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.edits.contains_key(&stroke.id) {
+        if self.edits.contains_key(&stroke.id) || self.pages.operation(stroke.id).is_some() {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.strokes.get(&stroke.id) {
@@ -158,7 +176,7 @@ impl Board {
         if !op.valid() {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.strokes.contains_key(&op.id) {
+        if self.strokes.contains_key(&op.id) || self.pages.operation(op.id).is_some() {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.edits.get(&op.id) {
