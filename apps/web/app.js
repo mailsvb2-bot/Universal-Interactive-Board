@@ -127,7 +127,7 @@ try{
       // Copy the current local drawing and undo history in a single transaction
       // before publishing the new board identity or opening its transport.
       nextDb=await openStorage(data.board);
-      await persistBatch(nextDb,packetCache,history);
+      await persistBatch(nextDb,packetCache,allHistory);
       const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
       boardId=data.board;boardOwner=true;
       updateConnectionControls();remember();
@@ -239,7 +239,22 @@ try{
   let editMode=null,selected=null;
   // Only locally created actions enter this history; received peer packets never do.
   // The packet and cursor are persisted in the same IndexedDB transaction.
-  let history=await loadHistory(db);
+  let allHistory=await loadHistory(db);
+  const pageOf=item=>item.page??"1";
+  const historyForPage=(value,page)=>({
+    undo:value.undo.filter(item=>pageOf(item)===page),
+    redo:value.redo.filter(item=>pageOf(item)===page)
+  });
+  let history=historyForPage(allHistory,currentPage);
+  function mergeHistory(next){
+    const merge=direction=>[
+      ...allHistory[direction].filter(item=>pageOf(item)!==currentPage),
+      ...next[direction].map(item=>({...item,page:currentPage}))
+    ];
+    return {undo:merge("undo"),redo:merge("redo")};
+  }
+  function acceptHistory(next,merged){allHistory=merged;history=next;}
+
   let replayingHistory=false;
   const opId=packet=>packet.slice(18,34);
   const historyLimit=4096;
@@ -259,9 +274,10 @@ try{
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
-  function pageBusy(){return active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory;}
+  function pageBusy(){return active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
     const busy=pageBusy(),readonly=connection.role==="viewer",list=el("page-list");
+    if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
     el("page-rename").disabled=busy||readonly;
@@ -271,7 +287,7 @@ try{
   }
   function showPage(id){
     if(pageBusy()||!bridge.selectPage(id))return false;
-    currentPage=id;selected=null;renderer.selection=null;renderer.dragOffset=null;
+    currentPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
     renderer.invalidate();renderer.fit();el("zoom").value="1";
     try{sessionStorage.setItem("uib-page-"+(boardId??"local"),id);}catch{}
     el("page-list").value=id;updateEditControls();return true;
@@ -350,7 +366,7 @@ try{
         }
         nextHistory=direction==="undo"?{undo:updated.slice(-historyLimit),redo:[...history.redo,moved].slice(-historyLimit)}:{undo:[...history.undo,moved].slice(-historyLimit),redo:updated.slice(-historyLimit)};
       }
-      await persist(db,packet,nextHistory);bridge.confirmEdit();history=nextHistory;recordPacket(packet);renderer.invalidate();
+      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirmEdit();acceptHistory(nextHistory,merged);recordPacket(packet);renderer.invalidate();
       void connection.pump().catch(()=>connection.interrupt());report("Изменение сохранено");return true;
     }catch(error){bridge.abortEdit();report("Изменение не сохранено: "+error.message);return false;}
     finally{saving=false;updateEditControls();notifyWrites();}
@@ -368,7 +384,7 @@ try{
     if(panPointer?.id!==e.pointerId)return;
     renderer.pan(panPointer.x+e.clientX-panPointer.startX,panPointer.y+e.clientY-panPointer.startY);
   });
-  for(const name of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{if(panPointer?.id===e.pointerId)panPointer=null;});
+  for(const name of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{if(panPointer?.id===e.pointerId){panPointer=null;updatePageControls();}});
   el("draw-mode").onclick=()=>setMode(null);
   el("delete-selected").onclick=()=>{if(selected&&editMode==="select")void edit(selected,{visible:false});};
   el("tool").addEventListener("change",()=>setMode(null));
@@ -406,7 +422,7 @@ try{
     const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
     if(!mask){
       saving=true;updateEditControls();
-      try{const next={...history,[direction]:history[direction].slice(0,-1)};await saveHistory(db,next);history=next;report("Пропущено: объект уже изменён другим действием");}
+      try{const next={...history,[direction]:history[direction].slice(0,-1)};const merged=mergeHistory(next);await saveHistory(db,merged);acceptHistory(next,merged);report("Пропущено: объект уже изменён другим действием");}
       catch(error){report("Не удалось сохранить историю: "+error.message);}
       finally{saving=false;updateEditControls();notifyWrites();}
       return;
@@ -467,8 +483,8 @@ try{
           return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[],group:gesture.group,page:currentPage};
         });
         const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
-        await persistBatch(db,packets,nextHistory);
-        bridge.confirmEraser();history=nextHistory;
+        const merged=mergeHistory(nextHistory);await persistBatch(db,packets,merged);
+        bridge.confirmEraser();acceptHistory(nextHistory,merged);
         for(const packet of packets)recordPacket(packet);
         gesture.count+=hits.length;
         void connection.pump().catch(()=>connection.interrupt());
@@ -501,7 +517,7 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:e.clientX,startY:e.clientY};canvas.setPointerCapture(e.pointerId);}return;}
+    if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:e.clientX,startY:e.clientY};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
     if(replayingHistory)return;
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
@@ -541,7 +557,7 @@ try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
       const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
-      await persist(db,packet,nextHistory);bridge.confirm();history=nextHistory;streaming=false;recordPacket(packet);active=null;if(renderer.resizePending)resizeBoard();lockedTools();void connection.pump().catch(()=>connection.interrupt());renderer.invalidate();report("Сохранено локально");
+      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(renderer.resizePending)resizeBoard();lockedTools();void connection.pump().catch(()=>connection.interrupt());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();updateEditControls();notifyWrites();}
   }

@@ -350,9 +350,6 @@ pub extern "C" fn validate_packet() -> i32 {
 #[no_mangle]
 pub extern "C" fn next_preview_packet() -> i32 {
     STATE.with_borrow_mut(|state| {
-        if state.page > FIRST_PAGE {
-            return 0;
-        }
         let Some(stroke) = state.input.preview() else {
             return 0;
         };
@@ -368,9 +365,17 @@ pub extern "C" fn next_preview_packet() -> i32 {
             end = 1;
             let mut first = stroke.clone();
             first.points.truncate(1);
-            Message::Begin {
-                room: 1,
-                stroke: first,
+            if state.page > FIRST_PAGE {
+                Message::PageBegin {
+                    room: 1,
+                    page: state.page,
+                    stroke: first,
+                }
+            } else {
+                Message::Begin {
+                    room: 1,
+                    stroke: first,
+                }
             }
         } else {
             end = (state.sent_points + 128).min(count);
@@ -396,9 +401,6 @@ pub extern "C" fn next_preview_packet() -> i32 {
 #[no_mangle]
 pub extern "C" fn cancel_preview_packet() -> i32 {
     STATE.with_borrow_mut(|state| {
-        if state.page > FIRST_PAGE {
-            return 0;
-        }
         let Some(stroke) = state.input.preview() else {
             return 0;
         };
@@ -423,6 +425,16 @@ pub extern "C" fn receive_preview() -> i32 {
             return -1;
         };
         let result = match message {
+            Message::PageBegin {
+                room: 1,
+                page,
+                stroke,
+            } => {
+                if state.board.stroke(stroke.id).is_some() {
+                    return 0;
+                }
+                state.remote.begin_page(1, page, stroke)
+            }
             Message::Begin { room: 1, stroke } => {
                 if state.board.stroke(stroke.id).is_some() {
                     return 0;
@@ -465,18 +477,14 @@ pub extern "C" fn clear_remote_previews() {
 #[no_mangle]
 pub extern "C" fn remote_preview_count() -> u32 {
     STATE.with_borrow(|state| {
-        if state.page > FIRST_PAGE {
-            0
-        } else {
-            state.remote.strokes().count() as u32
-        }
+        state.remote.page_strokes(state.page.max(FIRST_PAGE)).count() as u32
     })
 }
 
 #[no_mangle]
 pub extern "C" fn render_remote_preview(index: u32) -> i32 {
     STATE.with_borrow_mut(|state| {
-        let Some(stroke) = state.remote.strokes().nth(index as usize) else {
+        let Some(stroke) = state.remote.page_strokes(state.page.max(FIRST_PAGE)).nth(index as usize) else {
             return 0;
         };
         let Ok(packet) = (Message::Stroke {

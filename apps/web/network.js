@@ -120,7 +120,7 @@ export class RoomConnection {
       if(this.pending.delete(key)){this.confirmed.add(key);this.ackDeadline=this.pending.size?Date.now()+15000:0;}
       await this.pump();return;
     }
-    if(kind>=3&&kind<=5){this.preview(data);return;}
+    if((kind>=3&&kind<=5)||kind===9){this.preview(data);return;}
     if(kind!==1&&kind!==6&&kind!==7&&kind!==8)throw new Error("Packet");
     this.replayReceived=true;
     await this.receive(data,()=>this.ws===ws&&this.generation===generation);
