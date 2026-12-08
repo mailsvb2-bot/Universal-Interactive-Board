@@ -1,6 +1,6 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
-import {Renderer,canvasPoint} from "./renderer.js";
+import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
@@ -35,6 +35,10 @@ try{
   const mobilePortrait=matchMedia("(pointer: coarse) and (orientation: portrait)");
   const syncOrientation=()=>{document.body.classList.toggle("forced-landscape",mobilePortrait.matches);};
   syncOrientation();
+  const pageTools=document.querySelector(".page-tools"),advanced=document.querySelector(".advanced");
+  const placePageTools=()=>{if(touchBoard.matches)advanced.before(pageTools);else canvas.parentElement.before(pageTools);};
+  placePageTools();
+  touchBoard.addEventListener("change",()=>{document.body.classList.toggle("touch-board",touchBoard.matches);placePageTools();});
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
   renderer.restoring=initialSync;canvas.classList.toggle("restoring",initialSync);
   let currentPage="1",desiredPage=null;
@@ -226,9 +230,10 @@ try{
   renderer.resize();
   report("Готово · локальное хранение");
   el("landscape").onclick=async()=>{
-    try{if(!document.fullscreenElement&&document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();if(!screen.orientation?.lock)throw new Error("unsupported");await screen.orientation.lock("landscape");}catch{report("Поверните телефон горизонтально. Доска подстроится автоматически.");}
+    try{if(document.fullscreenElement){await document.exitFullscreen();return;}if(!document.documentElement.requestFullscreen)throw new Error("unsupported");await document.documentElement.requestFullscreen();try{await screen.orientation?.lock?.("landscape");}catch{ /* CSS rotation remains the fallback. */ }}catch{report("Браузер не поддерживает полноэкранный режим");el("network-status").textContent="Полный экран недоступен в этом браузере";}
     resizeBoard();
   };
+  document.addEventListener("fullscreenchange",()=>{el("landscape").setAttribute("aria-pressed",String(Boolean(document.fullscreenElement)));resizeBoard();});
   function fitIfIdle(){
     if(renderer.zoom!==1||renderer.panX!==0||renderer.panY!==0||initialSync)return;
     if(active!==null||erasing||drag||panPointer){renderer.resizePending=true;return;}
@@ -246,6 +251,8 @@ try{
   el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();report("Калибровка сброшена");};
   const screenPoint=e=>canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),document.body.classList.contains("forced-landscape"));
   const pos=e=>{const p=screenPoint(e);return {x:p.x-renderer.originX,y:p.y-renderer.originY,time:e.timeStamp};};
+  const insidePage=p=>p.x>=0&&p.y>=0&&p.x<=PAGE_WIDTH*renderer.scale&&p.y<=PAGE_HEIGHT*renderer.scale;
+  const bounded=p=>({...p,x:Math.max(0,Math.min(PAGE_WIDTH*renderer.scale,p.x)),y:Math.max(0,Math.min(PAGE_HEIGHT*renderer.scale,p.y))});
   let streaming=false,streamGeneration=0;
   function streamPreview(){
     if(!streaming)return;
@@ -534,12 +541,12 @@ try{
   canvas.addEventListener("pointermove",e=>{
     if(erasing?.pointer!==e.pointerId||erasing.ending)return;
     const events=e.getCoalescedEvents?.()??[];
-    for(const event of events.length?events:[e]){if(!erasing)break;addEraserPoint(pos(event));}
+    for(const event of events.length?events:[e]){if(!erasing)break;addEraserPoint(bounded(pos(event)));}
     scheduleEraser();
   });
   canvas.addEventListener("pointerup",e=>{
     if(erasing?.pointer!==e.pointerId||erasing.ending)return;
-    addEraserPoint(pos(e));if(!erasing)return;erasing.ending=true;
+    addEraserPoint(bounded(pos(e)));if(!erasing)return;erasing.ending=true;
     if(!erasing.running)void flushEraser();
   });
   window.addEventListener("keydown",e=>{if(e.key==="Escape"&&erasing&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");});
@@ -552,6 +559,7 @@ try{
     if(replayingHistory||initialSync)return;
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
+    if(!insidePage(p))return;
     if(editMode==="segment"){
       bridge.cancelEraser();
       erasing={pointer:e.pointerId,scale:renderer.scale,last:null,count:0,points:[],frame:null,running:false,ending:false,group:crypto.randomUUID()};
@@ -574,7 +582,7 @@ try{
   });
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed||finishingStroke)return;
-    const events=e.getCoalescedEvents?.()??[];for(const item of events.length?events:[e])queue.push(pos(item));
+    const events=e.getCoalescedEvents?.()??[];for(const item of events.length?events:[e])queue.push(bounded(pos(item)));
     if(queue.length>=128)flush();else schedule();
   });
   async function save(){
@@ -592,7 +600,7 @@ try{
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();updateEditControls();notifyWrites();}
   }
-  canvas.addEventListener("pointerup",e=>{if(e.pointerId===active&&!saving&&!failed){queue.push(pos(e));void save();}});
+  canvas.addEventListener("pointerup",e=>{if(e.pointerId===active&&!saving&&!failed){queue.push(bounded(pos(e)));void save();}});
   function cancel(){
     if(active===null||saving||finishingStroke)return;
     if(streaming){const packet=bridge.cancelPreview();if(packet)connection.sendPreview(packet);streaming=false;}
