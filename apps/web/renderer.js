@@ -17,6 +17,9 @@ export function drawPacket(ctx,packet,scale){
 }
 // Canonical page coordinates are independent of device CSS pixels.
 export const PAGE_WIDTH=1600,PAGE_HEIGHT=900;
+export function canvasPoint(clientX,clientY,rect,rotated=false){
+  return rotated?{x:clientY-rect.top,y:rect.right-clientX}:{x:clientX-rect.left,y:clientY-rect.top};
+}
 export function fitScale(width,height,zoom=1){
   return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
 }

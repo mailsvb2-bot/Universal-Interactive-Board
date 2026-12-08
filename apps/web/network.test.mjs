@@ -65,3 +65,20 @@ test("wide and tall content retain a common landscape document ratio",async()=>{
     assert(fitted.minX<=bounds.minX&&fitted.minY<=bounds.minY&&fitted.maxX>=bounds.maxX&&fitted.maxY>=bounds.maxY);
   }
 });
+
+test("incoming journal records do not strand the initial replay barrier",async()=>{
+  const transitions=[],packets=[],sent=[];
+  const socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>packets,receive:async p=>packets.push(p),preview:()=>{},report:()=>{},onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,9);
+  await c.message(socket,packet,c.generation);await c.message(socket,"replay-end",c.generation);await c.message(socket,"replay-end",c.generation);
+  assert.deepEqual(transitions,[true,false]);assert.equal(c.cursor,1);assert.equal(c.pending.size,0);c.close();
+});
+test("rotated input is inverse of a clockwise display transform",async()=>{
+  const {canvasPoint}=await import("./renderer.js");const rect={left:10,top:20,right:310,bottom:620};
+  assert.deepEqual(canvasPoint(310,20,rect,true),{x:0,y:0});
+  assert.deepEqual(canvasPoint(10,620,rect,true),{x:600,y:300});
+  assert.deepEqual(canvasPoint(250,120,rect,true),{x:100,y:60});
+  assert.deepEqual(canvasPoint(110,80,rect,false),{x:100,y:60});
+});
