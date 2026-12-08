@@ -1,7 +1,8 @@
 //! Local single-owner journal. A successful commit is acknowledged only after sync_all.
 //! Incomplete tails are reported and retained until explicit recovery approval.
 use crate::edit::Edit;
-use crate::protocol::{decode, decode_edit, encode, encode_edit, HEADER, MAX_RECORD};
+use crate::pages::PageEdit;
+use crate::protocol::{decode, decode_edit, decode_page, encode, encode_edit, encode_page, HEADER, MAX_RECORD};
 use crate::{ApplyError, Board, Outcome, Stroke};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -92,7 +93,13 @@ impl JournaledBoard {
                 if crc32(&payload) != checksum {
                     return Err(JournalError::InvalidRecord);
                 }
-                if matches!(payload.len(), 57 | 77 | 82 | 114) {
+                if payload.len() == 257 {
+                    let edit = decode_page(&payload).map_err(|_| JournalError::InvalidRecord)?;
+                    let id = edit.id;
+                    if board.apply_page(edit).map_err(JournalError::Document)? == Outcome::Applied {
+                        operations.push((id, 275));
+                    }
+                } else if matches!(payload.len(), 57 | 77 | 82 | 114) {
                     let edit = decode_edit(&payload).map_err(|_| JournalError::InvalidRecord)?;
                     if board.apply_edit(edit).map_err(JournalError::Document)? == Outcome::Applied {
                         operations.push((edit.id, 132));
@@ -172,6 +179,20 @@ impl JournaledBoard {
         self.operations.push((edit.id, 132));
         Ok(outcome)
     }
+    pub fn commit_page(&mut self, edit: PageEdit) -> Result<Outcome, JournalError> {
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        if self.board.validate_page(&edit).map_err(JournalError::Document)? == Outcome::Duplicate {
+            return Ok(Outcome::Duplicate);
+        }
+        self.append_record(&encode_page(&edit).map_err(|_| JournalError::InvalidRecord)?)?;
+        let id = edit.id;
+        let outcome = self.board.apply_page(edit).map_err(JournalError::Document)?;
+        self.operations.push((id, 275));
+        Ok(outcome)
+    }
+
     fn append_record(&mut self, payload: &[u8]) -> Result<(), JournalError> {
         let size = 8 + payload.len() as u64;
         if self.bytes + size > MAX_FILE {

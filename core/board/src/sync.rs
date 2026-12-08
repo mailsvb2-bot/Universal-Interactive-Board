@@ -42,7 +42,12 @@ impl SyncSession {
         if self.in_flight.len() >= MAX_IN_FLIGHT && !self.in_flight.contains(&id) {
             return Err(SyncError::Backpressure);
         }
-        let message = if let Some(edit) = board.board().edit(id) {
+        let message = if let Some(edit) = board.board().pages().operation(id) {
+            Message::Page {
+                room: self.room,
+                edit: edit.clone(),
+            }
+        } else if let Some(edit) = board.board().edit(id) {
             Message::Edit {
                 room: self.room,
                 edit: *edit,
@@ -88,6 +93,21 @@ impl SyncSession {
         message: Message,
     ) -> Result<Option<Vec<u8>>, SyncError> {
         match message {
+            Message::Page { room, edit } => {
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.peer_can_write {
+                    return Err(SyncError::ReadOnly);
+                }
+                let stroke_id = edit.id;
+                board.commit_page(edit).map_err(SyncError::Journal)?;
+                Ok(Some(
+                    Message::DurableAck { room, stroke_id }
+                        .encode()
+                        .map_err(SyncError::Codec)?,
+                ))
+            }
             Message::Edit { room, edit } => {
                 if room != self.room {
                     return Err(SyncError::WrongRoom);

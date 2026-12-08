@@ -85,7 +85,7 @@ impl State {
                     seen.remove(&stroke.id);
                     true
                 }
-                Message::Edit { .. } => true,
+                Message::Page { .. } | Message::Edit { .. } => true,
                 _ => false,
             };
             if !deliver {
@@ -94,7 +94,7 @@ impl State {
             if peer != source
                 && matches!(
                     sender.try_send(
-                        if matches!(&message, Message::Stroke { .. } | Message::Edit { .. }) {
+                        if matches!(&message, Message::Stroke { .. } | Message::Edit { .. } | Message::Page { .. }) {
                             // A wakeup is not an operation: canonical replay still owns durable delivery.
                             Vec::new()
                         } else {
@@ -411,7 +411,7 @@ impl Gateway {
                                 Message::Begin { .. }
                                 | Message::Update { .. }
                                 | Message::Cancel { .. } => state.broadcast(grant.peer, &bytes),
-                                Message::Stroke { .. } | Message::Edit { .. } => {
+                                Message::Stroke { .. } | Message::Edit { .. } | Message::Page { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }
                                 Message::DurableAck { .. } => {}

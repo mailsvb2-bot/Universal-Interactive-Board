@@ -150,7 +150,8 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::Edit { room, .. }
+            Message::Page { room, .. }
+            | Message::Edit { room, .. }
             | Message::Stroke { room, .. }
             | Message::DurableAck { room, .. }
             | Message::Begin { room, .. }
@@ -161,12 +162,13 @@ impl RoomRuntime {
             return Err(RuntimeError::Sync(SyncError::WrongRoom));
         }
         let committed_id = match &message {
+            Message::Page { edit, .. } => Some(edit.id),
             Message::Edit { edit, .. } => Some(edit.id),
             Message::Stroke { stroke, .. } => Some(stroke.id),
             _ => None,
         };
         let completed = match &message {
-            Message::Edit { .. } => {
+            Message::Page { .. } | Message::Edit { .. } => {
                 self.authorize(grant, true, now)?;
                 None
             }
@@ -347,7 +349,9 @@ impl RoomRuntime {
         let mut bytes = 0;
         let mut packets = Vec::new();
         for id in ids {
-            let size = if self.journal.board().edit(id).is_some() {
+            let size = if self.journal.board().pages().operation(id).is_some() {
+                275
+            } else if self.journal.board().edit(id).is_some() {
                 132
             } else {
                 50 + self
