@@ -624,6 +624,9 @@ pub extern "C" fn prepare_masked_edit(
             return -1;
         }
         let target = (u128::from(target_hi) << 64) | u128::from(target_lo);
+        if !state.board.on_active_page(target) {
+            return -1;
+        }
         let Some(base) = state.board.stroke(target) else {
             return -1;
         };

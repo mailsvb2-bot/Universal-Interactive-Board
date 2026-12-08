@@ -166,11 +166,58 @@ try {
   assert.equal(await pc.next(),"changed");assert.equal(pcBoard.remoteCount(),1);pc.ws.send("replay");
   const delivered=await pc.next();assert.deepEqual(delivered,ink);pcBoard.restore(delivered);
   pc.ws.send(inkAck);assert.equal(await pc.next(),"replay-end");assert.equal(pcBoard.count(),1);
+  // Page metadata and live ink use the same paired connection.
+  const second="1234567890abcdef1234567890abcdef";
+  const pagePacket=phoneBoard.preparePage(second,1,"Вторая страница");
+  phoneBoard.validate(pagePacket);phoneBoard.restore(pagePacket);
+  phone.ws.send(pagePacket);const pageAck=await phone.next();
+  assert.equal(new Uint8Array(pageAck)[1],2);
+  assert.equal(await pc.next(),"changed");
+  pc.ws.send("replay");pcBoard.restore(await pc.next());pc.ws.send(pageAck);
+  assert.equal(await pc.next(),"replay-end");
+  assert.deepEqual(pcBoard.pages(),phoneBoard.pages());
+  assert(phoneBoard.selectPage(second));
+  assert(pcBoard.selectPage("1"));
+  assert.equal(phoneBoard.count(),0);
+  assert(phoneBoard.begin(2,100,110,2,0x112233ff,3,1));
+  const live=phoneBoard.nextPreview();assert.equal(new Uint8Array(live)[1],9);
+  phone.ws.send(live);pcBoard.receivePreview(await pc.next());
+  assert.equal(pcBoard.remoteCount(),0);
+  assert(pcBoard.selectPage(second));assert.equal(pcBoard.remoteCount(),1);
+  assert.equal(phoneBoard.append(2,[{x:140,y:150,time:3}]),1);
+  phone.ws.send(phoneBoard.nextPreview());pcBoard.receivePreview(await pc.next());
+  assert.equal(new DataView(pcBoard.renderRemote(0)).getUint32(46,true),2);
+  const pageInk=phoneBoard.prepare(2,0);phoneBoard.confirm();
+  assert.equal(new Uint8Array(pageInk)[1],8);
+  phone.ws.send(pageInk);const pageInkAck=await phone.next();
+  assert.equal(await pc.next(),"changed");pc.ws.send("replay");
+  const deliveredPage=await pc.next();pcBoard.validate(deliveredPage);pcBoard.restore(deliveredPage);
+  assert.deepEqual(deliveredPage,pageInk);pc.ws.send(pageInkAck);
+  assert.equal(await pc.next(),"replay-end");assert.equal(pcBoard.remoteCount(),0);
+  assert.equal(pcBoard.count(),1);
+  assert(pcBoard.selectPage("1"));assert.equal(pcBoard.count(),1);
   phone.ws.close();await waitFor(()=>phone.ws.readyState===3);
   const recovered=await post("/"+guest.board+"/resume",{cookie:phoneCookie});
   assert.equal(recovered.status,200);
   const phoneAgain=await connect((await recovered.json()).token,guest.board);
   await phoneAgain.next();assert.equal(await phoneAgain.next(),"paired-editor");
+  // Fresh WASM instance after reconnect: no dependence on previous browser memory.
+  const restored=await makeBoard();
+  const recoveredIds=new Set();
+  phoneAgain.ws.send("replay");
+  for(;;){
+    const packet=await phoneAgain.next();
+    if(packet==="replay-end")break;
+    restored.validate(packet);restored.restore(packet);
+    const ack=new Uint8Array(34);ack.set(new Uint8Array(packet,0,34));ack[1]=2;
+    phoneAgain.ws.send(ack);
+    recoveredIds.add(new Uint8Array(packet)[1]);
+  }
+  assert(recoveredIds.has(1)&&recoveredIds.has(7)&&recoveredIds.has(8));
+  assert.deepEqual(restored.pages(),phoneBoard.pages());
+  assert(restored.selectPage(second));assert.equal(restored.count(),1);
+  assert(restored.selectPage("1"));assert.equal(restored.count(),1);
+  console.log("STAND_OK page-scoped live ink, isolated views, durable replay after reconnect");
   const roster=await post("/"+guest.board+"/participants",{cookie:ownerCookie});
   assert.equal(roster.status,200);
   const peer=(await roster.json()).participants.find(p=>p.id===guest.invite.peer&&p.online===true);

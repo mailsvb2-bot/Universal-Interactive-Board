@@ -30,7 +30,8 @@ try{
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
-  let currentPage="1";
+  let currentPage="1",desiredPage=null;
+  try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??"local"));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Set();
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
@@ -287,7 +288,7 @@ try{
   }
   function showPage(id){
     if(pageBusy()||!bridge.selectPage(id))return false;
-    currentPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
+    currentPage=id;desiredPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
     renderer.invalidate();renderer.fit();el("zoom").value="1";
     try{sessionStorage.setItem("uib-page-"+(boardId??"local"),id);}catch{}
     el("page-list").value=id;updateEditControls();return true;
@@ -298,6 +299,7 @@ try{
     if(!pages.some(page=>page.id===currentPage)){
       if(!showPage("1")){updatePageControls();return;}
     }
+    if(desiredPage&&desiredPage!==currentPage&&pages.some(page=>page.id===desiredPage))showPage(desiredPage);
     list.value=currentPage;updatePageControls();
   }
   async function changePage(page,name,visible=true){
@@ -432,7 +434,7 @@ try{
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
   refreshPages();
-  try{const saved=sessionStorage.getItem("uib-page-"+(boardId??"local"));if(saved)showPage(saved);}catch{}
+  if(desiredPage)showPage(desiredPage);
   updateEditControls();
   // One gesture, incremental durable transactions. No second edit protocol:
   // each swept batch uses the same WASM preparation and canonical edit packets.
