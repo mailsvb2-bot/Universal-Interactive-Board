@@ -44,7 +44,7 @@ try{
   let syncFailure=false;
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
-  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);}
+  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
@@ -75,6 +75,7 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
+    onProgress:state=>{if(!boardId)return;canvas.dataset.sync=state.paired&&!state.synchronizing&&!state.pending&&state.cursor>=packetCache.length?"ready":state.paired?"pending":"offline";},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;renderer.restoring=true;if(!active&&!erasing&&!drag)canvas.classList.add("restoring");}
       if(!pending){syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");refreshPages();renderer.invalidate();if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;}
@@ -235,13 +236,13 @@ try{
   }
   const tools=()=>{el("retry").disabled=!failed||saving||invalidStroke;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const settings=["tool","device","sensitivity","offset-x","offset-y","smooth","width","color"];
-  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=connection.role==="viewer";el("reset-calibration").disabled=active!==null;};
+  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=active!==null||initialSync||syncFailure||connection.role==="viewer";el("reset-calibration").disabled=active!==null;};
   const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
   const updatePenButtons=()=>{for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]]){el(id).setAttribute("aria-pressed",String(editMode===null&&el("tool").value===value));}};
   el("tool").addEventListener("change",()=>{setMode(null);updatePenButtons();});
-  for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]])el(id).onclick=()=>{if(active!==null||initialSync||syncFailure||connection.role==="viewer")return;el("tool").value=value;setMode(null);saveSettings();updatePenButtons();};
+  for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]])el(id).onclick=()=>{if(active!==null||saving||importing||erasing||drag||initialSync||syncFailure||connection.role==="viewer")return;el("tool").value=value;setMode(null);saveSettings();updatePenButtons();};
   el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();report("Калибровка сброшена");};
   const screenPoint=e=>canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),document.body.classList.contains("forced-landscape"));
   const pos=e=>{const p=screenPoint(e);return {x:p.x-renderer.originX,y:p.y-renderer.originY,time:e.timeStamp};};
@@ -289,8 +290,8 @@ try{
   const historyLimit=4096;
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    const busy=active!==null||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=initialSync||syncFailure||connection.role==="viewer";
-    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool"])if(el(id).disabled!==readonly)el(id).disabled=readonly;
+    const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=initialSync||syncFailure||connection.role==="viewer";
+    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}

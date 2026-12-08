@@ -1,0 +1,138 @@
+"""Two isolated Chromium contexts against the real Rust HTTPS host and WASM."""
+import os
+import pathlib
+import subprocess
+import tempfile
+import time
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ART = ROOT / "browser-acceptance"
+ART.mkdir(exist_ok=True)
+ORIGIN = "https://127.0.0.1:18444"
+
+# Compare the actual durable journal bytes in each browser, not just status text.
+def journal(page):
+    return page.evaluate("""async () => {
+      const session = JSON.parse(sessionStorage.getItem('uib-board-session') || 'null');
+      const name = 'uib-local-v1' + (session ? '-' + session.board : '');
+      const db = await new Promise((ok,fail) => {
+        const r = indexedDB.open(name); r.onsuccess=()=>ok(r.result); r.onerror=()=>fail(r.error);
+      });
+      try {
+        const values = await new Promise((ok,fail) => {
+          const r=db.transaction('strokes').objectStore('strokes').getAll();
+          r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);
+        });
+        return values.map(p=>Array.from(new Uint8Array(p))).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      } finally {db.close();}
+    }""")
+
+def converge(pc, phone, minimum):
+    until = time.monotonic() + 40
+    while time.monotonic() < until:
+        a, b = journal(pc), journal(phone)
+        if len(a) >= minimum and a == b:
+            expect(pc.locator("#board")).to_have_attribute("data-sync", "ready", timeout=10000)
+            expect(phone.locator("#board")).to_have_attribute("data-sync", "ready", timeout=10000)
+            return len(a)
+        pc.wait_for_timeout(200)
+    raise AssertionError(f"journal mismatch: PC={len(a)}, phone={len(b)}, minimum={minimum}")
+
+def stroke(page, x1, y1, x2, y2, touch=False):
+    box = page.locator("#board").bounding_box()
+    # Draw inside the central document, away from grey margins.
+    x = box["x"] + box["width"] * x1
+    y = box["y"] + box["height"] * y1
+    xx = box["x"] + box["width"] * x2
+    yy = box["y"] + box["height"] * y2
+    if touch:
+        cdp = page.context.new_cdp_session(page)
+        try:
+            cdp.send("Input.dispatchTouchEvent", {"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
+            for i in range(1,9):
+                cdp.send("Input.dispatchTouchEvent", {"type":"touchMove","touchPoints":[{"x":x+(xx-x)*i/8,"y":y+(yy-y)*i/8}]})
+            cdp.send("Input.dispatchTouchEvent", {"type":"touchEnd","touchPoints":[]})
+        finally:
+            cdp.detach()
+    else:
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(xx,yy,steps=8);page.mouse.up()
+
+def count_local(page, minimum):
+    until = time.monotonic() + 15
+    while time.monotonic() < until:
+        if len(journal(page)) >= minimum:return
+        page.wait_for_timeout(100)
+    raise AssertionError("local gesture was not committed")
+
+def run():
+    with tempfile.TemporaryDirectory(prefix="uib-browser-") as work:
+        d=pathlib.Path(work)
+        cert,key=d/"cert.pem",d/"key.pem"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost,IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        owner=d/"owner-key";owner.write_text(os.urandom(32).hex());owner.chmod(0o600)
+        with (ART/"host.log").open("w") as log:
+            host=subprocess.Popen([str(ROOT/"target/debug/uib-browser-host"),"127.0.0.1:18444",ORIGIN,str(cert),str(key),str(d/"room"),str(ROOT/"dist/web")],env={**os.environ,"UIB_OWNER_KEY_FILE":str(owner)},stdout=log,stderr=log)
+            try:
+                with sync_playwright() as p:
+                    browser=p.chromium.launch(headless=True)
+                    pcctx=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+                    phonectx=browser.new_context(ignore_https_errors=True,viewport={"width":844,"height":390},device_scale_factor=2,is_mobile=True,has_touch=True)
+                    pc,phone=pcctx.new_page(),phonectx.new_page()
+                    errors=[]
+                    for page in [pc,phone]:
+                        page.on("pageerror",lambda error: errors.append(str(error)))
+                    try:
+                        for _ in range(50):
+                            try:
+                                pc.goto(ORIGIN,timeout=2000);break
+                            except Exception:
+                                if host.poll() is not None:raise
+                                time.sleep(.1)
+                        expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        # Build history longer than one replay batch, before the room exists.
+                        pc.locator("#pen-tool").click()
+                        for i in range(20):
+                            y=.25+i*.02
+                            stroke(pc,.36,y,.60,y+.01)
+                            count_local(pc,i+1)
+                        pc.locator("#marker-tool").click()
+                        stroke(pc,.42,.3,.58,.52);count_local(pc,21)
+                        with pc.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/operator/board")) as response:
+                            pc.locator("#pair-create").click()
+                        invite=response.value.json()["invite"]["url"]
+                        phone.goto(invite)
+                        expect(phone.locator("#board")).not_to_have_class("restoring",timeout=45000)
+                        expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
+                        n=converge(pc,phone,21)
+                        rail=phone.locator(".tools").bounding_box()
+                        board=phone.locator("#board").bounding_box()
+                        assert rail["width"]<=110 and board["x"]>=rail["x"]+rail["width"]-2
+                        assert board["height"]>=300, board
+                        phone.locator("#pen-tool").click()
+                        stroke(phone,.42,.30,.58,.60,touch=True);n=converge(pc,phone,n+1)
+                        phone.locator("#marker-tool").click()
+                        stroke(phone,.45,.32,.56,.58,touch=True);n=converge(pc,phone,n+1)
+                        pc.locator("#tool").select_option("3")
+                        stroke(pc,.40,.35,.59,.65);n=converge(pc,phone,n+1)
+                        pc.locator("#undo-edit").click();n=converge(pc,phone,n+1)
+                        phone.set_viewport_size({"width":390,"height":844})
+                        expect(phone.locator("body")).to_have_class(__import__("re").compile("forced-landscape"))
+                        phone.locator("#pen-tool").click()
+                        stroke(phone,.45,.35,.55,.65,touch=True);n=converge(pc,phone,n+1)
+                        phone.reload()
+                        expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
+                        converge(pc,phone,n)
+                        assert not errors,errors
+                        print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations")
+                    finally:
+                        for name,page in [("pc",pc),("phone",phone)]:
+                            try:page.screenshot(path=str(ART/(name+".png")))
+                            except Exception:pass
+                        browser.close()
+            finally:
+                host.terminate()
+                try:host.wait(timeout=5)
+                except subprocess.TimeoutExpired:host.kill();host.wait()
+
+if __name__=="__main__":run()

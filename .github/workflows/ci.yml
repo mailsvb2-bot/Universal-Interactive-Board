@@ -32,3 +32,13 @@ jobs:
       - run: npm ci --prefix apps/web
       - run: cargo build --locked -p uib-browser-host
       - run: node apps/web/stand.test.mjs
+      - run: python -m pip install playwright==1.56.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python apps/web/browser_acceptance.py
+        timeout-minutes: 8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-acceptance
+          path: browser-acceptance/
+          if-no-files-found: ignore

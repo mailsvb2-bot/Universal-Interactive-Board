@@ -4,8 +4,8 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
 export class RoomConnection {
-  constructor({packets,receive,preview,resetPreviews,report,recover,onRole,onSync, socketFactory, endpoint, schedule, unschedule}){
-    Object.assign(this,{packets,receive,preview,resetPreviews,report,recover,onRole,onSync});
+  constructor({packets,receive,preview,resetPreviews,report,recover,onRole,onSync,onProgress, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,preview,resetPreviews,report,recover,onRole,onSync,onProgress});
     this.socketFactory=socketFactory??(url=>new WebSocket(url));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
@@ -88,6 +88,7 @@ export class RoomConnection {
     },delay);
   }
   interrupt(){this.ws?.close();}
+  progress(){this.onProgress?.({paired:this.paired,synchronizing:this.synchronizing,pending:this.pending.size,cursor:this.cursor});}
   async message(ws,data,generation){
     if(typeof data==="string"&&/^resume:[0-9a-f]{64}$/.test(data)){
       this.resume=data.slice(7);return;
@@ -113,7 +114,7 @@ export class RoomConnection {
       if(this.ws!==ws||this.generation!==generation)return;
       if(this.replayWake||this.replayReceived)this.requestReplay();
       else if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
-        this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
+        this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");this.progress();
       }
       return;
     }
@@ -125,7 +126,7 @@ export class RoomConnection {
       if(data.byteLength!==34)throw new Error("ACK");
       const key=id(data);
       if(this.pending.delete(key)){this.confirmed.add(key);this.ackDeadline=this.pending.size?Date.now()+15000:0;}
-      await this.pump();return;
+      await this.pump();this.progress();return;
     }
     if((kind>=3&&kind<=5)||kind===9){this.preview(data);return;}
     if(kind!==1&&kind!==6&&kind!==7&&kind!==8)throw new Error("Packet");
@@ -135,7 +136,7 @@ export class RoomConnection {
     this.confirmed.add(id(data));
     if(this.synchronizing){this.initialStarted=Date.now();this.initialDeadline=this.initialStarted+45000;}
     const ack=new Uint8Array(34);ack.set(new Uint8Array(data,0,34));ack[1]=2;
-    ws.send(ack);
+    ws.send(ack);this.progress();
   }
   requestReplay(){
     if(!this.paired||this.replayPending||!this.ws||this.ws.bufferedAmount>300000)return;
@@ -177,14 +178,14 @@ export class RoomConnection {
         if(!this.pending.size)this.ackDeadline=Date.now()+15000;
         this.pending.set(key,packet);ws.send(packet);this.cursor++;
       }
-    }finally{if(this.pumping===ws)this.pumping=null;}
+    }finally{if(this.pumping===ws){this.pumping=null;this.progress();}}
   }
   detach(){
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;
     this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();
-    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();
+    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }
   close({leave=true}={}){
     this.stopped=true;this.resume=null;this.role=null;this.initialStarted=0;this.initialDeadline=0;++this.generation;
