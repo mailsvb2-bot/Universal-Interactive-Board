@@ -75,3 +75,13 @@ button:disabled[aria-pressed="true"]{opacity:1}
 .page-tools{display:flex;align-items:center;gap:6px;flex-shrink:0;padding:4px 8px;background:#fff;overflow-x:auto;border-bottom:1px solid #dbe3ee}.page-tools>*{flex:none}.page-tools select{max-width:180px}.page-tools button{padding:4px 8px}@media(max-width:760px){.page-tools{font-size:.76rem}.page-tools select{max-width:120px}}
 
 #board.restoring{visibility:hidden;pointer-events:none}#viewport:has(#board.restoring){background:#f1f5f9}#viewport:has(#board.restoring)::after{content:"Восстановление доски…";position:absolute;inset:50% 0 auto;text-align:center;color:#475569;pointer-events:none}#landscape{display:none}@media(pointer:coarse){#landscape{display:inline-block}}
+
+/* A mobile browser cannot always lock hardware orientation. Rotate the single
+   existing UI instead; pointer input uses the exact inverse transform. */
+body.forced-landscape{position:fixed;left:100dvw;top:0;width:100dvh;height:100dvw;transform-origin:0 0;transform:rotate(90deg);overflow:hidden}
+body.forced-landscape .tools{max-height:30dvw;padding:4px 6px}
+body.forced-landscape .quick-tools{flex-wrap:nowrap;overflow-x:auto;gap:5px}
+body.forced-landscape header{flex-wrap:nowrap}
+body.forced-landscape footer{display:none}
+body.forced-landscape #viewport{position:relative}
+body.forced-landscape #landscape{display:none}

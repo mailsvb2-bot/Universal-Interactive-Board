@@ -1,6 +1,6 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
-import {Renderer} from "./renderer.js";
+import {Renderer,canvasPoint} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
@@ -30,6 +30,9 @@ try{
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
+  const mobilePortrait=matchMedia("(pointer: coarse) and (orientation: portrait)");
+  const syncOrientation=()=>{document.body.classList.toggle("forced-landscape",mobilePortrait.matches);};
+  syncOrientation();
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
   renderer.restoring=initialSync;canvas.classList.toggle("restoring",initialSync);
   let currentPage="1",desiredPage=null;
@@ -76,7 +79,7 @@ try{
     },
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
-    report:message=>{el("network-status").textContent=message;if(connection.stopped&&initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.fit();updateEditControls();}},
+    report:message=>{el("network-status").textContent=message;if(connection.stopped&&initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.fit();updateEditControls();report("Связь не восстановлена · локальная копия может быть неполной");}},
     receive:async (packet,isCurrent)=>{
       // Validate duplicates too: identical IDs must never hide divergent bytes.
       // Remote commits can coexist with unstaged local ink. During an eraser
@@ -214,6 +217,7 @@ try{
     renderer.resizePending=false;renderer.resize();
   }
   new ResizeObserver(resizeBoard).observe(canvas.parentElement);
+  mobilePortrait.addEventListener("change",()=>{syncOrientation();resizeBoard();});
   renderer.resize();
   report("Готово · локальное хранение");
   el("landscape").onclick=async()=>{
@@ -232,7 +236,8 @@ try{
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
   el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();report("Калибровка сброшена");};
-  const pos=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left-renderer.originX,y:e.clientY-r.top-renderer.originY,time:e.timeStamp};};
+  const screenPoint=e=>canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),document.body.classList.contains("forced-landscape"));
+  const pos=e=>{const p=screenPoint(e);return {x:p.x-renderer.originX,y:p.y-renderer.originY,time:e.timeStamp};};
   let streaming=false,streamGeneration=0;
   function streamPreview(){
     if(!streaming)return;
@@ -399,7 +404,7 @@ try{
   el("fit-board").onclick=()=>{if(active!==null||erasing||drag||panPointer)return;el("zoom").value="1";renderer.fit();};
   canvas.addEventListener("pointermove",e=>{
     if(panPointer?.id!==e.pointerId)return;
-    renderer.pan(panPointer.x+e.clientX-panPointer.startX,panPointer.y+e.clientY-panPointer.startY);
+    const p=screenPoint(e);renderer.pan(panPointer.x+p.x-panPointer.startX,panPointer.y+p.y-panPointer.startY);
   });
   for(const name of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{if(panPointer?.id===e.pointerId){panPointer=null;if(renderer.resizePending)resizeBoard();updatePageControls();}});
   el("draw-mode").onclick=()=>setMode(null);
@@ -534,7 +539,8 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:e.clientX,startY:e.clientY};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
+    if(initialSync)return;
+    if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();const p=screenPoint(e);panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:p.x,startY:p.y};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
     if(replayingHistory||initialSync)return;
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
