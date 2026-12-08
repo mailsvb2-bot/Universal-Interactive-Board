@@ -110,7 +110,7 @@ impl Board {
         if page == 0 {
             return Err(ApplyError::InvalidStroke);
         }
-        let outcome = self.validate_stroke(stroke)?;
+        let outcome = self.validate_geometry(stroke)?;
         if outcome == Outcome::Duplicate && self.stroke_page(stroke.id) != page {
             return Err(ApplyError::ConflictingId);
         }
@@ -123,10 +123,18 @@ impl Board {
             return Ok(outcome);
         }
         self.stroke_pages.insert(stroke.id, page);
-        self.apply_stroke(stroke)
+        self.total_points += stroke.points.len();
+        let id = stroke.id;
+        self.strokes.insert(id, stroke);
+        self.refresh(id);
+        Ok(Outcome::Applied)
     }
 
     pub fn validate_stroke(&self, stroke: &Stroke) -> Result<Outcome, ApplyError> {
+        self.validate_page_stroke(pages::FIRST_PAGE, stroke)
+    }
+
+    fn validate_geometry(&self, stroke: &Stroke) -> Result<Outcome, ApplyError> {
         if stroke.id == 0
             || stroke.points.is_empty()
             || stroke.points.len() > MAX_POINTS
@@ -160,14 +168,7 @@ impl Board {
     }
 
     pub fn apply_stroke(&mut self, stroke: Stroke) -> Result<Outcome, ApplyError> {
-        if self.validate_stroke(&stroke)? == Outcome::Duplicate {
-            return Ok(Outcome::Duplicate);
-        }
-        self.total_points += stroke.points.len();
-        let id = stroke.id;
-        self.strokes.insert(id, stroke);
-        self.refresh(id);
-        Ok(Outcome::Applied)
+        self.apply_page_stroke(pages::FIRST_PAGE, stroke)
     }
 
     pub fn stroke(&self, id: u128) -> Option<&Stroke> {
@@ -526,6 +527,19 @@ mod tests {
             Err(ApplyError::ConflictingId)
         );
         assert_eq!(board.strokes().next(), Some(&stroke()));
+    }
+
+    #[test]
+    fn legacy_entry_cannot_rebind_an_existing_stroke_to_first_page() {
+        let mut board = Board::default();
+        assert_eq!(board.apply_page_stroke(2, stroke()), Ok(Outcome::Applied));
+        assert_eq!(
+            board.validate_stroke(&stroke()),
+            Err(ApplyError::ConflictingId)
+        );
+        assert_eq!(board.apply_stroke(stroke()), Err(ApplyError::ConflictingId));
+        assert_eq!(board.apply_page_stroke(2, stroke()), Ok(Outcome::Duplicate));
+        assert_eq!(board.stroke_page(1), 2);
     }
 
     #[test]
