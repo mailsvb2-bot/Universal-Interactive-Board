@@ -6,7 +6,7 @@ export function drawPacket(ctx,packet,scale){
   if(v.byteLength!==50+count*16||!count)throw new Error("Render length");
   const rgba=Array.from(new Uint8Array(packet,34,4));
   ctx.strokeStyle=ctx.fillStyle="rgba("+rgba.slice(0,3).join(",")+","+rgba[3]/255+")";
-  ctx.lineWidth=v.getFloat64(38,true)*scale;ctx.lineCap="round";ctx.lineJoin="round";
+  ctx.lineWidth=Math.max(.85,v.getFloat64(38,true)*scale);ctx.lineCap="round";ctx.lineJoin="round";
   const x=i=>v.getFloat64(50+i*16,true)*scale;
   const y=i=>v.getFloat64(58+i*16,true)*scale;
   ctx.beginPath();
