@@ -150,7 +150,8 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::PageStroke { room, .. }
+            Message::PageBegin { room, .. }
+            | Message::PageStroke { room, .. }
             | Message::Page { room, .. }
             | Message::Edit { room, .. }
             | Message::Stroke { room, .. }
@@ -178,6 +179,10 @@ impl RoomRuntime {
                 Some(stroke.id)
             }
             Message::DurableAck { .. } => None,
+            Message::PageBegin { page, stroke, .. } => {
+                self.begin_page_preview(grant, *page, stroke.clone(), now)?;
+                return Ok(None);
+            }
             Message::Begin { stroke, .. } => {
                 self.begin_preview(grant, stroke.clone(), now)?;
                 return Ok(None);
@@ -283,6 +288,16 @@ impl RoomRuntime {
         stroke: Stroke,
         now: u64,
     ) -> Result<(), RuntimeError> {
+        self.begin_page_preview(grant, crate::pages::FIRST_PAGE, stroke, now)
+    }
+
+    pub fn begin_page_preview(
+        &mut self,
+        grant: Grant,
+        page: u128,
+        stroke: Stroke,
+        now: u64,
+    ) -> Result<(), RuntimeError> {
         self.authorize(grant, true, now)?;
         if self.journal.board().stroke(stroke.id).is_some() {
             return Err(RuntimeError::Preview(PreviewError::Conflict));
@@ -291,7 +306,7 @@ impl RoomRuntime {
             return Err(RuntimeError::Preview(PreviewError::Capacity));
         }
         self.previews
-            .begin(grant.peer, stroke)
+            .begin_page(grant.peer, page, stroke)
             .map_err(RuntimeError::Preview)
     }
 

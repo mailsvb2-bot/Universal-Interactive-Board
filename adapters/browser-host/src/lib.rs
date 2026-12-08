@@ -75,7 +75,7 @@ impl State {
         };
         for (&peer, (_, sender, seen)) in &mut self.subscribers {
             let deliver = match &message {
-                Message::Begin { stroke, .. } => {
+                Message::Begin { stroke, .. } | Message::PageBegin { stroke, .. } => {
                     seen.insert(stroke.id);
                     true
                 }
@@ -415,6 +415,7 @@ impl Gateway {
                             // continues to use the journal and replay/ACK path.
                             match Message::decode(&bytes).map_err(|_| Error::Protocol)? {
                                 Message::Begin { .. }
+                                | Message::PageBegin { .. }
                                 | Message::Update { .. }
                                 | Message::Cancel { .. } => state.broadcast(grant.peer, &bytes),
                                 Message::Stroke { .. }

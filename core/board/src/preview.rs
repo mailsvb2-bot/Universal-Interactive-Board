@@ -16,6 +16,7 @@ pub enum PreviewError {
 
 struct Active {
     stroke: Stroke,
+    page: u128,
     next: u32,
 }
 
@@ -30,7 +31,12 @@ fn valid(point: Point) -> bool {
 
 impl Previews {
     pub fn begin(&mut self, peer: u128, stroke: Stroke) -> Result<(), PreviewError> {
-        if peer == 0
+        self.begin_page(peer, crate::pages::FIRST_PAGE, stroke)
+    }
+
+    pub fn begin_page(&mut self, peer: u128, page: u128, stroke: Stroke) -> Result<(), PreviewError> {
+        if page == 0
+            || peer == 0
             || stroke.id == 0
             || stroke.points.len() != 1
             || !valid(stroke.points[0])
@@ -40,7 +46,8 @@ impl Previews {
         }
         let key = (peer, stroke.id);
         if let Some(active) = self.active.get(&key) {
-            return if active.stroke.rgba == stroke.rgba
+            return if active.page == page
+                && active.stroke.rgba == stroke.rgba
                 && active.stroke.width == stroke.width
                 && active.stroke.points.first() == stroke.points.first()
             {
@@ -52,7 +59,14 @@ impl Previews {
         if self.active.len() >= MAX_ACTIVE {
             return Err(PreviewError::Capacity);
         }
-        self.active.insert(key, Active { stroke, next: 1 });
+        self.active.insert(
+            key,
+            Active {
+                stroke,
+                page,
+                next: 1,
+            },
+        );
         Ok(())
     }
 
@@ -105,6 +119,13 @@ impl Previews {
             .values()
             .map(|active| active.stroke.points.len())
             .sum()
+    }
+
+    pub fn page_strokes(&self, page: u128) -> impl Iterator<Item = &Stroke> {
+        self.active
+            .values()
+            .filter(move |active| active.page == page)
+            .map(|active| &active.stroke)
     }
 
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {

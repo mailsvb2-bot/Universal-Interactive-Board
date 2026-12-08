@@ -17,6 +17,11 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
+    PageBegin {
+        room: u128,
+        page: u128,
+        stroke: Stroke,
+    },
     PageStroke {
         room: u128,
         page: u128,
@@ -57,6 +62,7 @@ pub enum Message {
 impl Message {
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         let (kind, room) = match self {
+            Self::PageBegin { room, .. } => (9, *room),
             Self::PageStroke { room, .. } => (8, *room),
             Self::Page { room, .. } => (7, *room),
             Self::Edit { room, .. } => (6, *room),
@@ -72,11 +78,12 @@ impl Message {
         let mut bytes = vec![VERSION, kind];
         bytes.extend_from_slice(&room.to_le_bytes());
         match self {
-            Self::PageStroke { page, stroke, .. } => {
+            Self::PageStroke { page, stroke, .. } | Self::PageBegin { page, stroke, .. } => {
                 if *page == 0
                     || stroke.id == 0
                     || stroke.points.is_empty()
                     || stroke.points.len() > MAX_POINTS
+                    || (matches!(self, Self::PageBegin { .. }) && stroke.points.len() != 1)
                 {
                     return Err(CodecError::InvalidRecord);
                 }
@@ -133,14 +140,21 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
-            8 if payload.len() >= HEADER + 32 => {
+            8 | 9 if payload.len() >= HEADER + 32 => {
                 let split = payload.len() - 16;
                 let page = u128::from_le_bytes(payload[split..].try_into().unwrap());
                 let stroke = decode(&payload[..split])?;
                 if page == 0 || stroke.id == 0 {
                     return Err(CodecError::InvalidRecord);
                 }
-                Ok(Self::PageStroke { room, page, stroke })
+                if bytes[1] == 9 {
+                    if stroke.points.len() != 1 {
+                        return Err(CodecError::InvalidRecord);
+                    }
+                    Ok(Self::PageBegin { room, page, stroke })
+                } else {
+                    Ok(Self::PageStroke { room, page, stroke })
+                }
             }
             7 => Ok(Self::Page {
                 room,
