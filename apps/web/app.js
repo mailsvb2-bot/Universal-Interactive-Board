@@ -75,7 +75,7 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
-    onProgress:state=>{if(!boardId)return;canvas.dataset.sync=state.paired&&!state.synchronizing&&!state.pending&&state.cursor>=packetCache.length?"ready":state.paired?"pending":"offline";},
+    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;renderer.restoring=true;if(!active&&!erasing&&!drag)canvas.classList.add("restoring");}
       if(!pending){syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");refreshPages();renderer.invalidate();if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;}
@@ -417,7 +417,7 @@ try{
   for(const name of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{if(panPointer?.id===e.pointerId){panPointer=null;if(renderer.resizePending)resizeBoard();updatePageControls();}});
   el("draw-mode").onclick=()=>setMode(null);
   el("delete-selected").onclick=()=>{if(selected&&editMode==="select")void edit(selected,{visible:false});};
-  el("tool").addEventListener("change",()=>setMode(null));
+
   for(const [id,x,y] of [["move-left",-10,0],["move-right",10,0],["move-up",0,-10],["move-down",0,10]])el(id).onclick=()=>{if(!selected)return;const state=bridge.objectState(selected);if(state?.visible)void edit(selected,{visible:true,dx:state.dx+x,dy:state.dy+y});};
   const actions={
     grow:s=>({...s,scale:Math.min(20,s.scale*1.25)}),

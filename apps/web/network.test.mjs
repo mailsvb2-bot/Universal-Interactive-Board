@@ -90,3 +90,14 @@ test("a progressing replay refreshes the initial inactivity deadline",async()=>{
   const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,1);
   await c.message(socket,p,c.generation);assert(c.initialDeadline>Date.now());c.close();
 });
+
+test("readiness is invalidated on a live change until the final empty replay",async()=>{
+  const states=[],socket={readyState:1,bufferedAmount:0,send(){},close(){}};
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},onProgress:s=>states.push(s),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-viewer",c.generation);await c.message(socket,"replay-end",c.generation);
+  assert.equal(states.at(-1).caughtUp,true);
+  await c.message(socket,"changed",c.generation);assert.equal(states.at(-1).caughtUp,false);
+  const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,1);
+  await c.message(socket,p,c.generation);await c.message(socket,"replay-end",c.generation);assert.equal(states.at(-1).caughtUp,false);
+  await c.message(socket,"replay-end",c.generation);assert.equal(states.at(-1).caughtUp,true);c.close();assert.equal(states.at(-1).caughtUp,false);
+});
