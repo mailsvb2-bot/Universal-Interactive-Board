@@ -71,3 +71,5 @@ button:disabled[aria-pressed="true"]{opacity:1}
 @media (max-height:500px){.tools{max-height:30dvh}.quick-tools{flex-wrap:nowrap;overflow-x:auto}}
 
 #board[data-mode="pan"]{cursor:grab}#board[data-mode="pan"]:active{cursor:grabbing}
+
+.page-tools{display:flex;align-items:center;gap:6px;flex-shrink:0;padding:4px 8px;background:#fff;overflow-x:auto;border-bottom:1px solid #dbe3ee}.page-tools>*{flex:none}.page-tools select{max-width:180px}.page-tools button{padding:4px 8px}@media(max-width:760px){.page-tools{font-size:.76rem}.page-tools select{max-width:120px}}

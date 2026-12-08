@@ -17,6 +17,26 @@ export class BoardBridge {
   }
   validate(packet){this.write(packet);if(this.w.validate_packet()!==0)throw new Error("Invalid remote stroke");}
   restore(packet){this.write(packet);if(this.w.restore()!==0)throw new Error("Invalid stored stroke");}
+  pages(){
+    const bytes=this.read(this.w.list_pages()),v=new DataView(bytes),pages=[];
+    for(let i=0;i<bytes.byteLength;){
+      const id=v.getBigUint64(i,true)+(v.getBigUint64(i+8,true)<<64n);
+      const order=v.getInt32(i+16,true),length=v.getUint8(i+20);i+=21;
+      if(i+length>bytes.byteLength)throw new Error("Invalid page directory");
+      const name=new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(bytes,i,length));i+=length;
+      pages.push({id:id.toString(16),order,name});
+    }
+    return pages;
+  }
+  selectPage(id){
+    const value=BigInt("0x"+id);
+    return this.w.select_page(value>>64n,BigInt.asUintN(64,value))===0;
+  }
+  preparePage(page,order,name,visible=true){
+    const value=BigInt("0x"+page),id=crypto.getRandomValues(new BigUint64Array(2));
+    this.write(new TextEncoder().encode(name).buffer);
+    return this.read(this.w.prepare_page(id[0],id[1],value>>64n,BigInt.asUintN(64,value),order,visible?1:0));
+  }
   selectObject(x,y,radius){const n=this.w.select_object(x,y,radius);return n===0?null:this.read(n);}
   objectState(target){const v=new DataView(target);const n=this.w.object_state(v.getBigUint64(8,true),v.getBigUint64(0,true));if(n===0)return null;const p=new DataView(this.read(n));return {visible:p.getUint8(0)===1,dx:p.getFloat64(1,true),dy:p.getFloat64(9,true),scale:p.getFloat64(17,true),rotation:p.getFloat64(25,true),layer:p.getInt32(33,true)};}
   prepareEdit(target,visible,dx,dy){const id=crypto.getRandomValues(new BigUint64Array(2)),v=new DataView(target);return this.read(this.w.prepare_edit(id[0],id[1],v.getBigUint64(8,true),v.getBigUint64(0,true),visible?1:0,dx,dy));}

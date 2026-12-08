@@ -30,6 +30,8 @@ try{
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
+  let currentPage="1";
+  if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Set();
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
@@ -76,7 +78,7 @@ try{
       bridge.validate(packet);
       if(known.has(key(packet)))return;
       importing=true;updateEditControls();
-      try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();}
+      try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();}finally{importing=false;notifyWrites();updateEditControls();if(new DataView(packet).getUint8(1)===7)refreshPages();}
     }
   });
   function joinRoom(token){
@@ -248,14 +250,61 @@ try{
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
-    el("undo-edit").disabled=busy||readonly||!history.undo.length;
-    el("redo-edit").disabled=busy||readonly||!history.redo.length;
+    el("undo-edit").disabled=busy||readonly||!history.undo.length||(history.undo.at(-1).page??"1")!==currentPage;
+    el("redo-edit").disabled=busy||readonly||!history.redo.length||(history.redo.at(-1).page??"1")!==currentPage;
     canvas.dataset.mode=editMode==="pan"?"pan":readonly?"viewer":editMode??"draw";
+    updatePageControls();
     el("pan-mode").setAttribute("aria-pressed",String(editMode==="pan"));
     el("draw-mode").setAttribute("aria-pressed",String(editMode===null));
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
+  function pageBusy(){return active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory;}
+  function updatePageControls(){
+    const busy=pageBusy(),readonly=connection.role==="viewer",list=el("page-list");
+    list.disabled=busy;
+    el("page-add").disabled=busy||readonly;
+    el("page-rename").disabled=busy||readonly;
+    el("page-delete").disabled=busy||readonly||currentPage==="1";
+    el("page-prev").disabled=busy||list.selectedIndex<=0;
+    el("page-next").disabled=busy||list.selectedIndex<0||list.selectedIndex>=list.options.length-1;
+  }
+  function showPage(id){
+    if(pageBusy()||!bridge.selectPage(id))return false;
+    currentPage=id;selected=null;renderer.selection=null;renderer.dragOffset=null;
+    renderer.invalidate();renderer.fit();el("zoom").value="1";
+    try{sessionStorage.setItem("uib-page-"+(boardId??"local"),id);}catch{}
+    el("page-list").value=id;updateEditControls();return true;
+  }
+  function refreshPages(){
+    const pages=bridge.pages(),list=el("page-list");
+    list.replaceChildren(...pages.map(page=>{const option=document.createElement("option");option.value=page.id;option.textContent=page.name;return option;}));
+    if(!pages.some(page=>page.id===currentPage)){
+      if(!showPage("1")){updatePageControls();return;}
+    }
+    list.value=currentPage;updatePageControls();
+  }
+  async function changePage(page,name,visible=true){
+    if(pageBusy()||connection.role==="viewer")return false;
+    saving=true;updateEditControls();
+    try{
+      const packet=bridge.preparePage(page.id,page.order,name,visible);
+      bridge.validate(packet);await persist(db,packet);bridge.restore(packet);recordPacket(packet);
+      renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+    }catch(error){report("Страница: "+error.message);return false;}
+    finally{saving=false;notifyWrites();refreshPages();updateEditControls();}
+  }
+  el("page-list").onchange=()=>{if(!showPage(el("page-list").value))refreshPages();};
+  for(const [id,delta] of [["page-prev",-1],["page-next",1]])el(id).onclick=()=>{const list=el("page-list"),option=list.options[list.selectedIndex+delta];if(option)showPage(option.value);};
+  el("page-add").onclick=async()=>{
+    if(pageBusy())return;
+    const pages=bridge.pages(),name=prompt("Название страницы","Страница "+(pages.length+1));if(!name?.trim())return;
+    const bytes=crypto.getRandomValues(new BigUint64Array(2)),id=((bytes[0]<<64n)|bytes[1]).toString(16);
+    const order=Math.min(2147483647,Math.max(0,...pages.map(p=>p.order))+1);
+    if(await changePage({id,order},name.trim()))showPage(id);
+  };
+  el("page-rename").onclick=async()=>{const page=bridge.pages().find(p=>p.id===currentPage);if(!page)return;const name=prompt("Название страницы",page.name);if(name?.trim())await changePage(page,name.trim());};
+  el("page-delete").onclick=async()=>{const page=bridge.pages().find(p=>p.id===currentPage);if(page&&page.id!=="1"&&confirm("Удалить страницу? Рисунки сохранятся в журнале."))await changePage(page,page.name,false);};
   async function edit(target,next,record=true,mask=0,segment=0,transition=null){
     if(!target||saving||importing||active!==null||erasing||drag||connection.role==="viewer"||(replayingHistory&&!transition))return false;
     const before=bridge.objectState(target);if(!before)return false;
@@ -279,7 +328,7 @@ try{
           const shared=bridge.ownedFields(target,prev.operation,prev.mask&pending,segment);
           if(shared){predecessors.push({operation:prev.operation,mask:shared});pending&=~shared;}
         }
-        nextHistory={undo:[...history.undo,{target,before,after,mask,segment,operation,predecessors}].slice(-historyLimit),redo:[]};
+        nextHistory={undo:[...history.undo,{target,before,after,mask,segment,operation,predecessors,page:currentPage}].slice(-historyLimit),redo:[]};
       }else if(transition){
         const {direction,item}=transition;
         const moved={...item,mask,operation};
@@ -341,7 +390,8 @@ try{
     if(replayingHistory||saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
     replayingHistory=true;
     try{
-      const group=history[direction].at(-1)?.group;
+      const latest=history[direction].at(-1);if(!latest||(latest.page??"1")!==currentPage)return;
+      const group=latest.group;
       do{
         const before=history[direction].at(-1);
         if(!before)break;
@@ -365,6 +415,8 @@ try{
   }
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
+  refreshPages();
+  try{const saved=sessionStorage.getItem("uib-page-"+(boardId??"local"));if(saved)showPage(saved);}catch{}
   updateEditControls();
   // One gesture, incremental durable transactions. No second edit protocol:
   // each swept batch uses the same WASM preparation and canonical edit packets.
@@ -412,7 +464,7 @@ try{
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
           const before={...bridge.objectState(target),visible:true};
-          return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[],group:gesture.group};
+          return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[],group:gesture.group,page:currentPage};
         });
         const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
         await persistBatch(db,packets,nextHistory);
@@ -488,7 +540,7 @@ try{
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
-      const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[]}].slice(-historyLimit),redo:[]};
+      const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
       await persist(db,packet,nextHistory);bridge.confirm();history=nextHistory;streaming=false;recordPacket(packet);active=null;if(renderer.resizePending)resizeBoard();lockedTools();void connection.pump().catch(()=>connection.interrupt());renderer.invalidate();report("Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();updateEditControls();notifyWrites();}

@@ -121,7 +121,7 @@ export class RoomConnection {
       await this.pump();return;
     }
     if(kind>=3&&kind<=5){this.preview(data);return;}
-    if(kind!==1&&kind!==6)throw new Error("Packet");
+    if(kind!==1&&kind!==6&&kind!==7&&kind!==8)throw new Error("Packet");
     this.replayReceived=true;
     await this.receive(data,()=>this.ws===ws&&this.generation===generation);
     if(this.ws!==ws||this.generation!==generation)return;
