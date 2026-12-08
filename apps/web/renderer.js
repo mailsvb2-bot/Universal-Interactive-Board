@@ -20,24 +20,38 @@ export const PAGE_WIDTH=1600,PAGE_HEIGHT=900;
 export function fitScale(width,height,zoom=1){
   return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
 }
+export function packetBounds(packet,bounds){
+  const v=new DataView(packet),n=v.getUint32(46,true),r=v.getFloat64(38,true)/2;
+  for(let i=0;i<n;i++){
+    const x=v.getFloat64(50+i*16,true),y=v.getFloat64(58+i*16,true);
+    bounds.minX=Math.min(bounds.minX,x-r);bounds.minY=Math.min(bounds.minY,y-r);
+    bounds.maxX=Math.max(bounds.maxX,x+r);bounds.maxY=Math.max(bounds.maxY,y+r);
+  }
+  return bounds;
+}
 export class Renderer {
   constructor(canvas,bridge){
-    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.restoring=false;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.originX=0;this.originY=0;this.panX=0;this.panY=0;this.restoring=false;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
   }
   resize(){
     const viewport=this.canvas.parentElement,style=getComputedStyle(viewport);
     const width=Math.max(1,viewport.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight));
     const height=Math.max(1,viewport.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom));
-    const scale=fitScale(width,height,this.zoom),dpr=Math.min(devicePixelRatio||1,3);
-    const w=Math.max(width,PAGE_WIDTH*scale),h=Math.max(height,PAGE_HEIGHT*scale);
+    const bounds={minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT};
+    for(let i=0,n=this.bridge.displayCount();i<n;i++){
+      const packet=this.bridge.renderDisplay(i);if(packet)packetBounds(packet,bounds);
+    }
+    const scale=Math.max(.000001,Math.min(width/(bounds.maxX-bounds.minX),height/(bounds.maxY-bounds.minY)))*this.zoom;
+    const dpr=Math.min(devicePixelRatio||1,3),w=width,h=height;
+    const originX=-bounds.minX*scale+this.panX,originY=-bounds.minY*scale+this.panY;
     const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
     // Do not resize the backing buffer unless its size actually changes.
     // Canvas CSS dimensions and backing pixels use the same aspect ratio.
     this.canvas.style.width=w+"px";this.canvas.style.height=h+"px";
     const bw=Math.max(1,Math.round(w*density)),bh=Math.max(1,Math.round(h*density));
-    if(this.canvas.width===bw&&this.canvas.height===bh&&this.scale===scale&&this.dpr===density)return;
+    if(this.canvas.width===bw&&this.canvas.height===bh&&this.scale===scale&&this.dpr===density&&this.originX===originX&&this.originY===originY)return;
     this.canvas.width=bw;this.canvas.height=bh;
-    this.scale=scale;this.dpr=density;this.dirty=true;this.request();
+    this.scale=scale;this.dpr=density;this.originX=originX;this.originY=originY;this.dirty=true;this.request();
   }
   invalidate(){this.dirty=true;this.request();}
   request(){
@@ -54,12 +68,12 @@ export class Renderer {
     if(this.restoring)return;
     if(this.dirty){
       this.committed.width=canvas.width;this.committed.height=canvas.height;
-      const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,0,0);
+      const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
       for(let i=0,n=bridge.displayCount();i<n;i++)drawPacket(cache,bridge.renderDisplay(i),scale);
       this.dirty=false;
     }
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(this.committed,0,0);
-    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
     for(let i=0,n=bridge.remoteCount();i<n;i++){const remote=bridge.renderRemote(i);if(remote)drawPacket(ctx,remote,scale);}
     const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
     if(this.eraserCursor){

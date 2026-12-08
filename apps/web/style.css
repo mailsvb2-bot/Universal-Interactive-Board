@@ -69,3 +69,5 @@ button:disabled[aria-pressed="true"]{opacity:1}
 
 @media (max-width:760px){.quick-tools{flex-wrap:wrap;overflow-x:visible}.quick-tools label{font-size:.72rem}.quick-tools select{max-width:115px}.quick-tools button{min-height:32px}.tools{max-height:42dvh}}
 @media (max-height:500px){.tools{max-height:30dvh}.quick-tools{flex-wrap:nowrap;overflow-x:auto}}
+
+#board[data-mode="pan"]{cursor:grab}#board[data-mode="pan"]:active{cursor:grabbing}
