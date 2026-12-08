@@ -81,7 +81,7 @@ impl State {
                 }
                 Message::Update { stroke_id, .. } => seen.contains(stroke_id),
                 Message::Cancel { stroke_id, .. } => seen.remove(stroke_id),
-                Message::Stroke { stroke, .. } => {
+                Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => {
                     seen.remove(&stroke.id);
                     true
                 }
@@ -96,7 +96,7 @@ impl State {
                     sender.try_send(
                         if matches!(
                             &message,
-                            Message::Stroke { .. } | Message::Edit { .. } | Message::Page { .. }
+                            Message::Stroke { .. } | Message::Edit { .. } | Message::Page { .. } | Message::PageStroke { .. }
                         ) {
                             // A wakeup is not an operation: canonical replay still owns durable delivery.
                             Vec::new()
@@ -416,7 +416,8 @@ impl Gateway {
                                 | Message::Cancel { .. } => state.broadcast(grant.peer, &bytes),
                                 Message::Stroke { .. }
                                 | Message::Edit { .. }
-                                | Message::Page { .. } => {
+                                | Message::Page { .. }
+                                | Message::PageStroke { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }
                                 Message::DurableAck { .. } => {}

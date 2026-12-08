@@ -150,7 +150,8 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::Page { room, .. }
+            Message::PageStroke { room, .. }
+            | Message::Page { room, .. }
             | Message::Edit { room, .. }
             | Message::Stroke { room, .. }
             | Message::DurableAck { room, .. }
@@ -164,7 +165,7 @@ impl RoomRuntime {
         let committed_id = match &message {
             Message::Page { edit, .. } => Some(edit.id),
             Message::Edit { edit, .. } => Some(edit.id),
-            Message::Stroke { stroke, .. } => Some(stroke.id),
+            Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => Some(stroke.id),
             _ => None,
         };
         let completed = match &message {
@@ -172,7 +173,7 @@ impl RoomRuntime {
                 self.authorize(grant, true, now)?;
                 None
             }
-            Message::Stroke { stroke, .. } => {
+            Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => {
                 self.authorize(grant, true, now)?;
                 Some(stroke.id)
             }
@@ -354,7 +355,7 @@ impl RoomRuntime {
             } else if self.journal.board().edit(id).is_some() {
                 132
             } else {
-                50 + self
+                66 + self
                     .journal
                     .board()
                     .stroke(id)

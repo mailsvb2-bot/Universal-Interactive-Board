@@ -52,6 +52,16 @@ impl SyncSession {
                 room: self.room,
                 edit: *edit,
             }
+        } else if board.board().stroke_page(id) != crate::pages::FIRST_PAGE {
+            Message::PageStroke {
+                room: self.room,
+                page: board.board().stroke_page(id),
+                stroke: board
+                    .board()
+                    .stroke(id)
+                    .ok_or(SyncError::UnknownStroke)?
+                    .clone(),
+            }
         } else {
             Message::Stroke {
                 room: self.room,
@@ -93,6 +103,21 @@ impl SyncSession {
         message: Message,
     ) -> Result<Option<Vec<u8>>, SyncError> {
         match message {
+            Message::PageStroke { room, page, stroke } => {
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.peer_can_write {
+                    return Err(SyncError::ReadOnly);
+                }
+                let stroke_id = stroke.id;
+                board.commit_page_stroke(page, stroke).map_err(SyncError::Journal)?;
+                Ok(Some(
+                    Message::DurableAck { room, stroke_id }
+                        .encode()
+                        .map_err(SyncError::Codec)?,
+                ))
+            }
             Message::Page { room, edit } => {
                 if room != self.room {
                     return Err(SyncError::WrongRoom);

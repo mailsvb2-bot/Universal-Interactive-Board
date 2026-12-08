@@ -17,6 +17,11 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
+    PageStroke {
+        room: u128,
+        page: u128,
+        stroke: Stroke,
+    },
     Page {
         room: u128,
         edit: PageEdit,
@@ -52,6 +57,7 @@ pub enum Message {
 impl Message {
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         let (kind, room) = match self {
+            Self::PageStroke { room, .. } => (8, *room),
             Self::Page { room, .. } => (7, *room),
             Self::Edit { room, .. } => (6, *room),
             Self::Stroke { room, .. } => (1, *room),
@@ -66,6 +72,17 @@ impl Message {
         let mut bytes = vec![VERSION, kind];
         bytes.extend_from_slice(&room.to_le_bytes());
         match self {
+            Self::PageStroke { page, stroke, .. } => {
+                if *page == 0
+                    || stroke.id == 0
+                    || stroke.points.is_empty()
+                    || stroke.points.len() > MAX_POINTS
+                {
+                    return Err(CodecError::InvalidRecord);
+                }
+                bytes.extend_from_slice(&encode(stroke));
+                bytes.extend_from_slice(&page.to_le_bytes());
+            }
             Self::Page { edit, .. } => bytes.extend_from_slice(&encode_page(edit)?),
             Self::Edit { edit, .. } => bytes.extend_from_slice(&encode_edit(*edit)?),
             Self::Stroke { stroke, .. } | Self::Begin { stroke, .. } => {
@@ -104,7 +121,7 @@ impl Message {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        if bytes.len() < PREFIX || bytes.len() > PREFIX + MAX_RECORD {
+        if bytes.len() < PREFIX || bytes.len() > PREFIX + MAX_RECORD + 16 {
             return Err(CodecError::InvalidMessage);
         }
         if bytes[0] != VERSION {
@@ -116,6 +133,15 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
+            8 if payload.len() >= HEADER + 32 => {
+                let split = payload.len() - 16;
+                let page = u128::from_le_bytes(payload[split..].try_into().unwrap());
+                let stroke = decode(&payload[..split])?;
+                if page == 0 || stroke.id == 0 {
+                    return Err(CodecError::InvalidRecord);
+                }
+                Ok(Self::PageStroke { room, page, stroke })
+            }
             7 => Ok(Self::Page {
                 room,
                 edit: decode_page(payload)?,
