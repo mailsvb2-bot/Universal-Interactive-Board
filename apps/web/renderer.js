@@ -47,7 +47,9 @@ export class Renderer {
     const bounds=this.bounds;
     const scale=Math.max(.000001,Math.min(width/(bounds.maxX-bounds.minX),height/(bounds.maxY-bounds.minY)))*this.zoom;
     const dpr=Math.min(devicePixelRatio||1,3),w=width,h=height;
-    const originX=-bounds.minX*scale+this.panX,originY=-bounds.minY*scale+this.panY;
+    const originX=(width-(bounds.maxX-bounds.minX)*scale/this.zoom)/2-bounds.minX*scale+this.panX,originY=(height-(bounds.maxY-bounds.minY)*scale/this.zoom)/2-bounds.minY*scale+this.panY;
+    this.fitOffsetX=(width-(bounds.maxX-bounds.minX)*scale/this.zoom)/2;
+    this.fitOffsetY=(height-(bounds.maxY-bounds.minY)*scale/this.zoom)/2;
     const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
     // Do not resize the backing buffer unless its size actually changes.
     // Canvas CSS dimensions and backing pixels use the same aspect ratio.
@@ -63,8 +65,8 @@ export class Renderer {
     if(!Number.isFinite(x)||!Number.isFinite(y))return;
     this.panX=x;this.panY=y;
     // Keep the fitted coordinate system frozen during a pan gesture.
-    this.originX=-this.bounds.minX*this.scale+x;
-    this.originY=-this.bounds.minY*this.scale+y;
+    this.originX=this.fitOffsetX-this.bounds.minX*this.scale+x;
+    this.originY=this.fitOffsetY-this.bounds.minY*this.scale+y;
     this.dirty=true;this.request();
   }
   request(){

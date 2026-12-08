@@ -45,3 +45,14 @@ test("viewport bounds include off-page ink and pen width",async()=>{
   v.setFloat64(66,2000,true);v.setFloat64(74,1200,true);
   assert.deepEqual(packetBounds(packet,{minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT}),{minX:-105,minY:0,maxX:2005,maxY:1205});
 });
+
+test("initial replay publishes only after an empty replay with no pending writes",async()=>{
+  const transitions=[],sent=[];
+  const socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,1);
+  await c.message(socket,packet,c.generation);await c.message(socket,"replay-end",c.generation);
+  assert.deepEqual(transitions,[true]);await c.message(socket,"replay-end",c.generation);
+  assert.deepEqual(transitions,[true,false]);c.close();
+});
