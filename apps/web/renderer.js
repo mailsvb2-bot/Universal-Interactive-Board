@@ -22,14 +22,14 @@ export function fitScale(width,height,zoom=1){
 }
 export class Renderer {
   constructor(canvas,bridge){
-    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.restoring=false;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
   }
   resize(){
     const viewport=this.canvas.parentElement,style=getComputedStyle(viewport);
     const width=Math.max(1,viewport.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight));
     const height=Math.max(1,viewport.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom));
     const scale=fitScale(width,height,this.zoom),dpr=Math.min(devicePixelRatio||1,3);
-    const w=PAGE_WIDTH*scale,h=PAGE_HEIGHT*scale;
+    const w=Math.max(width,PAGE_WIDTH*scale),h=Math.max(height,PAGE_HEIGHT*scale);
     const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
     // Do not resize the backing buffer unless its size actually changes.
     // Canvas CSS dimensions and backing pixels use the same aspect ratio.
@@ -51,6 +51,7 @@ export class Renderer {
   }
   draw(){
     const {canvas,ctx,bridge,dpr,scale}=this;
+    if(this.restoring)return;
     if(this.dirty){
       this.committed.width=canvas.width;this.committed.height=canvas.height;
       const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,0,0);

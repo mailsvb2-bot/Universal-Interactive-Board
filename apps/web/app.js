@@ -305,7 +305,7 @@ try{
     finally{saving=false;updateEditControls();notifyWrites();}
   }
   function setMode(mode){
-    if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
+    if(active!==null||erasing||drag||connection.role==="viewer")return;
     editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
     report(mode==="segment"?"Ластик включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
   }
@@ -435,7 +435,7 @@ try{
       addEraserPoint(p);void flushEraser();return;
     }
     if(editMode){
-      selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,12/renderer.scale);renderer.selection=selected;renderer.request();
+      selected=bridge.selectObject(p.x/renderer.scale,p.y/renderer.scale,Math.min(1000,20/renderer.scale));renderer.selection=selected;renderer.request();
       if(selected){const state=bridge.objectState(selected);drag={pointer:e.pointerId,target:selected,state,start:p,last:p};canvas.setPointerCapture(e.pointerId);updateEditControls();report("Перетащите объект или используйте инструменты трансформации");}
       else report("Объект не найден");
       updateEditControls();
