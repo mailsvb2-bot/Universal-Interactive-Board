@@ -19,7 +19,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
   wasm:
-    runs-on: ubuntu-latest
+    # Playwright 1.56 supports Ubuntu 24.04; keep the browser gate mandatory.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
