@@ -18,6 +18,10 @@ pub enum Tool {
     Line,
     Rectangle,
     Ellipse,
+    Triangle,
+    Diamond,
+    Circle,
+    Square,
 }
 
 impl TryFrom<u32> for Device {
@@ -40,6 +44,10 @@ impl TryFrom<u32> for Tool {
             2 => Ok(Self::Line),
             3 => Ok(Self::Rectangle),
             4 => Ok(Self::Ellipse),
+            5 => Ok(Self::Triangle),
+            6 => Ok(Self::Diamond),
+            7 => Ok(Self::Circle),
+            8 => Ok(Self::Square),
             _ => Err(()),
         }
     }
@@ -116,10 +124,15 @@ impl InputProfile {
         let Some(&first) = stroke.points.first() else {
             return;
         };
-        let last = *stroke.points.last().unwrap();
+        let mut last = *stroke.points.last().unwrap();
+        if matches!(self.tool, Tool::Circle | Tool::Square) {
+            let side = (last.x - first.x).abs().max((last.y - first.y).abs());
+            last.x = first.x + side.copysign(last.x - first.x);
+            last.y = first.y + side.copysign(last.y - first.y);
+        }
         stroke.points = match self.tool {
             Tool::Line => vec![first, last],
-            Tool::Rectangle => vec![
+            Tool::Rectangle | Tool::Square => vec![
                 first,
                 Point {
                     x: last.x,
@@ -132,7 +145,39 @@ impl InputProfile {
                 },
                 first,
             ],
-            Tool::Ellipse => {
+            Tool::Triangle => {
+                let top = first.y.min(last.y);
+                let bottom = first.y.max(last.y);
+                let apex = Point {
+                    x: (first.x + last.x) * 0.5,
+                    y: top,
+                };
+                vec![
+                    apex,
+                    Point {
+                        x: last.x,
+                        y: bottom,
+                    },
+                    Point {
+                        x: first.x,
+                        y: bottom,
+                    },
+                    apex,
+                ]
+            }
+            Tool::Diamond => {
+                let cx = (first.x + last.x) * 0.5;
+                let cy = (first.y + last.y) * 0.5;
+                let top = Point { x: cx, y: first.y };
+                vec![
+                    top,
+                    Point { x: last.x, y: cy },
+                    Point { x: cx, y: last.y },
+                    Point { x: first.x, y: cy },
+                    top,
+                ]
+            }
+            Tool::Ellipse | Tool::Circle => {
                 let cx = (first.x + last.x) * 0.5;
                 let cy = (first.y + last.y) * 0.5;
                 let rx = (last.x - first.x).abs() * 0.5;
