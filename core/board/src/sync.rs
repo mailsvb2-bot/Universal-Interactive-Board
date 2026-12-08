@@ -111,7 +111,9 @@ impl SyncSession {
                     return Err(SyncError::ReadOnly);
                 }
                 let stroke_id = stroke.id;
-                board.commit_page_stroke(page, stroke).map_err(SyncError::Journal)?;
+                board
+                    .commit_page_stroke(page, stroke)
+                    .map_err(SyncError::Journal)?;
                 Ok(Some(
                     Message::DurableAck { room, stroke_id }
                         .encode()

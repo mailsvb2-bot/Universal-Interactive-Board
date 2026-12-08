@@ -96,7 +96,10 @@ impl State {
                     sender.try_send(
                         if matches!(
                             &message,
-                            Message::Stroke { .. } | Message::Edit { .. } | Message::Page { .. } | Message::PageStroke { .. }
+                            Message::Stroke { .. }
+                                | Message::Edit { .. }
+                                | Message::Page { .. }
+                                | Message::PageStroke { .. }
                         ) {
                             // A wakeup is not an operation: canonical replay still owns durable delivery.
                             Vec::new()

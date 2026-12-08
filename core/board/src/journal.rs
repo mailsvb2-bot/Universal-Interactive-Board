@@ -101,9 +101,12 @@ impl JournaledBoard {
                         return Err(JournalError::InvalidRecord);
                     }
                     let page = u128::from_le_bytes(payload[split + 3..].try_into().unwrap());
-                    let stroke = decode(&payload[..split]).map_err(|_| JournalError::InvalidRecord)?;
+                    let stroke =
+                        decode(&payload[..split]).map_err(|_| JournalError::InvalidRecord)?;
                     let entry = (stroke.id, 66 + stroke.points.len() * 16);
-                    if board.apply_page_stroke(page, stroke).map_err(JournalError::Document)?
+                    if board
+                        .apply_page_stroke(page, stroke)
+                        .map_err(JournalError::Document)?
                         == Outcome::Applied
                     {
                         operations.push(entry);
@@ -122,7 +125,9 @@ impl JournaledBoard {
                 } else {
                     let stroke = decode(&payload).map_err(|_| JournalError::InvalidRecord)?;
                     let entry = (stroke.id, 50 + stroke.points.len() * 16);
-                    if board.apply_page_stroke(crate::pages::FIRST_PAGE, stroke).map_err(JournalError::Document)?
+                    if board
+                        .apply_page_stroke(crate::pages::FIRST_PAGE, stroke)
+                        .map_err(JournalError::Document)?
                         == Outcome::Applied
                     {
                         operations.push(entry);
