@@ -20,6 +20,11 @@ export const PAGE_WIDTH=1600,PAGE_HEIGHT=900;
 export function fitScale(width,height,zoom=1){
   return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
 }
+export function landscapeBounds(bounds){
+  const width=bounds.maxX-bounds.minX,height=bounds.maxY-bounds.minY;
+  const targetWidth=Math.max(width,height*PAGE_WIDTH/PAGE_HEIGHT),targetHeight=Math.max(height,width*PAGE_HEIGHT/PAGE_WIDTH);
+  return {minX:bounds.minX-(targetWidth-width)/2,maxX:bounds.maxX+(targetWidth-width)/2,minY:bounds.minY-(targetHeight-height)/2,maxY:bounds.maxY+(targetHeight-height)/2};
+}
 export function packetBounds(packet,bounds){
   const v=new DataView(packet),n=v.getUint32(46,true),r=v.getFloat64(38,true)/2;
   for(let i=0;i<n;i++){
@@ -42,12 +47,14 @@ export class Renderer {
       for(let i=0,n=this.bridge.displayCount();i<n;i++){
         const packet=this.bridge.renderDisplay(i);if(packet)packetBounds(packet,bounds);
       }
-      this.bounds=bounds;this.boundsDirty=false;
+      this.bounds=landscapeBounds(bounds);this.boundsDirty=false;
     }
     const bounds=this.bounds;
     const scale=Math.max(.000001,Math.min(width/(bounds.maxX-bounds.minX),height/(bounds.maxY-bounds.minY)))*this.zoom;
     const dpr=Math.min(devicePixelRatio||1,3),w=width,h=height;
-    const originX=-bounds.minX*scale+this.panX,originY=-bounds.minY*scale+this.panY;
+    const originX=(width-(bounds.maxX-bounds.minX)*scale/this.zoom)/2-bounds.minX*scale+this.panX,originY=(height-(bounds.maxY-bounds.minY)*scale/this.zoom)/2-bounds.minY*scale+this.panY;
+    this.fitOffsetX=(width-(bounds.maxX-bounds.minX)*scale/this.zoom)/2;
+    this.fitOffsetY=(height-(bounds.maxY-bounds.minY)*scale/this.zoom)/2;
     const density=Math.min(dpr,8192/Math.max(w,h),Math.sqrt(24000000/(w*h)));
     // Do not resize the backing buffer unless its size actually changes.
     // Canvas CSS dimensions and backing pixels use the same aspect ratio.
@@ -63,8 +70,8 @@ export class Renderer {
     if(!Number.isFinite(x)||!Number.isFinite(y))return;
     this.panX=x;this.panY=y;
     // Keep the fitted coordinate system frozen during a pan gesture.
-    this.originX=-this.bounds.minX*this.scale+x;
-    this.originY=-this.bounds.minY*this.scale+y;
+    this.originX=this.fitOffsetX-this.bounds.minX*this.scale+x;
+    this.originY=this.fitOffsetY-this.bounds.minY*this.scale+y;
     this.dirty=true;this.request();
   }
   request(){
@@ -81,7 +88,9 @@ export class Renderer {
     if(this.restoring)return;
     if(this.dirty){
       this.committed.width=canvas.width;this.committed.height=canvas.height;
-      const cache=this.committed.getContext("2d");cache.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
+      const cache=this.committed.getContext("2d");cache.setTransform(1,0,0,1,0,0);cache.fillStyle="#e2e8f0";cache.fillRect(0,0,canvas.width,canvas.height);
+      cache.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
+      cache.fillStyle="#fff";const b=this.bounds;cache.fillRect(b.minX*scale,b.minY*scale,(b.maxX-b.minX)*scale,(b.maxY-b.minY)*scale);
       for(let i=0,n=bridge.displayCount();i<n;i++)drawPacket(cache,bridge.renderDisplay(i),scale);
       this.dirty=false;
     }
