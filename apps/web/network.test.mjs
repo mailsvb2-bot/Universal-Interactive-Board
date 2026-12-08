@@ -36,3 +36,12 @@ test("a durable change immediately requests replay, including changes during rep
   assert.deepEqual(sent,["replay","replay","replay"]);
   c.close();
 });
+
+test("viewport bounds include off-page ink and pen width",async()=>{
+  const {packetBounds,PAGE_WIDTH,PAGE_HEIGHT}=await import("./renderer.js");
+  const packet=new ArrayBuffer(82),v=new DataView(packet);
+  v.setUint32(46,2,true);v.setFloat64(38,10,true);
+  v.setFloat64(50,-100,true);v.setFloat64(58,20,true);
+  v.setFloat64(66,2000,true);v.setFloat64(74,1200,true);
+  assert.deepEqual(packetBounds(packet,{minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT}),{minX:-105,minY:0,maxX:2005,maxY:1205});
+});

@@ -115,7 +115,7 @@ try{
   }
   let creating=null;
   async function createBoard(){
-    if(active!==null||saving||importing||erasing||drag)throw new Error("Сначала завершите редактирование");
+    if(active!==null||saving||importing||erasing||drag||replayingHistory)throw new Error("Сначала завершите редактирование");
     if(!connection.stopped)throw new Error("Сначала отключитесь от текущей доски");
     importing=true;updateEditControls();
     let nextDb=null;
@@ -243,14 +243,14 @@ try{
   const historyLimit=4096;
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    const busy=active!==null||Boolean(erasing)||Boolean(drag),readonly=connection.role==="viewer";
+    const busy=active!==null||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=connection.role==="viewer";
     for(const id of ["segment-mode","select-mode","draw-mode","tool"])if(el(id).disabled!==readonly)el(id).disabled=readonly;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
     el("undo-edit").disabled=busy||readonly||!history.undo.length;
     el("redo-edit").disabled=busy||readonly||!history.redo.length;
-    canvas.dataset.mode=readonly?"viewer":editMode??"draw";
+    canvas.dataset.mode=editMode==="pan"?"pan":readonly?"viewer":editMode??"draw";
     el("pan-mode").setAttribute("aria-pressed",String(editMode==="pan"));
     el("draw-mode").setAttribute("aria-pressed",String(editMode===null));
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
@@ -307,19 +307,17 @@ try{
     finally{saving=false;updateEditControls();notifyWrites();}
   }
   function setMode(mode){
-    if(active!==null||erasing||drag||replayingHistory||connection.role==="viewer")return;
+    if(active!==null||erasing||drag||replayingHistory||panPointer||(connection.role==="viewer"&&mode!=="pan"))return;
     editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
     report(mode==="segment"?"Ластик включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
   }
   for(const [id,mode] of [["segment-mode","segment"],["select-mode","select"]])el(id).onclick=()=>setMode(editMode===mode?null:mode);
   let panPointer=null;
   el("pan-mode").onclick=()=>setMode(editMode==="pan"?null:"pan");
-  el("fit-board").onclick=()=>{if(active!==null||erasing||drag||panPointer)return;renderer.panX=renderer.panY=0;renderer.zoom=1;el("zoom").value="1";renderer.resize();};
+  el("fit-board").onclick=()=>{if(active!==null||erasing||drag||panPointer)return;el("zoom").value="1";renderer.fit();};
   canvas.addEventListener("pointermove",e=>{
     if(panPointer?.id!==e.pointerId)return;
-    renderer.panX=panPointer.x+e.clientX-panPointer.startX;
-    renderer.panY=panPointer.y+e.clientY-panPointer.startY;
-    renderer.resize();
+    renderer.pan(panPointer.x+e.clientX-panPointer.startX,panPointer.y+e.clientY-panPointer.startY);
   });
   for(const name of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(name,e=>{if(panPointer?.id===e.pointerId)panPointer=null;});
   el("draw-mode").onclick=()=>setMode(null);
@@ -451,7 +449,7 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(editMode==="pan"){if(!panPointer&&e.isPrimary){panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:e.clientX,startY:e.clientY};canvas.setPointerCapture(e.pointerId);}return;}
+    if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:e.clientX,startY:e.clientY};canvas.setPointerCapture(e.pointerId);}return;}
     if(replayingHistory)return;
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
     e.preventDefault();const p=pos(e);
@@ -504,7 +502,7 @@ try{
   canvas.addEventListener("pointercancel",e=>{if(e.pointerId===active)cancel();});
   canvas.addEventListener("lostpointercapture",e=>{if(e.pointerId===active&&!saving&&!failed)cancel();});
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
-  el("zoom").onchange=()=>{if(active!==null||erasing||drag)return;renderer.zoom=Number(el("zoom").value);renderer.resize();};
+  el("zoom").onchange=()=>{if(active!==null||erasing||drag||panPointer)return;renderer.zoom=Number(el("zoom").value);renderer.resize();};
   el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();report(renderer.low?"Экономия энергии включена":"Обычный режим энергии");};
   if(boardId&&fragment){
     try{
