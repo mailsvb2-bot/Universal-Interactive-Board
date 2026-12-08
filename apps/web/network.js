@@ -13,7 +13,7 @@ export class RoomConnection {
     this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
-    this.stopped=true;this.low=false;this.synchronizing=false;
+    this.stopped=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;
   }
   connect(token,{preserveRole=false}={}){
@@ -158,7 +158,7 @@ export class RoomConnection {
       this.tick(generation);
     },this.low?1000:Math.min(1000,100*2**this.idlePolls));
   }
-  setLowPower(low){this.low=Boolean(low);}
+  setResourceBudget(budget){if(!Number.isInteger(budget.replayPackets)||budget.replayPackets<1||budget.replayPackets>64)throw new Error("Invalid resource budget");this.replayPackets=budget.replayPackets;this.low=budget.renderFps<60;}
   sendPreview(packet){
     const ws=this.ws;
     if(!this.paired||!this.editor||!ws||ws.readyState!==1||ws.bufferedAmount>300000)return false;
@@ -175,7 +175,7 @@ export class RoomConnection {
         if(this.ws!==ws||!this.paired)return;
         const packet=packets[this.cursor],key=id(packet);
         if(this.confirmed.has(key)||this.pending.has(key)){this.cursor++;continue;}
-        if(this.pending.size>=16||ws.bufferedAmount>300000)break;
+        if(this.pending.size>=this.replayPackets||ws.bufferedAmount>300000)break;
         if(!this.pending.size)this.ackDeadline=Date.now()+15000;
         this.pending.set(key,packet);ws.send(packet);this.cursor++;
       }

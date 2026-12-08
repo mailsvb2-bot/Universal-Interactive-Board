@@ -1,5 +1,6 @@
 export class BoardBridge {
   constructor(wasm){this.w=wasm;}
+  configureResources(low){if(this.w.configure_resources(low?1:0)!==0)throw new Error("Resource profile rejected");return {renderFps:this.w.resource_render_fps(),replayPackets:this.w.resource_replay_packets()};}
   static async load(){
     const response=await fetch("./uib_web.wasm");
     if(!response.ok)throw new Error("WASM unavailable");

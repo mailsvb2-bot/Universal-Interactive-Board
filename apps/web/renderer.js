@@ -39,7 +39,7 @@ export function packetBounds(packet,bounds){
 }
 export class Renderer {
   constructor(canvas,bridge){
-    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.originX=0;this.originY=0;this.panX=0;this.panY=0;this.bounds=Object.freeze({minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT});this.restoring=false;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.originX=0;this.originY=0;this.panX=0;this.panY=0;this.bounds=Object.freeze({minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT});this.restoring=false;this.renderFps=60;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
   }
   resize(){
     const viewport=this.canvas.parentElement,style=getComputedStyle(viewport);
@@ -74,7 +74,7 @@ export class Renderer {
     if(this.pending)return;
     this.pending=true;
     const run=now=>{
-      if(this.low&&now-this.last<33){requestAnimationFrame(run);return;}
+      if(this.renderFps<60&&now-this.last<1000/this.renderFps){requestAnimationFrame(run);return;}
       this.pending=false;this.last=now;this.draw();
     };
     requestAnimationFrame(run);

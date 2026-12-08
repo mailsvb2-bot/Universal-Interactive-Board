@@ -7,6 +7,7 @@ use uib_board::input_profile::{Calibration, Device, InputProfile, Tool};
 use uib_board::pages::{PageEdit, FIRST_PAGE};
 use uib_board::preview::Previews;
 use uib_board::protocol::Message;
+use uib_board::resource::{Governor, Profile, Thermal};
 use uib_board::{Board, Point, Stroke};
 
 const MAX_BUFFER: usize = 300_000;
@@ -14,6 +15,7 @@ const MAX_BUFFER: usize = 300_000;
 #[derive(Default)]
 struct State {
     board: Board,
+    governor: Governor,
     page: u128,
     input: InputEngine,
     staged: Option<(u64, Stroke)>,
@@ -31,6 +33,28 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// The browser supplies an explicit user profile; no invented thermal sensor.
+#[no_mangle]
+pub extern "C" fn configure_resources(low: u32) -> i32 {
+    let profile = match low {
+        0 => Profile::Balanced,
+        1 => Profile::UltraLowPower,
+        _ => return -1,
+    };
+    STATE.with_borrow_mut(|state| state.governor.configure(profile, Thermal::Unknown));
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn resource_render_fps() -> u32 {
+    STATE.with_borrow(|state| u32::from(state.governor.budget().render_fps))
+}
+
+#[no_mangle]
+pub extern "C" fn resource_replay_packets() -> u32 {
+    STATE.with_borrow(|state| state.governor.budget().replay_packets as u32)
 }
 
 fn sample(pointer: u32, x: f64, y: f64, time: f64) -> Option<Sample> {

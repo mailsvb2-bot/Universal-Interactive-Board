@@ -610,7 +610,9 @@ try{
   canvas.addEventListener("lostpointercapture",e=>{if(e.pointerId===active&&!saving&&!failed)cancel();});
   el("retry").onclick=()=>void save();el("cancel").onclick=cancel;
   el("zoom").onchange=()=>{if(active!==null||erasing||drag||panPointer)return;renderer.zoom=Number(el("zoom").value);renderer.resize();};
-  el("low").onchange=()=>{renderer.low=el("low").checked;connection.setLowPower(renderer.low);renderer.request();report(renderer.low?"Экономия энергии включена":"Обычный режим энергии");};
+  const applyResourceProfile=()=>{const low=el("low").checked,budget=bridge.configureResources(low);renderer.renderFps=budget.renderFps;connection.setResourceBudget(budget);renderer.request();};
+  applyResourceProfile();
+  el("low").onchange=()=>{applyResourceProfile();report(el("low").checked?"Экономия энергии включена":"Обычный режим энергии");};
   if(boardId&&fragment){
     try{
       connection.connect(await transportToken("join",fragment),{preserveRole:true});
