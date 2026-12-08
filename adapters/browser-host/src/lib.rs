@@ -75,17 +75,17 @@ impl State {
         };
         for (&peer, (_, sender, seen)) in &mut self.subscribers {
             let deliver = match &message {
-                Message::Begin { stroke, .. } => {
+                Message::Begin { stroke, .. } | Message::PageBegin { stroke, .. } => {
                     seen.insert(stroke.id);
                     true
                 }
                 Message::Update { stroke_id, .. } => seen.contains(stroke_id),
                 Message::Cancel { stroke_id, .. } => seen.remove(stroke_id),
-                Message::Stroke { stroke, .. } => {
+                Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => {
                     seen.remove(&stroke.id);
                     true
                 }
-                Message::Edit { .. } => true,
+                Message::Page { .. } | Message::Edit { .. } => true,
                 _ => false,
             };
             if !deliver {
@@ -94,7 +94,13 @@ impl State {
             if peer != source
                 && matches!(
                     sender.try_send(
-                        if matches!(&message, Message::Stroke { .. } | Message::Edit { .. }) {
+                        if matches!(
+                            &message,
+                            Message::Stroke { .. }
+                                | Message::Edit { .. }
+                                | Message::Page { .. }
+                                | Message::PageStroke { .. }
+                        ) {
                             // A wakeup is not an operation: canonical replay still owns durable delivery.
                             Vec::new()
                         } else {
@@ -409,9 +415,13 @@ impl Gateway {
                             // continues to use the journal and replay/ACK path.
                             match Message::decode(&bytes).map_err(|_| Error::Protocol)? {
                                 Message::Begin { .. }
+                                | Message::PageBegin { .. }
                                 | Message::Update { .. }
                                 | Message::Cancel { .. } => state.broadcast(grant.peer, &bytes),
-                                Message::Stroke { .. } | Message::Edit { .. } => {
+                                Message::Stroke { .. }
+                                | Message::Edit { .. }
+                                | Message::Page { .. }
+                                | Message::PageStroke { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }
                                 Message::DurableAck { .. } => {}

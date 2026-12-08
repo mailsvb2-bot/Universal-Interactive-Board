@@ -150,7 +150,10 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::Edit { room, .. }
+            Message::PageBegin { room, .. }
+            | Message::PageStroke { room, .. }
+            | Message::Page { room, .. }
+            | Message::Edit { room, .. }
             | Message::Stroke { room, .. }
             | Message::DurableAck { room, .. }
             | Message::Begin { room, .. }
@@ -161,20 +164,25 @@ impl RoomRuntime {
             return Err(RuntimeError::Sync(SyncError::WrongRoom));
         }
         let committed_id = match &message {
+            Message::Page { edit, .. } => Some(edit.id),
             Message::Edit { edit, .. } => Some(edit.id),
-            Message::Stroke { stroke, .. } => Some(stroke.id),
+            Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => Some(stroke.id),
             _ => None,
         };
         let completed = match &message {
-            Message::Edit { .. } => {
+            Message::Page { .. } | Message::Edit { .. } => {
                 self.authorize(grant, true, now)?;
                 None
             }
-            Message::Stroke { stroke, .. } => {
+            Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => {
                 self.authorize(grant, true, now)?;
                 Some(stroke.id)
             }
             Message::DurableAck { .. } => None,
+            Message::PageBegin { page, stroke, .. } => {
+                self.begin_page_preview(grant, *page, stroke.clone(), now)?;
+                return Ok(None);
+            }
             Message::Begin { stroke, .. } => {
                 self.begin_preview(grant, stroke.clone(), now)?;
                 return Ok(None);
@@ -280,6 +288,16 @@ impl RoomRuntime {
         stroke: Stroke,
         now: u64,
     ) -> Result<(), RuntimeError> {
+        self.begin_page_preview(grant, crate::pages::FIRST_PAGE, stroke, now)
+    }
+
+    pub fn begin_page_preview(
+        &mut self,
+        grant: Grant,
+        page: u128,
+        stroke: Stroke,
+        now: u64,
+    ) -> Result<(), RuntimeError> {
         self.authorize(grant, true, now)?;
         if self.journal.board().stroke(stroke.id).is_some() {
             return Err(RuntimeError::Preview(PreviewError::Conflict));
@@ -288,7 +306,7 @@ impl RoomRuntime {
             return Err(RuntimeError::Preview(PreviewError::Capacity));
         }
         self.previews
-            .begin(grant.peer, stroke)
+            .begin_page(grant.peer, page, stroke)
             .map_err(RuntimeError::Preview)
     }
 
@@ -347,10 +365,12 @@ impl RoomRuntime {
         let mut bytes = 0;
         let mut packets = Vec::new();
         for id in ids {
-            let size = if self.journal.board().edit(id).is_some() {
+            let size = if self.journal.board().pages().operation(id).is_some() {
+                275
+            } else if self.journal.board().edit(id).is_some() {
                 132
             } else {
-                50 + self
+                66 + self
                     .journal
                     .board()
                     .stroke(id)

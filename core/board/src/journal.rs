@@ -1,7 +1,10 @@
 //! Local single-owner journal. A successful commit is acknowledged only after sync_all.
 //! Incomplete tails are reported and retained until explicit recovery approval.
 use crate::edit::Edit;
-use crate::protocol::{decode, decode_edit, encode, encode_edit, HEADER, MAX_RECORD};
+use crate::pages::PageEdit;
+use crate::protocol::{
+    decode, decode_edit, decode_page, encode, encode_edit, encode_page, HEADER, MAX_RECORD,
+};
 use crate::{ApplyError, Board, Outcome, Stroke};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -80,7 +83,7 @@ impl JournaledBoard {
                 file.read_exact(&mut header)?;
                 let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
                 let checksum = u32::from_le_bytes(header[4..].try_into().unwrap());
-                if !(HEADER..=MAX_RECORD).contains(&len) {
+                if !(HEADER..=MAX_RECORD + 19).contains(&len) {
                     return Err(JournalError::InvalidRecord);
                 }
                 if len as u64 > remaining - 8 {
@@ -92,7 +95,29 @@ impl JournaledBoard {
                 if crc32(&payload) != checksum {
                     return Err(JournalError::InvalidRecord);
                 }
-                if matches!(payload.len(), 57 | 77 | 82 | 114) {
+                if payload.len() >= HEADER + 35 && payload.len() % 16 == 3 {
+                    let split = payload.len() - 19;
+                    if payload[split..split + 3] != [8, 0, 0] {
+                        return Err(JournalError::InvalidRecord);
+                    }
+                    let page = u128::from_le_bytes(payload[split + 3..].try_into().unwrap());
+                    let stroke =
+                        decode(&payload[..split]).map_err(|_| JournalError::InvalidRecord)?;
+                    let entry = (stroke.id, 66 + stroke.points.len() * 16);
+                    if board
+                        .apply_page_stroke(page, stroke)
+                        .map_err(JournalError::Document)?
+                        == Outcome::Applied
+                    {
+                        operations.push(entry);
+                    }
+                } else if payload.len() == 257 {
+                    let edit = decode_page(&payload).map_err(|_| JournalError::InvalidRecord)?;
+                    let id = edit.id;
+                    if board.apply_page(edit).map_err(JournalError::Document)? == Outcome::Applied {
+                        operations.push((id, 275));
+                    }
+                } else if matches!(payload.len(), 57 | 77 | 82 | 114) {
                     let edit = decode_edit(&payload).map_err(|_| JournalError::InvalidRecord)?;
                     if board.apply_edit(edit).map_err(JournalError::Document)? == Outcome::Applied {
                         operations.push((edit.id, 132));
@@ -100,7 +125,9 @@ impl JournaledBoard {
                 } else {
                     let stroke = decode(&payload).map_err(|_| JournalError::InvalidRecord)?;
                     let entry = (stroke.id, 50 + stroke.points.len() * 16);
-                    if board.apply_stroke(stroke).map_err(JournalError::Document)?
+                    if board
+                        .apply_page_stroke(crate::pages::FIRST_PAGE, stroke)
+                        .map_err(JournalError::Document)?
                         == Outcome::Applied
                     {
                         operations.push(entry);
@@ -137,7 +164,7 @@ impl JournaledBoard {
         }
         if self
             .board
-            .validate_stroke(&stroke)
+            .validate_page_stroke(crate::pages::FIRST_PAGE, &stroke)
             .map_err(JournalError::Document)?
             == Outcome::Duplicate
         {
@@ -172,6 +199,57 @@ impl JournaledBoard {
         self.operations.push((edit.id, 132));
         Ok(outcome)
     }
+    pub fn commit_page_stroke(
+        &mut self,
+        page: u128,
+        stroke: Stroke,
+    ) -> Result<Outcome, JournalError> {
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        if self
+            .board
+            .validate_page_stroke(page, &stroke)
+            .map_err(JournalError::Document)?
+            == Outcome::Duplicate
+        {
+            return Ok(Outcome::Duplicate);
+        }
+        let mut payload = encode(&stroke);
+        payload.extend_from_slice(&[8, 0, 0]);
+        payload.extend_from_slice(&page.to_le_bytes());
+        self.append_record(&payload)?;
+        let entry = (stroke.id, 66 + stroke.points.len() * 16);
+        let outcome = self
+            .board
+            .apply_page_stroke(page, stroke)
+            .map_err(JournalError::Document)?;
+        self.operations.push(entry);
+        Ok(outcome)
+    }
+
+    pub fn commit_page(&mut self, edit: PageEdit) -> Result<Outcome, JournalError> {
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        if self
+            .board
+            .validate_page(&edit)
+            .map_err(JournalError::Document)?
+            == Outcome::Duplicate
+        {
+            return Ok(Outcome::Duplicate);
+        }
+        self.append_record(&encode_page(&edit).map_err(|_| JournalError::InvalidRecord)?)?;
+        let id = edit.id;
+        let outcome = self
+            .board
+            .apply_page(edit)
+            .map_err(JournalError::Document)?;
+        self.operations.push((id, 275));
+        Ok(outcome)
+    }
+
     fn append_record(&mut self, payload: &[u8]) -> Result<(), JournalError> {
         let size = 8 + payload.len() as u64;
         if self.bytes + size > MAX_FILE {

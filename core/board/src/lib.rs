@@ -10,6 +10,7 @@ pub mod input;
 pub mod input_profile;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod journal;
+pub mod pages;
 pub mod preview;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,6 +58,9 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct Board {
+    pages: pages::Pages,
+    stroke_pages: BTreeMap<u128, u128>,
+    active_page: Option<u128>,
     strokes: BTreeMap<u128, Stroke>,
     total_points: usize,
     max_clock: u64,
@@ -70,6 +74,58 @@ pub struct Board {
 }
 
 impl Board {
+    pub fn pages(&self) -> &pages::Pages {
+        &self.pages
+    }
+
+    pub fn validate_page(&self, edit: &pages::PageEdit) -> Result<Outcome, ApplyError> {
+        if self.strokes.contains_key(&edit.id) || self.edits.contains_key(&edit.id) {
+            return Err(ApplyError::ConflictingId);
+        }
+        self.pages.validate(edit)
+    }
+
+    pub fn apply_page(&mut self, edit: pages::PageEdit) -> Result<Outcome, ApplyError> {
+        self.validate_page(&edit)?;
+        self.pages.apply(edit)
+    }
+
+    pub fn set_active_page(&mut self, page: Option<u128>) {
+        self.active_page = page;
+    }
+
+    pub fn stroke_page(&self, id: u128) -> u128 {
+        self.stroke_pages
+            .get(&id)
+            .copied()
+            .unwrap_or(pages::FIRST_PAGE)
+    }
+
+    pub fn on_active_page(&self, id: u128) -> bool {
+        self.active_page
+            .is_none_or(|page| self.stroke_page(id) == page)
+    }
+
+    pub fn validate_page_stroke(&self, page: u128, stroke: &Stroke) -> Result<Outcome, ApplyError> {
+        if page == 0 {
+            return Err(ApplyError::InvalidStroke);
+        }
+        let outcome = self.validate_stroke(stroke)?;
+        if outcome == Outcome::Duplicate && self.stroke_page(stroke.id) != page {
+            return Err(ApplyError::ConflictingId);
+        }
+        Ok(outcome)
+    }
+
+    pub fn apply_page_stroke(&mut self, page: u128, stroke: Stroke) -> Result<Outcome, ApplyError> {
+        let outcome = self.validate_page_stroke(page, &stroke)?;
+        if outcome == Outcome::Duplicate {
+            return Ok(outcome);
+        }
+        self.stroke_pages.insert(stroke.id, page);
+        self.apply_stroke(stroke)
+    }
+
     pub fn validate_stroke(&self, stroke: &Stroke) -> Result<Outcome, ApplyError> {
         if stroke.id == 0
             || stroke.points.is_empty()
@@ -85,7 +141,7 @@ impl Board {
         {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.edits.contains_key(&stroke.id) {
+        if self.edits.contains_key(&stroke.id) || self.pages.operation(stroke.id).is_some() {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.strokes.get(&stroke.id) {
@@ -119,7 +175,9 @@ impl Board {
     }
 
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
-        self.projected.values()
+        self.projected
+            .values()
+            .filter(|stroke| self.on_active_page(stroke.id))
     }
     pub fn base_strokes(&self) -> impl Iterator<Item = &Stroke> {
         self.strokes.values()
@@ -138,6 +196,9 @@ impl Board {
         radius: f64,
     ) -> impl Iterator<Item = &Stroke> {
         self.bounds.iter().filter_map(move |(id, (a, b))| {
+            if !self.on_active_page(*id) {
+                return None;
+            }
             let stroke = self.geometry.get(id)?;
             let margin = radius + stroke.width * 0.5;
             (a.x <= high.x + margin
@@ -158,7 +219,7 @@ impl Board {
         if !op.valid() {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.strokes.contains_key(&op.id) {
+        if self.strokes.contains_key(&op.id) || self.pages.operation(op.id).is_some() {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.edits.get(&op.id) {
@@ -345,6 +406,9 @@ impl Board {
         let mut output = Vec::new();
         let mut previous = None;
         for (&(_, id, _), fragment) in &self.projected {
+            if !self.on_active_page(id) {
+                continue;
+            }
             let touched = hits
                 .binary_search_by_key(&id, |(target, _)| *target)
                 .is_ok();

@@ -4,6 +4,7 @@ use uib_board::coordinates::Viewport;
 use uib_board::ink::InkProfile;
 use uib_board::input::{InputEngine, Sample};
 use uib_board::input_profile::{Calibration, Device, InputProfile, Tool};
+use uib_board::pages::{PageEdit, FIRST_PAGE};
 use uib_board::preview::Previews;
 use uib_board::protocol::Message;
 use uib_board::{Board, Point, Stroke};
@@ -13,6 +14,7 @@ const MAX_BUFFER: usize = 300_000;
 #[derive(Default)]
 struct State {
     board: Board,
+    page: u128,
     input: InputEngine,
     staged: Option<(u64, Stroke)>,
     buffer: Vec<u8>,
@@ -141,14 +143,23 @@ pub extern "C" fn prepare(pointer: u32, smoothing: f64) -> i32 {
         let Ok(stroke) = state.input.prepare(u64::from(pointer), profile) else {
             return -1;
         };
-        if state.board.validate_stroke(&stroke).is_err() {
+        let page = state.page.max(FIRST_PAGE);
+        if state.board.validate_page_stroke(page, &stroke).is_err() {
             return -1;
         }
-        let Ok(packet) = (Message::Stroke {
-            room: 1,
-            stroke: stroke.clone(),
-        })
-        .encode() else {
+        let message = if page == FIRST_PAGE {
+            Message::Stroke {
+                room: 1,
+                stroke: stroke.clone(),
+            }
+        } else {
+            Message::PageStroke {
+                room: 1,
+                page,
+                stroke: stroke.clone(),
+            }
+        };
+        let Ok(packet) = message.encode() else {
             return -1;
         };
         state.buffer = packet;
@@ -169,7 +180,11 @@ pub extern "C" fn confirm() -> i32 {
         let Some((pointer, stroke)) = state.staged.take() else {
             return -1;
         };
-        if state.board.apply_stroke(stroke).is_err() {
+        if state
+            .board
+            .apply_page_stroke(state.page.max(FIRST_PAGE), stroke)
+            .is_err()
+        {
             return -1;
         }
         if state.input.cancel(pointer).is_ok() {
@@ -213,6 +228,27 @@ pub extern "C" fn restore() -> i32 {
             return -1;
         }
         let message = Message::decode(&state.buffer);
+        if let Ok(Message::Page { room: 1, edit }) = message {
+            return if state.board.apply_page(edit).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
+        if let Ok(Message::PageStroke {
+            room: 1,
+            page,
+            stroke,
+        }) = message
+        {
+            let id = stroke.id;
+            return if state.board.apply_page_stroke(page, stroke).is_ok() {
+                state.remote.finish_id(id);
+                0
+            } else {
+                -1
+            };
+        }
         if let Ok(Message::Edit { room: 1, edit }) = message {
             return if state.board.apply_edit(edit).is_ok() {
                 0
@@ -224,7 +260,7 @@ pub extern "C" fn restore() -> i32 {
             return -1;
         };
         let id = stroke.id;
-        if state.board.apply_stroke(stroke).is_ok() {
+        if state.board.apply_page_stroke(FIRST_PAGE, stroke).is_ok() {
             state.remote.finish_id(id);
             0
         } else {
@@ -268,6 +304,25 @@ pub extern "C" fn render_stroke(index: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn validate_packet() -> i32 {
     STATE.with_borrow(|state| {
+        if let Ok(Message::Page { room: 1, edit }) = Message::decode(&state.buffer) {
+            return if state.board.validate_page(&edit).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
+        if let Ok(Message::PageStroke {
+            room: 1,
+            page,
+            stroke,
+        }) = Message::decode(&state.buffer)
+        {
+            return if state.board.validate_page_stroke(page, &stroke).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
         if let Ok(Message::Edit { room: 1, edit }) = Message::decode(&state.buffer) {
             return if state.board.validate_edit(edit).is_ok() {
                 0
@@ -278,7 +333,11 @@ pub extern "C" fn validate_packet() -> i32 {
         let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
             return -1;
         };
-        if state.board.validate_stroke(&stroke).is_ok() {
+        if state
+            .board
+            .validate_page_stroke(FIRST_PAGE, &stroke)
+            .is_ok()
+        {
             0
         } else {
             -1
@@ -306,9 +365,17 @@ pub extern "C" fn next_preview_packet() -> i32 {
             end = 1;
             let mut first = stroke.clone();
             first.points.truncate(1);
-            Message::Begin {
-                room: 1,
-                stroke: first,
+            if state.page > FIRST_PAGE {
+                Message::PageBegin {
+                    room: 1,
+                    page: state.page,
+                    stroke: first,
+                }
+            } else {
+                Message::Begin {
+                    room: 1,
+                    stroke: first,
+                }
             }
         } else {
             end = (state.sent_points + 128).min(count);
@@ -358,6 +425,16 @@ pub extern "C" fn receive_preview() -> i32 {
             return -1;
         };
         let result = match message {
+            Message::PageBegin {
+                room: 1,
+                page,
+                stroke,
+            } => {
+                if state.board.stroke(stroke.id).is_some() {
+                    return 0;
+                }
+                state.remote.begin_page(1, page, stroke)
+            }
             Message::Begin { room: 1, stroke } => {
                 if state.board.stroke(stroke.id).is_some() {
                     return 0;
@@ -399,13 +476,22 @@ pub extern "C" fn clear_remote_previews() {
 
 #[no_mangle]
 pub extern "C" fn remote_preview_count() -> u32 {
-    STATE.with_borrow(|state| state.remote.strokes().count() as u32)
+    STATE.with_borrow(|state| {
+        state
+            .remote
+            .page_strokes(state.page.max(FIRST_PAGE))
+            .count() as u32
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn render_remote_preview(index: u32) -> i32 {
     STATE.with_borrow_mut(|state| {
-        let Some(stroke) = state.remote.strokes().nth(index as usize) else {
+        let Some(stroke) = state
+            .remote
+            .page_strokes(state.page.max(FIRST_PAGE))
+            .nth(index as usize)
+        else {
             return 0;
         };
         let Ok(packet) = (Message::Stroke {
@@ -545,6 +631,9 @@ pub extern "C" fn prepare_masked_edit(
             return -1;
         }
         let target = (u128::from(target_hi) << 64) | u128::from(target_lo);
+        if !state.board.on_active_page(target) {
+            return -1;
+        }
         let Some(base) = state.board.stroke(target) else {
             return -1;
         };
@@ -877,5 +966,85 @@ pub extern "C" fn render_display(index: u32) -> i32 {
         };
         s.buffer = packet;
         s.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn select_page(hi: u64, lo: u64) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let page = (u128::from(hi) << 64) | u128::from(lo);
+        if state.input.preview().is_some()
+            || state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || !state.eraser_hits.is_empty()
+        {
+            return -1;
+        }
+        if !state
+            .board
+            .pages()
+            .visible()
+            .iter()
+            .any(|entry| entry.page == page)
+        {
+            return -1;
+        }
+        state.page = page;
+        state.board.set_active_page(Some(page));
+        0
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn list_pages() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let mut bytes = Vec::new();
+        for page in state.board.pages().visible() {
+            bytes.extend_from_slice(&page.page.to_le_bytes());
+            bytes.extend_from_slice(&page.order.to_le_bytes());
+            bytes.push(page.name.len() as u8);
+            bytes.extend_from_slice(page.name.as_bytes());
+        }
+        state.buffer = bytes;
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_page(
+    id_hi: u64,
+    id_lo: u64,
+    page_hi: u64,
+    page_lo: u64,
+    order: i32,
+    visible: u32,
+) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if visible > 1 {
+            return -1;
+        }
+        let Ok(name) = std::str::from_utf8(&state.buffer) else {
+            return -1;
+        };
+        let Some(clock) = state.board.pages().clock().checked_add(1) else {
+            return -1;
+        };
+        let edit = PageEdit {
+            id: (u128::from(id_hi) << 64) | u128::from(id_lo),
+            page: (u128::from(page_hi) << 64) | u128::from(page_lo),
+            clock,
+            visible: visible == 1,
+            order,
+            name: name.into(),
+        };
+        if state.board.validate_page(&edit).is_err() {
+            return -1;
+        }
+        let Ok(packet) = (Message::Page { room: 1, edit }).encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
     })
 }
