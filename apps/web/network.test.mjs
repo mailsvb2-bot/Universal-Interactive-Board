@@ -37,14 +37,7 @@ test("a durable change immediately requests replay, including changes during rep
   c.close();
 });
 
-test("viewport bounds include off-page ink and pen width",async()=>{
-  const {packetBounds,PAGE_WIDTH,PAGE_HEIGHT}=await import("./renderer.js");
-  const packet=new ArrayBuffer(82),v=new DataView(packet);
-  v.setUint32(46,2,true);v.setFloat64(38,10,true);
-  v.setFloat64(50,-100,true);v.setFloat64(58,20,true);
-  v.setFloat64(66,2000,true);v.setFloat64(74,1200,true);
-  assert.deepEqual(packetBounds(packet,{minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT}),{minX:-105,minY:0,maxX:2005,maxY:1205});
-});
+
 
 test("initial replay publishes only after an empty replay with no pending writes",async()=>{
   const transitions=[],sent=[];
@@ -57,14 +50,7 @@ test("initial replay publishes only after an empty replay with no pending writes
   assert.deepEqual(transitions,[true,false]);c.close();
 });
 
-test("wide and tall content retain a common landscape document ratio",async()=>{
-  const {landscapeBounds,PAGE_WIDTH,PAGE_HEIGHT}=await import("./renderer.js");
-  for(const bounds of [{minX:0,minY:0,maxX:1600,maxY:900},{minX:-105,minY:0,maxX:2005,maxY:1205},{minX:0,minY:-100,maxX:1600,maxY:2500}]){
-    const fitted=landscapeBounds(bounds);
-    assert(Math.abs((fitted.maxX-fitted.minX)/(fitted.maxY-fitted.minY)-PAGE_WIDTH/PAGE_HEIGHT)<1e-10);
-    assert(fitted.minX<=bounds.minX&&fitted.minY<=bounds.minY&&fitted.maxX>=bounds.maxX&&fitted.maxY>=bounds.maxY);
-  }
-});
+
 
 test("incoming journal records do not strand the initial replay barrier",async()=>{
   const transitions=[],packets=[],sent=[];
@@ -100,4 +86,27 @@ test("readiness is invalidated on a live change until the final empty replay",as
   const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,1);
   await c.message(socket,p,c.generation);await c.message(socket,"replay-end",c.generation);assert.equal(states.at(-1).caughtUp,false);
   await c.message(socket,"replay-end",c.generation);assert.equal(states.at(-1).caughtUp,true);c.close();assert.equal(states.at(-1).caughtUp,false);
+});
+
+test("the core resource window bounds durable writes without losing operations",async()=>{
+  const sent=[],packets=Array.from({length:8},(_,i)=>{const p=new ArrayBuffer(66);new DataView(p).setUint8(18,i+1);return p;});
+  const socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.setResourceBudget({renderFps:30,replayPackets:4});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  assert.equal(c.pending.size,4);assert.equal(c.cursor,4);
+  for(const p of packets.slice(0,4)){const ack=p.slice(0,34);new DataView(ack).setUint8(0,1);new DataView(ack).setUint8(1,2);await c.message(socket,ack,c.generation);}
+  assert.equal(c.cursor,8);assert.equal(c.pending.size,4);c.close();
+});
+
+test("fit uses only immutable landscape page geometry",async()=>{
+  const {Renderer,PAGE_WIDTH,PAGE_HEIGHT,fitScale}=await import("./renderer.js");
+  const oldDoc=globalThis.document,oldStyle=globalThis.getComputedStyle,oldDpr=globalThis.devicePixelRatio,oldRaf=globalThis.requestAnimationFrame;
+  try{
+    globalThis.document={createElement:()=>({})};globalThis.getComputedStyle=()=>({paddingLeft:"0",paddingRight:"0",paddingTop:"0",paddingBottom:"0"});globalThis.devicePixelRatio=1;globalThis.requestAnimationFrame=()=>1;
+    const canvas={parentElement:{clientWidth:800,clientHeight:450},style:{},getContext:()=>({})};
+    const bridge={displayCount(){throw new Error("Fit must not inspect content");}};
+    const renderer=new Renderer(canvas,bridge);renderer.resize();renderer.invalidate();renderer.fit();
+    assert.deepEqual(renderer.bounds,{minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT});assert.equal(renderer.scale,fitScale(800,450));
+  }finally{globalThis.document=oldDoc;globalThis.getComputedStyle=oldStyle;globalThis.devicePixelRatio=oldDpr;globalThis.requestAnimationFrame=oldRaf;}
 });

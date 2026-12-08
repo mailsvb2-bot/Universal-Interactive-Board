@@ -198,3 +198,10 @@ test("incoming durable stroke and edit coexist with unstaged local ink",async()=
   local.confirm();peer.restore(pending);
   assert.equal(local.count(),1);assert.deepEqual(local.render(0),peer.render(0));
 });
+
+test("resource profile is owned by the core Governor",async()=>{
+  const b=await board();
+  assert.deepEqual(b.configureResources(false),{renderFps:60,replayPackets:16});
+  assert.deepEqual(b.configureResources(true),{renderFps:30,replayPackets:4});
+  assert.deepEqual(b.configureResources(false),{renderFps:60,replayPackets:16});
+});

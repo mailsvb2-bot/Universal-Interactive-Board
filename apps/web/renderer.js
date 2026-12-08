@@ -23,20 +23,6 @@ export function canvasPoint(clientX,clientY,rect,rotated=false){
 export function fitScale(width,height,zoom=1){
   return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
 }
-export function landscapeBounds(bounds){
-  const width=bounds.maxX-bounds.minX,height=bounds.maxY-bounds.minY;
-  const targetWidth=Math.max(width,height*PAGE_WIDTH/PAGE_HEIGHT),targetHeight=Math.max(height,width*PAGE_HEIGHT/PAGE_WIDTH);
-  return {minX:bounds.minX-(targetWidth-width)/2,maxX:bounds.maxX+(targetWidth-width)/2,minY:bounds.minY-(targetHeight-height)/2,maxY:bounds.maxY+(targetHeight-height)/2};
-}
-export function packetBounds(packet,bounds){
-  const v=new DataView(packet),n=v.getUint32(46,true),r=v.getFloat64(38,true)/2;
-  for(let i=0;i<n;i++){
-    const x=v.getFloat64(50+i*16,true),y=v.getFloat64(58+i*16,true);
-    bounds.minX=Math.min(bounds.minX,x-r);bounds.minY=Math.min(bounds.minY,y-r);
-    bounds.maxX=Math.max(bounds.maxX,x+r);bounds.maxY=Math.max(bounds.maxY,y+r);
-  }
-  return bounds;
-}
 export class Renderer {
   constructor(canvas,bridge){
     this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.originX=0;this.originY=0;this.panX=0;this.panY=0;this.bounds=Object.freeze({minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT});this.restoring=false;this.renderFps=60;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
