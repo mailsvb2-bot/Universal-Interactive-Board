@@ -2,7 +2,9 @@
 //! Incomplete tails are reported and retained until explicit recovery approval.
 use crate::edit::Edit;
 use crate::pages::PageEdit;
-use crate::protocol::{decode, decode_edit, decode_page, encode, encode_edit, encode_page, HEADER, MAX_RECORD};
+use crate::protocol::{
+    decode, decode_edit, decode_page, encode, encode_edit, encode_page, HEADER, MAX_RECORD,
+};
 use crate::{ApplyError, Board, Outcome, Stroke};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -183,12 +185,20 @@ impl JournaledBoard {
         if self.poisoned {
             return Err(JournalError::Poisoned);
         }
-        if self.board.validate_page(&edit).map_err(JournalError::Document)? == Outcome::Duplicate {
+        if self
+            .board
+            .validate_page(&edit)
+            .map_err(JournalError::Document)?
+            == Outcome::Duplicate
+        {
             return Ok(Outcome::Duplicate);
         }
         self.append_record(&encode_page(&edit).map_err(|_| JournalError::InvalidRecord)?)?;
         let id = edit.id;
-        let outcome = self.board.apply_page(edit).map_err(JournalError::Document)?;
+        let outcome = self
+            .board
+            .apply_page(edit)
+            .map_err(JournalError::Document)?;
         self.operations.push((id, 275));
         Ok(outcome)
     }
