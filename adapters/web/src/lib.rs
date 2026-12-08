@@ -669,7 +669,18 @@ pub extern "C" fn prepare_guarded_history(
     source_lo: u64,
 ) -> i32 {
     prepare_edit_inner(
-        id_hi, id_lo, target_hi, target_lo, visible, dx, dy, scale, rotation, layer, mask, segment,
+        id_hi,
+        id_lo,
+        target_hi,
+        target_lo,
+        visible,
+        dx,
+        dy,
+        scale,
+        rotation,
+        layer,
+        mask,
+        segment,
         Some((u128::from(source_hi) << 64) | u128::from(source_lo)),
     )
 }

@@ -32,7 +32,8 @@ impl Board {
                 next.parent = source;
             }
         }
-        self.validate_edit(next).map_err(|_| HistoryError::Invalid)?;
+        self.validate_edit(next)
+            .map_err(|_| HistoryError::Invalid)?;
         Ok(next)
     }
 
