@@ -333,7 +333,11 @@ pub extern "C" fn validate_packet() -> i32 {
         let Ok(Message::Stroke { room: 1, stroke }) = Message::decode(&state.buffer) else {
             return -1;
         };
-        if state.board.validate_page_stroke(FIRST_PAGE, &stroke).is_ok() {
+        if state
+            .board
+            .validate_page_stroke(FIRST_PAGE, &stroke)
+            .is_ok()
+        {
             0
         } else {
             -1
