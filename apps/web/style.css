@@ -66,3 +66,8 @@ button:disabled[aria-pressed="true"]{opacity:1}
 
 .history-arrow{font-size:1.45rem;line-height:1;min-width:40px;min-height:36px;font-weight:600}
 @media (max-width:760px),(max-height:500px){.quick-tools .history-arrow{font-size:1.35rem;min-width:36px}}
+
+@media (max-width:760px){.quick-tools{flex-wrap:wrap;overflow-x:visible}.quick-tools label{font-size:.72rem}.quick-tools select{max-width:115px}.quick-tools button{min-height:32px}.tools{max-height:42dvh}}
+@media (max-height:500px){.tools{max-height:30dvh}.quick-tools{flex-wrap:nowrap;overflow-x:auto}}
+
+#board[data-mode="pan"]{cursor:grab}#board[data-mode="pan"]:active{cursor:grabbing}
