@@ -14,10 +14,9 @@ try{
   let previous=null;
   try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
   let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
-  let boardOwner=false,autoReconnect=false,previousRole=null;
+  let boardOwner=false,autoReconnect=false;
   if(!fragment&&previous&&validSecret(previous.board)){
     boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
-    previousRole=previous.role==="editor"?"editor":"viewer";
   }
   // Keep the board identity across a reload even if the join request is interrupted.
   // Never persist the bearer invitation itself.
@@ -52,7 +51,7 @@ try{
   let syncFailure=false;
   // The creator owns the local document independently of the transport grant.
   // Guests must not acquire offline authority from cached role metadata.
-  const editingBlocked=()=>initialSync||(!boardOwner&&(syncFailure||connection.role==="viewer"));
+  const editingBlocked=()=>initialSync||Boolean(boardId&&!boardOwner&&(syncFailure||!connection.paired||!connection.editor));
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
   function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
@@ -86,7 +85,7 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
-    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;},
+    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
       if(!pending){
@@ -354,9 +353,9 @@ try{
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
-  function pageBusy(){return editingBlocked()||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
+  function pageBusy(){return initialSync||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
-    const busy=pageBusy(),readonly=connection.role==="viewer",list=el("page-list");
+    const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
@@ -382,7 +381,7 @@ try{
     list.value=currentPage;updatePageControls();
   }
   async function changePage(page,name,visible=true){
-    if(pageBusy()||connection.role==="viewer")return false;
+    if(pageBusy()||editingBlocked())return false;
     saving=true;updateEditControls();
     try{
       const packet=bridge.preparePage(page.id,page.order,name,visible);
@@ -394,7 +393,7 @@ try{
   el("page-list").onchange=()=>{if(!showPage(el("page-list").value))refreshPages();};
   for(const [id,delta] of [["page-prev",-1],["page-next",1]])el(id).onclick=()=>{const list=el("page-list"),option=list.options[list.selectedIndex+delta];if(option)showPage(option.value);};
   el("page-add").onclick=async()=>{
-    if(pageBusy())return;
+    if(pageBusy()||editingBlocked())return;
     const pages=bridge.pages(),name=prompt("Название страницы","Страница "+(pages.length+1));if(!name?.trim())return;
     const bytes=crypto.getRandomValues(new BigUint64Array(2)),id=((bytes[0]<<64n)|bytes[1]).toString(16);
     const order=Math.min(2147483647,Math.max(0,...pages.map(p=>p.order))+1);
@@ -453,7 +452,7 @@ try{
     finally{saving=false;updateEditControls();notifyWrites();}
   }
   function setMode(mode){
-    if(active!==null||erasing||drag||replayingHistory||panPointer||(connection.role==="viewer"&&mode!=="pan"))return;
+    if(active!==null||erasing||drag||replayingHistory||panPointer||(editingBlocked()&&mode!==null&&mode!=="pan"))return;
     editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
     report(mode==="segment"?"Ластик включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
   }
@@ -510,7 +509,7 @@ try{
     await edit(item.target,direction==="undo"?item.before:item.after,false,mask,item.segment,{direction,item});
   }
   el("clear-board").onclick=async()=>{
-    if(pageBusy()||connection.role==="viewer")return;
+    if(pageBusy()||editingBlocked())return;
     if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
     saving=true;updateEditControls();
     try{
@@ -576,6 +575,7 @@ try{
   async function flushEraser(){
     const gesture=erasing;
     if(!gesture||gesture.running)return;
+    if(editingBlocked()){abortEraser("Редактирование приостановлено");return;}
     if(gesture.frame!==null){cancelAnimationFrame(gesture.frame);gesture.frame=null;}
     if(!gesture.points.length&&(!gesture.ending||!gesture.last))return;
     const points=gesture.points.splice(0,128);
@@ -603,7 +603,7 @@ try{
         // The frame callback already bounds sweep frequency. Yield only once
         // before a durable batch, and discard uncommitted work on cancellation.
         await new Promise(resolve=>setTimeout(resolve,0));
-        if(gesture.cancelled){bridge.cancelEraser();return;}
+        if(gesture.cancelled||editingBlocked()){gesture.cancelled=true;bridge.cancelEraser();return;}
         const packets=bridge.prepareEraser(hits.length);
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
@@ -646,10 +646,10 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(editingBlocked()){el("network-status").textContent="Дождитесь актуальной доски";return;}
     if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();const p=screenPoint(e);panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:p.x,startY:p.y};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
-    if(replayingHistory||initialSync)return;
-    if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
+    if(editingBlocked()){el("network-status").textContent="Редактирование недоступно · проверьте подключение";return;}
+    if(replayingHistory)return;
+    if(active!==null||erasing||drag||saving||importing||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     if(!insidePage(p))return;
     if(editMode==="segment"){
@@ -682,6 +682,7 @@ try{
     finishingStroke=true;
     try{await waitForWrite(()=>!importing);}finally{finishingStroke=false;}
     if(active===null||saving||invalidStroke)return;
+    if(editingBlocked()){cancel();return;}
     if(!flush())return;
     saving=true;failed=false;tools();report("Сохранение…");
     try{
