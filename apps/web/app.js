@@ -716,5 +716,12 @@ try{
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
+  // Only an explicitly connected room may wake; a local board or manual pause stays offline.
+  const refreshNetwork=()=>connection.setOnline(navigator.onLine!==false);
+  window.addEventListener("online",refreshNetwork);
+  window.addEventListener("offline",refreshNetwork);
+  window.addEventListener("pageshow",()=>{refreshNetwork();connection.wake();});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshNetwork();connection.wake();}});
+  refreshNetwork();
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}
