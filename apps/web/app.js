@@ -580,12 +580,23 @@ try{
     gesture.last=points.at(-1);
     gesture.running=true;saving=true;
     try{
-      const hits=bridge.sweepEraser(points,12/gesture.scale);
+      let hits;
+      try{
+        hits=bridge.sweepEraser(points,12/gesture.scale);
+      }catch(error){
+        // A failed sweep leaves the previous canonical hit set intact.
+        // Persist that set before retrying the same path on the next frame.
+        if(!gesture.hits?.length)throw error;
+        hits=gesture.hits;
+        gesture.points.unshift(...points);
+        gesture.last=null;
+      }
+      gesture.hits=hits;
       renderer.invalidate();
       // Keep the canonical staged projection live across pointer frames.
       // Commit on gesture end or before the bounded core hit window fills.
       // This avoids a storage round trip for every movement.
-      if(hits.length&&(gesture.ending||hits.length>=256)){
+      if(hits.length&&(gesture.ending||hits.length>=256||gesture.last===null)){
         // The frame callback already bounds sweep frequency. Yield only once
         // before a durable batch, and discard uncommitted work on cancellation.
         await new Promise(resolve=>setTimeout(resolve,0));
@@ -598,7 +609,7 @@ try{
         });
         const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
         const merged=mergeHistory(nextHistory);await persistBatch(db,packets,merged);
-        bridge.confirmEraser();acceptHistory(nextHistory,merged);
+        bridge.confirmEraser();gesture.hits=[];acceptHistory(nextHistory,merged);
         for(const packet of packets)recordPacket(packet);
         gesture.count+=hits.length;
         void connection.pump().catch(()=>connection.interrupt());
