@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -24,7 +24,7 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  const [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
+  let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
   let db=openedDb;
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
@@ -356,6 +356,8 @@ try{
   function pageBusy(){return initialSync||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
     const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
+    el("document-export").disabled=busy;
+    el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
@@ -542,6 +544,37 @@ try{
   };
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
+  el("document-export").onclick=async()=>{
+    if(pageBusy())return;
+    try{
+      const data=encodeDocument(await listPackets(db)),url=URL.createObjectURL(new Blob([data],{type:"application/octet-stream"}));
+      const link=document.createElement("a");link.href=url;link.download="board-"+new Date().toISOString().slice(0,10)+".uib";link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);report("Документ экспортирован");
+    }catch(error){report("Экспорт: "+error.message);}
+  };
+  el("document-import").onchange=async()=>{
+    const input=el("document-import"),file=input.files?.[0];input.value="";
+    if(!file)return;
+    if(boardId||connection.wanted||packetCache.length||pageBusy()){report("Импорт доступен только в пустую локальную доску");return;}
+    importing=true;updateEditControls();
+    try{
+      const packets=await readDocument(file),replica=await bridge.emptyReplica(),ids=new Set();
+      for(const packet of packets){
+        const id=key(packet);if(ids.has(id))throw new Error("Повтор идентификатора операции");
+        ids.add(id);replica.validate(packet);replica.restore(packet);
+      }
+      const budget=replica.configureResources(el("low").checked);
+      if(!replica.selectPage("1"))throw new Error("Первая страница недоступна");
+      await importEmptyDocument(db,packets);
+      bridge=replica;renderer.bridge=replica;
+      for(const packet of packets)recordPacket(packet);
+      allHistory={undo:[],redo:[]};history=historyForPage(allHistory,"1");
+      currentPage="1";desiredPage="1";selected=null;renderer.selection=null;renderer.dragOffset=null;
+      renderer.renderFps=budget.renderFps;connection.setResourceBudget(budget);
+      renderer.invalidate();renderer.fit();report("Документ импортирован");
+    }catch(error){report("Импорт: "+error.message);}
+    finally{importing=false;notifyWrites();refreshPages();updateEditControls();}
+  };
   refreshPages();
   if(desiredPage)showPage(desiredPage);
   updateEditControls();
