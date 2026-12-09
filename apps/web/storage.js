@@ -40,9 +40,12 @@ export function persistBatch(db,packets,history=null) {
 }
 
 export async function listPackets(db) {
-  const packets=[];
-  await restoreStorage(db,p=>packets.push(p));
-  return packets;
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("strokes","readonly"),req=tx.objectStore("strokes").getAll();
+    let packets;req.onsuccess=()=>{packets=req.result;};
+    tx.oncomplete=()=>resolve(packets);
+    tx.onabort=tx.onerror=()=>reject(tx.error??new Error("Восстановление прервано"));
+  });
 }
 
 export function loadHistory(db){

@@ -25,8 +25,8 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  const bridge=await BoardBridge.load();
-  let db=await openStorage(boardId);
+  const [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
+  let db=openedDb;
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
@@ -40,7 +40,9 @@ try{
   placePageTools();
   touchBoard.addEventListener("change",()=>{document.body.classList.toggle("touch-board",touchBoard.matches);placePageTools();});
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
-  renderer.restoring=initialSync;canvas.classList.toggle("restoring",initialSync);
+  // A durable local copy can be viewed immediately; network readiness is separate.
+  let hasVisibleCopy=packetCache.length>0;
+  renderer.restoring=initialSync&&!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);
   let currentPage="1",desiredPage=null;
   try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??"local"));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
@@ -48,7 +50,7 @@ try{
   let syncFailure=false;
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
-  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
+  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);hasVisibleCopy=true;if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
@@ -81,23 +83,34 @@ try{
     onRole:()=>{remember();updateEditControls();},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";},
     onSync:pending=>{
-      if(pending&&!boardOwner){initialSync=true;renderer.restoring=true;if(!active&&!erasing&&!drag)canvas.classList.add("restoring");}
+      if(pending&&!boardOwner){initialSync=true;renderer.restoring=!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);}
       if(!pending){syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");refreshPages();renderer.invalidate();if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;}
       updateEditControls();
     },
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report("Связь потеряна · локальная копия может быть неполной");}},
-    receive:async (packet,isCurrent)=>{
-      // Validate duplicates too: identical IDs must never hide divergent bytes.
-      // Remote commits can coexist with unstaged local ink. During an eraser
-      // gesture or local durable transaction, wait without acknowledging.
+    receiveBatch:async (packets,isCurrent)=>{
       await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory);
       if(!isCurrent())throw new Error("Сеанс завершён");
-      bridge.validate(packet);
-      if(known.has(key(packet)))return;
       importing=true;updateEditControls();
-      try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();fitIfIdle();}finally{importing=false;notifyWrites();updateEditControls();if(new DataView(packet).getUint8(1)===7&&!initialSync)refreshPages();}
+      try{
+        const fresh=[],batchKeys=new Set();
+        for(const packet of packets){
+          bridge.validate(packet);
+          const k=key(packet);
+          if(known.has(k))continue;
+          if(batchKeys.has(k))throw new Error("Повтор операции внутри пакета");
+          batchKeys.add(k);fresh.push(packet);
+        }
+        if(!fresh.length)return;
+        await persistBatch(db,fresh);
+        for(const packet of fresh){bridge.restore(packet);recordPacket(packet);}
+        hasVisibleCopy=true;
+        renderer.restoring=false;canvas.classList.remove("restoring");
+        renderer.invalidate();fitIfIdle();
+        if(fresh.some(p=>new DataView(p).getUint8(1)===7))refreshPages();
+      }finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
   function joinRoom(token){

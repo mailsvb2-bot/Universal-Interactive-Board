@@ -94,6 +94,8 @@ test("the core resource window bounds durable writes without losing operations",
   const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
   c.setResourceBudget({renderFps:30,replayPackets:4});
   c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  assert.equal(c.pending.size,0);
+  await c.message(socket,"replay-end",c.generation);
   assert.equal(c.pending.size,4);assert.equal(c.cursor,4);
   for(const p of packets.slice(0,4)){const ack=p.slice(0,34);new DataView(ack).setUint8(0,1);new DataView(ack).setUint8(1,2);await c.message(socket,ack,c.generation);}
   assert.equal(c.cursor,8);assert.equal(c.pending.size,4);c.close();
@@ -109,4 +111,19 @@ test("fit uses only immutable landscape page geometry",async()=>{
     const renderer=new Renderer(canvas,bridge);renderer.resize();renderer.invalidate();renderer.fit();
     assert.deepEqual(renderer.bounds,{minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT});assert.equal(renderer.scale,fitScale(800,450));
   }finally{globalThis.document=oldDoc;globalThis.getComputedStyle=oldStyle;globalThis.devicePixelRatio=oldDpr;globalThis.requestAnimationFrame=oldRaf;}
+});
+
+test("reconnect discovers durable remote records before uploading only missing local work",async()=>{
+  const packet=i=>{const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,i);return p;};
+  const known=packet(1),local=packet(2),sent=[],batches=[];
+  const socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>[known,local],receiveBatch:async ps=>batches.push(ps),preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  assert.deepEqual(sent,["replay"]);
+  await c.message(socket,known,c.generation);assert.equal(batches.length,0);
+  await c.message(socket,"replay-end",c.generation);assert.equal(batches.length,1);
+  assert.equal(c.pending.size,0);
+  await c.message(socket,"replay-end",c.generation);
+  assert.equal(c.pending.size,1);assert.equal(sent.at(-1),local);
+  c.close();
 });

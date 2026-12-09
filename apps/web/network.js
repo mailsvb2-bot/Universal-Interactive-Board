@@ -4,8 +4,8 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
 export class RoomConnection {
-  constructor({packets,receive,preview,resetPreviews,report,recover,onRole,onSync,onProgress, socketFactory, endpoint, schedule, unschedule}){
-    Object.assign(this,{packets,receive,preview,resetPreviews,report,recover,onRole,onSync,onProgress});
+  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress});
     this.socketFactory=socketFactory??(url=>new WebSocket(url));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
@@ -14,7 +14,7 @@ export class RoomConnection {
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
     this.stopped=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
-    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;
+    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];
   }
   connect(token,{preserveRole=false}={}){
     if(!this.endpoint()||! /^(?:resume:)?[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
@@ -97,7 +97,6 @@ export class RoomConnection {
       this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
       this.paired=true;this.editor=data==="paired-editor";this.role=this.editor?"editor":"viewer";
       this.synchronizing=true;this.initialStarted ||= Date.now();this.initialDeadline=this.initialStarted+45000;this.onSync?.(true);this.report("Восстановление доски…");this.onRole?.(this.role);
-      await this.pump();
       if(this.ws===ws){this.requestReplay();this.tick(generation);}
       return;
     }
@@ -106,13 +105,15 @@ export class RoomConnection {
       this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;
     }
     if(data==="replay-end"){
+      await this.flushInbound(ws,generation);
+      if(this.ws!==ws||this.generation!==generation)return;
       this.replayPending=false;this.replayDeadline=0;
       this.idlePolls=this.replayReceived?0:Math.min(4,this.idlePolls+1);
-      // Inbound replay grows the same durable array; advance over already
-      // confirmed entries before testing the end barrier.
+      this.replayCaughtUp=!this.replayWake&&!this.replayReceived;
+      if(this.replayCaughtUp)this.initialInboundDone=true;
+      // Only upload local records after discovering what the host already has.
       await this.pump();
       if(this.ws!==ws||this.generation!==generation)return;
-      this.replayCaughtUp=!this.replayWake&&!this.replayReceived;
       if(!this.replayCaughtUp)this.requestReplay();
       else if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
         this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");this.progress();
@@ -127,17 +128,30 @@ export class RoomConnection {
       if(data.byteLength!==34)throw new Error("ACK");
       const key=id(data);
       if(this.pending.delete(key)){this.confirmed.add(key);this.ackDeadline=this.pending.size?Date.now()+15000:0;}
-      await this.pump();this.progress();return;
+      await this.pump();this.progress();
+      if(this.synchronizing&&!this.pending.size)this.requestReplay();
+      return;
     }
     if((kind>=3&&kind<=5)||kind===9){this.preview(data);return;}
     if(kind!==1&&kind!==6&&kind!==7&&kind!==8)throw new Error("Packet");
     this.replayCaughtUp=false;this.replayReceived=true;this.progress();
-    await this.receive(data,()=>this.ws===ws&&this.generation===generation);
-    if(this.ws!==ws||this.generation!==generation)return;
-    this.confirmed.add(id(data));
     if(this.synchronizing){this.initialStarted=Date.now();this.initialDeadline=this.initialStarted+45000;}
-    const ack=new Uint8Array(34);ack.set(new Uint8Array(data,0,34));ack[1]=2;
-    ws.send(ack);this.progress();
+    this.inbound.push(data);
+    // The host sends bounded batches with replay-end. ACK only after the
+    // complete batch has been validated and durably persisted.
+    if(!this.receiveBatch||this.inbound.length>=16||!this.replayPending)await this.flushInbound(ws,generation);
+  }
+  async flushInbound(ws,generation){
+    if(!this.inbound.length)return;
+    const batch=this.inbound.splice(0),current=()=>this.ws===ws&&this.generation===generation;
+    if(this.receiveBatch)await this.receiveBatch(batch,current);
+    else for(const packet of batch)await this.receive(packet,current);
+    if(!current())return;
+    for(const packet of batch){
+      this.confirmed.add(id(packet));
+      const ack=new Uint8Array(34);ack.set(new Uint8Array(packet,0,34));ack[1]=2;ws.send(ack);
+    }
+    this.progress();
   }
   requestReplay(){
     if(!this.paired||this.replayPending||!this.ws||this.ws.bufferedAmount>300000)return;
@@ -166,7 +180,7 @@ export class RoomConnection {
   }
   async pump(){
     const ws=this.ws;
-    if(!this.paired||!this.editor||!ws||ws.readyState!==1)return;
+    if(!this.paired||!this.editor||!ws||ws.readyState!==1||!this.initialInboundDone)return;
     if(this.pumping===ws)return;
     this.pumping=ws;
     try{
@@ -184,7 +198,7 @@ export class RoomConnection {
   detach(){
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
-    this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;
+    this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];
     this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }
