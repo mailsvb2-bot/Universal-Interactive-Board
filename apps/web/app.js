@@ -42,9 +42,9 @@ try{
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
   canvas.dataset.sync=initialSync?"pending":"offline";
   canvas.parentElement.dataset.sync=canvas.dataset.sync;
-  // A durable local copy can be viewed immediately; network readiness is separate.
-  let hasVisibleCopy=packetCache.length>0;
-  renderer.restoring=initialSync&&!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);
+  // Publish a single complete frame after the authoritative recovery barrier.
+  // Never animate the arrival of historical operations.
+  renderer.restoring=initialSync;canvas.classList.toggle("restoring",renderer.restoring);
   let currentPage="1",desiredPage=null;
   try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??"local"));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
@@ -52,7 +52,7 @@ try{
   let syncFailure=false;
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
-  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);hasVisibleCopy=true;if(boardId)canvas.dataset.sync="pending";}
+  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
@@ -85,8 +85,13 @@ try{
     onRole:()=>{remember();updateEditControls();},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;},
     onSync:pending=>{
-      if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);}
-      if(!pending){syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");refreshPages();renderer.invalidate();if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;}
+      if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
+      if(!pending){
+        syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");
+        initialSync=false;renderer.restoring=false;refreshPages();
+        if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;
+        renderer.dirty=true;renderer.draw();canvas.classList.remove("restoring");
+      }
       updateEditControls();
     },
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
@@ -108,10 +113,13 @@ try{
         if(!fresh.length)return;
         await persistBatch(db,fresh);
         for(const packet of fresh){bridge.restore(packet);recordPacket(packet);}
-        hasVisibleCopy=true;
-        renderer.restoring=false;canvas.classList.remove("restoring");
-        renderer.invalidate();fitIfIdle();
-        if(fresh.some(p=>new DataView(p).getUint8(1)===7))refreshPages();
+        if(initialSync){
+          // Keep the live canvas unpublished while journal chunks arrive.
+          renderer.dirty=true;
+        }else{
+          renderer.invalidate();fitIfIdle();
+          if(fresh.some(p=>new DataView(p).getUint8(1)===7))refreshPages();
+        }
       }finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
@@ -172,27 +180,19 @@ try{
       nextDb?.close();importing=false;notifyWrites();updateEditControls();
     }
   }
-  async function waitOwnerReady(generation){
-    const until=performance.now()+45000;
-    while(performance.now()<until){
-      if(generation!==requestGeneration||!dialog.open)throw new Error("Приглашение отменено");
-      if(connection.paired&&!connection.synchronizing&&connection.serverReady&&!connection.pending.size&&connection.cursor>=packetCache.length&&!saving&&!importing)return;
-      if(connection.stopped)throw new Error("Связь компьютера с доской не установлена");
-      await new Promise(resolve=>setTimeout(resolve,50));
-    }
-    throw new Error("Последние рисунки ещё не подтверждены сервером");
-  }
   async function issue(role,generation){
     if(location.protocol!=="https:")throw new Error("Для QR-подключения откройте доску по HTTPS");
+    let result;
     if(!boardId){
       if(!creating)creating=createBoard().finally(()=>{creating=null;});
-      await creating;
+      const initial=await creating;
+      if(role==="editor")result=initial;
     }
     if(!boardOwner)throw new Error("Приглашения создаёт компьютер, открывший доску.");
     if(connection.stopped){connection.recoverConnection();remember();}
-    el("pair-feedback").textContent="Подтверждаем последние рисунки…";
-    await waitOwnerReady(generation);
-    const result=await boardRequest(role);
+    // Invitation issuance is independent of journal upload. The joining
+    // device must pass the owner's publication barrier before it is ready.
+    if(!result)result=await boardRequest(role);
     const url=new URL(result.url);
     if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+boardId+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
     return result;
