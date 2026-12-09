@@ -310,7 +310,7 @@ try{
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=initialSync||syncFailure||connection.role==="viewer";
-    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
+    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
@@ -478,6 +478,38 @@ try{
     }
     await edit(item.target,direction==="undo"?item.before:item.after,false,mask,item.segment,{direction,item});
   }
+  el("clear-board").onclick=async()=>{
+    if(pageBusy()||connection.role==="viewer")return;
+    if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
+    saving=true;updateEditControls();
+    try{
+      const packets=bridge.prepareClear();
+      if(!packets.length)return;
+      const group=crypto.randomUUID();
+      const entries=packets.map(packet=>{
+        const target=packet.slice(34,50),before=bridge.objectState(target),operation=opId(packet);
+        if(!before)throw new Error("Объект не найден");
+        const predecessors=[];
+        for(let i=history.undo.length-1;i>=0;i--){
+          const prev=history.undo[i];
+          if(!(prev.mask&1)||!new Uint8Array(prev.target).every((v,j)=>v===new Uint8Array(target)[j]))continue;
+          if(bridge.ownedFields(target,prev.operation,1,0)){predecessors.push({operation:prev.operation,mask:1});break;}
+        }
+        return {target,before,after:{...before,visible:false},mask:1,segment:0,operation,predecessors,group,page:currentPage};
+      });
+      // Keep the entire clear action undoable, even on a large page.
+      const nextHistory={undo:[...history.undo.slice(-Math.max(1,historyLimit-entries.length)),...entries],redo:[]};
+      const merged=mergeHistory(nextHistory);
+      renderer.invalidate();
+      await persistBatch(db,packets,merged);
+      bridge.confirmEraser();acceptHistory(nextHistory,merged);
+      for(const packet of packets)recordPacket(packet);
+      selected=null;renderer.selection=null;renderer.invalidate();
+      void connection.pump().catch(()=>connection.interrupt());
+      report("Лист очищен");
+    }catch(error){bridge.cancelEraser();renderer.invalidate();report("Очистка не сохранена: "+error.message);}
+    finally{saving=false;notifyWrites();updateEditControls();}
+  };
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
   refreshPages();

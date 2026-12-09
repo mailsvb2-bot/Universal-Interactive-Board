@@ -964,6 +964,47 @@ pub extern "C" fn sweep_eraser(radius: f64) -> i32 {
     })
 }
 #[no_mangle]
+pub extern "C" fn clear_target_count() -> u32 {
+    STATE.with_borrow(|state| state.board.visible_page_objects().len() as u32)
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_clear() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let (ids, rest) = state.buffer.as_chunks::<16>();
+        if !rest.is_empty() {
+            return -1;
+        }
+        let ids: Vec<_> = ids.iter().map(|id| u128::from_le_bytes(*id)).collect();
+        let Ok(edits) = state.board.prepare_clear(&ids, state.author) else {
+            return -1;
+        };
+        state.buffer.clear();
+        for edit in &edits {
+            let Ok(packet) = (Message::Edit {
+                room: 1,
+                edit: *edit,
+            })
+            .encode() else {
+                return -1;
+            };
+            state.buffer.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            state.buffer.extend_from_slice(&packet);
+        }
+        state.staged_eraser = edits;
+        state.eraser_projection = Some(Vec::new());
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn prepare_eraser() -> i32 {
     STATE.with_borrow_mut(|state| {
         if state.staged.is_some()
@@ -1009,7 +1050,12 @@ pub extern "C" fn confirm_eraser() -> i32 {
         if edits.is_empty() {
             return -1;
         }
-        if state.board.apply_segment_batch(&edits).is_err() {
+        let result = if edits[0].mask == uib_board::edit::VISIBILITY {
+            state.board.apply_clear_batch(&edits)
+        } else {
+            state.board.apply_segment_batch(&edits)
+        };
+        if result.is_err() {
             return -1;
         }
         state.eraser_hits.clear();

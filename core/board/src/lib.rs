@@ -246,12 +246,60 @@ impl Board {
     /// Validate the complete segment transaction before changing any field.
     /// Refresh each affected object once, not once per erased segment.
     pub fn apply_segment_batch(&mut self, ops: &[edit::Edit]) -> Result<(), ApplyError> {
+        self.apply_edit_batch(ops, edit::SEGMENT)
+    }
+
+    pub fn visible_page_objects(&self) -> Vec<u128> {
+        self.strokes()
+            .map(|stroke| stroke.id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Clear uses the existing visibility register, not a second document model.
+    pub fn prepare_clear(
+        &self,
+        ids: &[u128],
+        author: u128,
+    ) -> Result<Vec<edit::Edit>, ApplyError> {
+        let targets = self.visible_page_objects();
+        if ids.len() != targets.len() || self.edits.len() + ids.len() > 100_000 {
+            return Err(ApplyError::Capacity);
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        let mut clock = self.max_edit_clock();
+        let mut result = Vec::with_capacity(ids.len());
+        for (target, &id) in targets.into_iter().zip(ids) {
+            if !unique.insert(id) {
+                return Err(ApplyError::ConflictingId);
+            }
+            clock = clock.checked_add(1).ok_or(ApplyError::Capacity)?;
+            let mut op = edit::Edit::identity(target);
+            op.id = id;
+            op.clock = clock;
+            op.author = author;
+            op.mask = edit::VISIBILITY;
+            op.visible = false;
+            if self.validate_edit(op)? != Outcome::Applied {
+                return Err(ApplyError::ConflictingId);
+            }
+            result.push(op);
+        }
+        Ok(result)
+    }
+
+    pub fn apply_clear_batch(&mut self, ops: &[edit::Edit]) -> Result<(), ApplyError> {
+        self.apply_edit_batch(ops, edit::VISIBILITY)
+    }
+
+    fn apply_edit_batch(&mut self, ops: &[edit::Edit], mask: u8) -> Result<(), ApplyError> {
         if self.edits.len() + ops.len() > 100_000 {
             return Err(ApplyError::Capacity);
         }
         let mut ids = std::collections::BTreeSet::new();
         for &op in ops {
-            if op.mask != edit::SEGMENT || !ids.insert(op.id) {
+            if op.mask != mask || !ids.insert(op.id) {
                 return Err(ApplyError::InvalidStroke);
             }
             if self.validate_edit(op)? != Outcome::Applied {

@@ -229,3 +229,14 @@ test("linear display snapshot matches canonical order and eraser projection",asy
   assert(b.begin(999,20,20,1,0x112233ff,2,1));
   assert.deepEqual(b.renderLocalPreview(),b.render(b.count()));b.cancel(999);
 });
+
+test("clear current page is atomic, cancelable and replayable through canonical edits",async()=>{
+  const b=await board(),peer=await board();
+  for(let i=0;i<3;i++){assert(b.begin(i+1,10+i*20,20,1,0x112233ff,2,1));const p=b.prepare(i+1,0);b.confirm();peer.restore(p);}
+  const clear=b.prepareClear();assert.equal(clear.length,3);assert.equal(b.displayCount(),0);assert.equal(b.count(),3);
+  b.cancelEraser();assert.equal(b.displayCount(),3);
+  const committed=b.prepareClear();b.confirmEraser();assert.equal(b.count(),0);
+  for(const p of committed)peer.restore(p);assert.equal(peer.count(),0);
+  for(const p of committed){const target=p.slice(34,50),state=b.objectState(target);b.prepareGuardedHistory(target,{...state,visible:true},1,0,p.slice(18,34));b.confirmEdit();}
+  assert.equal(b.count(),3);
+});
