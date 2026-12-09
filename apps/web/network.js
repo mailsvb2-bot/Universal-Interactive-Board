@@ -108,7 +108,14 @@ export class RoomConnection {
       if(!this.verifying)throw new Error("Unexpected readiness response");
       this.verifying=false;this.verifyDeadline=0;
       this.serverReady=data==="ready"&&this.replayCaughtUp&&!this.replayWake;
-      if(!this.serverReady){this.replayCaughtUp=false;this.requestReplay();this.progress();return;}
+      if(!this.serverReady){
+        const changed=this.replayWake;
+        this.replayCaughtUp=false;this.progress();
+        if(changed)this.requestReplay();
+        // A server publication barrier can be waiting on another peer.
+        // Retry through the existing bounded timer, not a tight request loop.
+        return;
+      }
       if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
         this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
       }

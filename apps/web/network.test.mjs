@@ -137,9 +137,13 @@ test("reconnect discovers durable remote records before uploading only missing l
 
 test("empty replay is not proof of readiness when host still has unconfirmed operations",async()=>{
   const transitions=[],sent=[],socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
-  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  let timer;
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:fn=>{timer=fn;return 1;},unschedule:()=>{}});
   c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
   await c.message(socket,"replay-end",c.generation);assert.equal(sent.at(-1),"replay-ready");
-  await c.message(socket,"not-ready",c.generation);assert.equal(sent.at(-1),"replay");assert.deepEqual(transitions,[true]);
+  const requests=sent.length;
+  await c.message(socket,"not-ready",c.generation);
+  assert.equal(sent.length,requests);assert.equal(c.serverReady,false);assert.deepEqual(transitions,[true]);
+  timer();assert.equal(sent.at(-1),"replay");
   await c.message(socket,"replay-end",c.generation);await c.message(socket,"ready",c.generation);assert.deepEqual(transitions,[true,false]);c.close();
 });

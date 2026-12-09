@@ -98,11 +98,34 @@ def run():
                             count_local(pc,i+1)
                         pc.locator("#marker-tool").click()
                         stroke(pc,.42,.3,.58,.52);count_local(pc,21)
-                        with pc.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/editor"),timeout=45000) as response:
+                        # Hold the owner's transport until the phone has joined.
+                        # This must not delay QR display or expose an empty journal.
+                        pc.evaluate("""() => {
+                          const send=WebSocket.prototype.send;
+                          window.releaseOwner=()=>{
+                            window.holdOwner=false;
+                            for(const [socket,value] of window.heldOwner.splice(0))send.call(socket,value);
+                          };
+                          window.holdOwner=true;window.heldOwner=[];
+                          WebSocket.prototype.send=function(value){
+                            if(window.holdOwner){window.heldOwner.push([this,value]);return;}
+                            send.call(this,value);
+                          };
+                        }""")
+                        qr_start=time.monotonic()
+                        with pc.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/operator/board"),timeout=15000) as response:
                             pc.locator("#pair-create").click()
-                        invite=response.value.json()["url"]
+                        invite=response.value.json()["invite"]["url"]
+                        expect(pc.locator("#pair-result")).to_be_visible(timeout=5000)
+                        assert time.monotonic()-qr_start<5, "QR waited for owner transport"
                         phone.goto(invite)
+                        expect(phone.locator("#board")).to_have_class("restoring",timeout=15000)
+                        expect(phone.locator("#pen-tool")).to_be_disabled()
+                        phone.wait_for_timeout(1200)
+                        expect(phone.locator("#board")).to_have_class("restoring")
+                        pc.evaluate("window.releaseOwner()")
                         expect(phone.locator("#board")).not_to_have_class("restoring",timeout=45000)
+                        assert len(journal(phone))==21, "incomplete first publication"
                         expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
                         n=converge(pc,phone,21)
                         rail=phone.locator(".tools").bounding_box()
@@ -135,11 +158,16 @@ def run():
                         phone.reload()
                         expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
                         converge(pc,phone,n)
+                        pc.close()
+                        phone.reload()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        assert len(journal(phone))==n, "owner offline recovery lost operations"
                         assert not errors,errors
                         print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations")
                     finally:
                         for name,page in [("pc",pc),("phone",phone)]:
-                            try:page.screenshot(path=str(ART/(name+".png")))
+                            try:
+                                if not page.is_closed():page.screenshot(path=str(ART/(name+".png")))
                             except Exception:pass
                         browser.close()
             finally:
