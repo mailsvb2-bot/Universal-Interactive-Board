@@ -50,6 +50,9 @@ try{
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Set();
   let syncFailure=false;
+  // The creator owns the local document independently of the transport grant.
+  // Guests must not acquire offline authority from cached role metadata.
+  const editingBlocked=()=>initialSync||(!boardOwner&&(syncFailure||connection.role==="viewer"));
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
   function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
@@ -96,7 +99,7 @@ try{
     },
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
-    report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report("Связь потеряна · локальная копия может быть неполной");}},
+    report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report(boardOwner?"Нет связи · изменения сохраняются локально":"Связь потеряна · локальная копия может быть неполной");}},
     receiveBatch:async (packets,isCurrent)=>{
       await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory);
       if(!isCurrent())throw new Error("Сеанс завершён");
@@ -128,7 +131,7 @@ try{
     if(!boardId&&!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
     connection.connect(token);el("pair").value="";return true;
   }
-  if(boardId&&!boardOwner)connection.role=previousRole??"viewer";
+  if(boardId&&!boardOwner)connection.role="viewer";
   if(fragment&&!boardId)el("pair").value=fragment;
   function updateConnectionControls(){
     el("pair-manual").hidden=Boolean(boardId);
@@ -282,13 +285,13 @@ try{
   }
   const tools=()=>{el("retry").disabled=!failed||saving||invalidStroke;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const settings=["tool","device","sensitivity","offset-x","offset-y","smooth","width","color"];
-  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=active!==null||initialSync||syncFailure||connection.role==="viewer";el("reset-calibration").disabled=active!==null;};
+  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=active!==null||editingBlocked();el("reset-calibration").disabled=active!==null;};
   const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
   const updatePenButtons=()=>{for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]]){el(id).setAttribute("aria-pressed",String(editMode===null&&el("tool").value===value));}};
   el("tool").addEventListener("change",()=>{setMode(null);updatePenButtons();});
-  for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]])el(id).onclick=()=>{if(active!==null||saving||importing||erasing||drag||initialSync||syncFailure||connection.role==="viewer")return;el("tool").value=value;setMode(null);saveSettings();updatePenButtons();};
+  for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]])el(id).onclick=()=>{if(active!==null||saving||importing||erasing||drag||editingBlocked())return;el("tool").value=value;setMode(null);saveSettings();updatePenButtons();};
   el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();report("Калибровка сброшена");};
   const screenPoint=e=>canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),document.body.classList.contains("forced-landscape"));
   const pos=e=>{const p=screenPoint(e);return {x:p.x-renderer.originX,y:p.y-renderer.originY,time:e.timeStamp};};
@@ -337,7 +340,7 @@ try{
   const historyLimit=4096;
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=initialSync||syncFailure||connection.role==="viewer";
+    const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
     for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
@@ -351,7 +354,7 @@ try{
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
-  function pageBusy(){return initialSync||syncFailure||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
+  function pageBusy(){return editingBlocked()||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
     const busy=pageBusy(),readonly=connection.role==="viewer",list=el("page-list");
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
@@ -400,7 +403,7 @@ try{
   el("page-rename").onclick=async()=>{const page=bridge.pages().find(p=>p.id===currentPage);if(!page)return;const name=prompt("Название страницы",page.name);if(name?.trim())await changePage(page,name.trim());};
   el("page-delete").onclick=async()=>{const page=bridge.pages().find(p=>p.id===currentPage);if(page&&page.id!=="1"&&confirm("Удалить страницу? Рисунки сохранятся в журнале."))await changePage(page,page.name,false);};
   async function edit(target,next,record=true,mask=0,segment=0,transition=null){
-    if(!target||saving||importing||active!==null||erasing||drag||connection.role==="viewer"||(replayingHistory&&!transition))return false;
+    if(!target||saving||importing||active!==null||erasing||drag||editingBlocked()||(replayingHistory&&!transition))return false;
     const before=bridge.objectState(target);if(!before)return false;
     if(mask===32)before.visible=bridge.segmentVisible(target,segment);
     const after={...before,...next};
@@ -480,7 +483,7 @@ try{
   canvas.addEventListener("pointercancel",e=>{if(drag?.pointer!==e.pointerId)return;drag=null;renderer.dragOffset=null;if(renderer.resizePending)resizeBoard();renderer.request();notifyWrites();updateEditControls();});
   canvas.addEventListener("lostpointercapture",e=>{if(drag?.pointer!==e.pointerId)return;drag=null;renderer.dragOffset=null;if(renderer.resizePending)resizeBoard();renderer.request();notifyWrites();updateEditControls();});
   async function replayHistory(direction){
-    if(initialSync||replayingHistory||saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
+    if(editingBlocked()||replayingHistory||saving||importing||active!==null||erasing||drag)return;
     replayingHistory=true;
     try{
       const latest=history[direction].at(-1);if(!latest||(latest.page??"1")!==currentPage)return;
@@ -494,7 +497,7 @@ try{
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
   }
   async function replayHistoryItem(direction){
-    if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
+    if(saving||importing||active!==null||erasing||drag||editingBlocked())return;
     const item=history[direction].at(-1);if(!item)return;
     const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
     if(!mask){
@@ -643,7 +646,7 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(initialSync||syncFailure){el("network-status").textContent="Дождитесь актуальной доски";return;}
+    if(editingBlocked()){el("network-status").textContent="Дождитесь актуальной доски";return;}
     if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();const p=screenPoint(e);panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:p.x,startY:p.y};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
     if(replayingHistory||initialSync)return;
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
