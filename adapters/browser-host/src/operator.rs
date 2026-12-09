@@ -229,7 +229,9 @@ pub fn serve(
                         } else {
                             "viewer"
                         };
-                        format!(r#"{{"id":"{id}","role":"{role}","online":{online},"ready":{ready}}}"#)
+                        format!(
+                            r#"{{"id":"{id}","role":"{role}","online":{online},"ready":{ready}}}"#
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(",");

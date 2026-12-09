@@ -270,7 +270,10 @@ impl Gateway {
             .filter(|grant| grant.expires_ms > now)
             .collect();
         for grant in grants {
-            let ready = state.room.peer_caught_up(grant, now).map_err(Error::Runtime)?;
+            let ready = state
+                .room
+                .peer_caught_up(grant, now)
+                .map_err(Error::Runtime)?;
             peers.insert(grant.peer, (grant.role, true, ready));
         }
         Ok(peers

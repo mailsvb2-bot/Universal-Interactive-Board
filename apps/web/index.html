@@ -9,6 +9,12 @@
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
 <title>Universal Interactive Board</title>
 <link rel="stylesheet" href="./style.css">
+<link rel="preload" href="./uib_web.wasm" as="fetch" type="application/wasm" crossorigin="anonymous">
+<link rel="modulepreload" href="./app.js">
+<link rel="modulepreload" href="./bridge.js">
+<link rel="modulepreload" href="./network.js">
+<link rel="modulepreload" href="./renderer.js">
+<link rel="modulepreload" href="./storage.js">
 </head>
 <body>
 <header><strong>Universal Interactive Board</strong><span id="status" role="status">Загрузка…</span></header>
