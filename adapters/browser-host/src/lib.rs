@@ -46,6 +46,7 @@ struct State {
     subscribers: BTreeMap<u128, Subscriber>,
     next_browser_peer: u128,
     owner_published: bool,
+    publication_path: Option<std::path::PathBuf>,
 }
 
 pub struct Gateway {
@@ -57,11 +58,32 @@ pub struct Gateway {
 }
 
 impl State {
+    // Initial publication is a durable lifecycle fact, not socket presence.
+    fn publish_owner(&mut self) -> Result<(), Error> {
+        if self.owner_published {
+            return Ok(());
+        }
+        if let Some(path) = &self.publication_path {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)
+                .map_err(Error::Io)?;
+            file.sync_all().map_err(Error::Io)?;
+            #[cfg(unix)]
+            if let Some(parent) = path.parent() {
+                std::fs::File::open(parent)
+                    .and_then(|directory| directory.sync_all())
+                    .map_err(Error::Io)?;
+            }
+        }
+        self.owner_published = true;
+        Ok(())
+    }
+
     fn remove_peer(&mut self, peer: u128) {
         self.subscribers.remove(&peer);
-        if peer == 1 {
-            self.owner_published = false;
-        }
         let ids = self.room.preview_ids_for(peer);
         self.room.revoke(peer);
         {
@@ -157,7 +179,14 @@ impl Gateway {
         )
         .map_err(|_| Error::Protocol)?;
         let invites = Invitations::open_devices(path, epoch).map_err(|_| Error::Protocol)?;
-        Self::with_invites(room, origin, format!("/room/{id}"), invites, epoch)
+        let gateway = Self::with_invites(room, origin, format!("/room/{id}"), invites, epoch)?;
+        {
+            let mut state = gateway.state.lock().map_err(|_| Error::Lock)?;
+            let publication = path.with_file_name("published-v1");
+            state.owner_published = publication.try_exists().map_err(Error::Io)?;
+            state.publication_path = Some(publication);
+        }
+        Ok(gateway)
     }
 
     fn with_invites(
@@ -178,6 +207,7 @@ impl Gateway {
                 subscribers: BTreeMap::new(),
                 next_browser_peer,
                 owner_published: false,
+                publication_path: None,
             }),
             origin,
             route,
@@ -465,7 +495,7 @@ impl Gateway {
                             // A scoped guest must not publish the old server journal
                             // while the owner is still uploading its local work.
                             if grant.peer == 1 && caught_up {
-                                state.owner_published = true;
+                                state.publish_owner()?;
                             }
                             caught_up
                                 && (self.route == "/room"
