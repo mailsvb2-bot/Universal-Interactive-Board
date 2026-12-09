@@ -226,7 +226,7 @@ try{
       show(await issue(role,generation,show));
     }catch(error){if(generation===requestGeneration){clearInvite();el("pair-feedback").textContent=error.message;el("pair-renew").hidden=false;}}
   }
-  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),750);void createInvite("editor");};
+  el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),200);void createInvite("editor");};
   el("pair-close").onclick=()=>dialog.close();
   let participantRefresh=null,participantRequest=0,participantBusy=false;
   async function refreshParticipants(){
@@ -236,8 +236,13 @@ try{
     try{
       const data=await boardRequest("participants");
       if(generation!==requestGeneration||request!==participantRequest)return;
-      if(dialog.open&&invitedPeer&&connection.serverReady&&!connection.pending.size&&connection.cursor>=packetCache.length&&data.participants.some(p=>p.id===invitedPeer&&p.online===true&&p.ready===true)){
-        dialog.close();report("Телефон синхронизирован");return;
+      if(dialog.open&&invitedPeer){
+        const joined=data.participants.find(p=>p.id===invitedPeer&&p.online===true);
+        if(joined){
+          dialog.close();
+          report(joined.ready?"Телефон синхронизирован":"Телефон подключён · восстановление доски продолжается");
+          return;
+        }
       }
       const list=el("participants");list.replaceChildren();
       for(const participant of data.participants){
@@ -548,7 +553,8 @@ try{
     erasing.points.push(point);
     renderer.eraserCursor={x:p.x,y:p.y,radius:12};
     renderer.request();
-    if(erasing.points.length>=128&&!erasing.running)void flushEraser();
+    // Sweep once per animation frame, rather than doing heavy geometry work
+    // inside a high-frequency pointer event.
   }
   function finishEraserUi(){
     if(erasing?.frame!==null&&erasing?.frame!==undefined)cancelAnimationFrame(erasing.frame);
@@ -568,21 +574,33 @@ try{
     const gesture=erasing;
     if(!gesture||gesture.running)return;
     if(gesture.frame!==null){cancelAnimationFrame(gesture.frame);gesture.frame=null;}
-    if(!gesture.points.length){
-      if(gesture.ending)finishEraserUi();
-      return;
-    }
+    if(!gesture.points.length&&(!gesture.ending||!gesture.last))return;
     const points=gesture.points.splice(0,128);
     if(gesture.last)points.unshift(gesture.last);
     gesture.last=points.at(-1);
     gesture.running=true;saving=true;
     try{
-      const hits=bridge.sweepEraser(points,12/gesture.scale);
+      let hits;
+      try{
+        hits=bridge.sweepEraser(points,12/gesture.scale);
+      }catch(error){
+        // A failed sweep leaves the previous canonical hit set intact.
+        // Persist that set before retrying the same path on the next frame.
+        if(!gesture.hits?.length)throw error;
+        hits=gesture.hits;
+        gesture.points.unshift(...points);
+        gesture.last=null;
+      }
+      gesture.hits=hits;
       renderer.invalidate();
-      if(hits.length){
-        // Paint the canonical projection before expensive history serialization.
-        // Keep the existing transaction owner locked until durable confirmation.
-        await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+      // Keep the canonical staged projection live across pointer frames.
+      // Commit on gesture end or before the bounded core hit window fills.
+      // This avoids a storage round trip for every movement.
+      if(hits.length&&(gesture.ending||hits.length>=256||gesture.last===null)){
+        // The frame callback already bounds sweep frequency. Yield only once
+        // before a durable batch, and discard uncommitted work on cancellation.
+        await new Promise(resolve=>setTimeout(resolve,0));
+        if(gesture.cancelled){bridge.cancelEraser();return;}
         const packets=bridge.prepareEraser(hits.length);
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
@@ -591,20 +609,21 @@ try{
         });
         const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
         const merged=mergeHistory(nextHistory);await persistBatch(db,packets,merged);
-        bridge.confirmEraser();acceptHistory(nextHistory,merged);
+        bridge.confirmEraser();gesture.hits=[];acceptHistory(nextHistory,merged);
         for(const packet of packets)recordPacket(packet);
         gesture.count+=hits.length;
         void connection.pump().catch(()=>connection.interrupt());
         report("Стерто сегментов: "+gesture.count);
-      }else bridge.cancelEraser();
+      }else if(gesture.ending)bridge.cancelEraser();
     }catch(error){
       bridge.cancelEraser();gesture.ending=true;gesture.points.length=0;
       report("Ластик: "+error.message);
     }finally{
       saving=false;gesture.running=false;renderer.invalidate();notifyWrites();
       if(erasing===gesture){
-        if(gesture.ending&&!gesture.points.length)finishEraserUi();
-        else if(gesture.points.length)scheduleEraser();
+        if(gesture.cancelled){bridge.cancelEraser();finishEraserUi();}
+        else if(gesture.ending&&!gesture.points.length)finishEraserUi();
+        else if(gesture.points.length||gesture.ending)scheduleEraser();
       }
     }
   }
