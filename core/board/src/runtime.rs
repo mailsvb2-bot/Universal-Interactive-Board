@@ -392,6 +392,21 @@ impl RoomRuntime {
         Ok(packets)
     }
 
+    /// Readiness is derived from the durable journal, not socket presence.
+    pub fn peer_caught_up(&mut self, grant: Grant, now: u64) -> Result<bool, RuntimeError> {
+        self.authorize(grant, false, now)?;
+        let peer = self
+            .peers
+            .get(&grant.peer)
+            .ok_or(RuntimeError::Session(SessionError::Revoked))?;
+        Ok(peer.sync.pending().next().is_none()
+            && self
+                .journal
+                .operations()
+                .iter()
+                .all(|(id, _)| peer.replay.contains(*id)))
+    }
+
     pub fn peer_progress(&mut self, grant: Grant, now: u64) -> Result<PeerProgress, RuntimeError> {
         self.authorize(grant, false, now)?;
         let peer = self

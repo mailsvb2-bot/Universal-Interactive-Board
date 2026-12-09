@@ -223,13 +223,13 @@ pub fn serve(
                 let peers = board.managed_participants().map_err(|e| format!("{e:?}"))?;
                 let list = peers
                     .iter()
-                    .map(|(id, role, online)| {
+                    .map(|(id, role, online, ready)| {
                         let role = if *role == Role::Editor {
                             "editor"
                         } else {
                             "viewer"
                         };
-                        format!(r#"{{"id":"{id}","role":"{role}","online":{online}}}"#)
+                        format!(r#"{{"id":"{id}","role":"{role}","online":{online},"ready":{ready}}}"#)
                     })
                     .collect::<Vec<_>>()
                     .join(",");

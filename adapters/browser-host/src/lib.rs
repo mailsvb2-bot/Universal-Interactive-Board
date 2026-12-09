@@ -252,7 +252,7 @@ impl Gateway {
     }
 
     /// Owner view includes offline browser grants, not just live sockets.
-    pub fn managed_participants(&self) -> Result<Vec<(u128, Role, bool)>, Error> {
+    pub fn managed_participants(&self) -> Result<Vec<(u128, Role, bool, bool)>, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Lock)?;
         let now = self.now();
         let devices = state
@@ -261,16 +261,21 @@ impl Gateway {
             .map_err(|_| Error::Unauthorized)?;
         let mut peers = BTreeMap::new();
         for (peer, role) in devices {
-            peers.insert(peer, (role, false));
+            peers.insert(peer, (role, false, false));
         }
-        for (grant, _, _) in state.subscribers.values() {
-            if grant.expires_ms > now {
-                peers.insert(grant.peer, (grant.role, true));
-            }
+        let grants: Vec<_> = state
+            .subscribers
+            .values()
+            .map(|(grant, _, _)| *grant)
+            .filter(|grant| grant.expires_ms > now)
+            .collect();
+        for grant in grants {
+            let ready = state.room.peer_caught_up(grant, now).map_err(Error::Runtime)?;
+            peers.insert(grant.peer, (grant.role, true, ready));
         }
         Ok(peers
             .into_iter()
-            .map(|(peer, (role, online))| (peer, role, online))
+            .map(|(peer, (role, online, ready))| (peer, role, online, ready))
             .collect())
     }
 
@@ -439,6 +444,19 @@ impl Gateway {
                             result.map_err(|_| Error::Protocol)?;
                         }
                         return Ok(());
+                    }
+                    WsMessage::Text(command) if command == "replay-ready" => {
+                        let ready = self
+                            .state
+                            .lock()
+                            .map_err(|_| Error::Lock)?
+                            .room
+                            .peer_caught_up(grant, self.now())
+                            .map_err(Error::Runtime)?;
+                        ws.send(WsMessage::Text(
+                            if ready { "ready" } else { "not-ready" }.into(),
+                        ))
+                        .map_err(Error::WebSocket)?;
                     }
                     WsMessage::Text(command) if command == "replay" => {
                         let packets = self
