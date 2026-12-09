@@ -285,7 +285,6 @@ try{
     if(queue.length)return flush();
     return true;
   }
-  function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
   let editMode=null,selected=null;
   // Only locally created actions enter this history; received peer packets never do.
   // The packet and cursor are persisted in the same IndexedDB transaction.
@@ -526,6 +525,9 @@ try{
       const hits=bridge.sweepEraser(points,12/gesture.scale);
       renderer.invalidate();
       if(hits.length){
+        // Paint the canonical projection before expensive history serialization.
+        // Keep the existing transaction owner locked until durable confirmation.
+        await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
         const packets=bridge.prepareEraser(hits.length);
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
@@ -596,7 +598,7 @@ try{
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed||finishingStroke)return;
     const events=e.getCoalescedEvents?.()??[];for(const item of events.length?events:[e])queue.push(bounded(pos(item)));
-    if(queue.length>=128)flush();else schedule();
+    flush();
   });
   async function save(){
     if(active===null||saving||invalidStroke||finishingStroke)return;

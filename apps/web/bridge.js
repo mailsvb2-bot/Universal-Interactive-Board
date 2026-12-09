@@ -97,6 +97,8 @@ export class BoardBridge {
   remoteCount(){return this.w.remote_preview_count();}
   renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
   count(){return this.w.stroke_count();}
+  *displayPackets(){const n=this.w.begin_display();try{for(let i=0;i<n;i++)yield this.read(this.w.display_packet(i));}finally{this.w.end_display();}}
+  renderLocalPreview(){const n=this.w.render_local_preview();return n===0?null:this.read(n);}
   displayCount(){return this.w.display_count();}
   renderDisplay(index){const n=this.w.render_display(index);return n===0?null:this.read(n);}
   render(index){
