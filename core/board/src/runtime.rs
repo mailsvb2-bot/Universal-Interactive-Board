@@ -399,12 +399,10 @@ impl RoomRuntime {
             .peers
             .get(&grant.peer)
             .ok_or(RuntimeError::Session(SessionError::Revoked))?;
+        // Confirmations are admitted only for committed journal operations.
+        // Equal cardinality therefore proves coverage without scanning history.
         Ok(peer.sync.pending().next().is_none()
-            && self
-                .journal
-                .operations()
-                .iter()
-                .all(|(id, _)| peer.replay.contains(*id)))
+            && peer.replay.count() == self.journal.operations().len())
     }
 
     pub fn peer_progress(&mut self, grant: Grant, now: u64) -> Result<PeerProgress, RuntimeError> {

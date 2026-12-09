@@ -553,7 +553,8 @@ try{
     erasing.points.push(point);
     renderer.eraserCursor={x:p.x,y:p.y,radius:12};
     renderer.request();
-    if(erasing.points.length>=128&&!erasing.running)void flushEraser();
+    // Sweep once per animation frame, rather than doing heavy geometry work
+    // inside a high-frequency pointer event.
   }
   function finishEraserUi(){
     if(erasing?.frame!==null&&erasing?.frame!==undefined)cancelAnimationFrame(erasing.frame);
@@ -585,7 +586,10 @@ try{
       // Commit on gesture end or before the bounded core hit window fills.
       // This avoids a storage round trip for every movement.
       if(hits.length&&(gesture.ending||hits.length>=256)){
-        await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+        // The frame callback already bounds sweep frequency. Yield only once
+        // before a durable batch, and discard uncommitted work on cancellation.
+        await new Promise(resolve=>setTimeout(resolve,0));
+        if(gesture.cancelled){bridge.cancelEraser();return;}
         const packets=bridge.prepareEraser(hits.length);
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
@@ -606,8 +610,9 @@ try{
     }finally{
       saving=false;gesture.running=false;renderer.invalidate();notifyWrites();
       if(erasing===gesture){
-        if(gesture.ending&&!gesture.points.length)finishEraserUi();
-        else if(gesture.points.length)scheduleEraser();
+        if(gesture.cancelled){bridge.cancelEraser();finishEraserUi();}
+        else if(gesture.ending&&!gesture.points.length)finishEraserUi();
+        else if(gesture.points.length||gesture.ending)scheduleEraser();
       }
     }
   }
