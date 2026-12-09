@@ -240,3 +240,22 @@ test("clear current page is atomic, cancelable and replayable through canonical 
   for(const p of committed){const target=p.slice(34,50),state=b.objectState(target);b.prepareGuardedHistory(target,{...state,visible:true},1,0,p.slice(18,34));b.confirmEdit();}
   assert.equal(b.count(),3);
 });
+
+test("overflow of accumulated eraser hits preserves the previous transaction and permits exact retry",async()=>{
+  const b=await board(),peer=await board();
+  for(let i=0;i<600;i++){
+    assert(b.begin(i+1,10+i*4,20,1,0x112233ff,2,1));
+    b.append(i+1,[{x:10+i*4,y:40,time:2}]);
+    const packet=b.prepare(i+1,0);b.confirm();peer.restore(packet);
+  }
+  const first=[{x:10,y:30},{x:806,y:30}];
+  const second=[{x:810,y:30},{x:2406,y:30}];
+  const hits=b.sweepEraser(first,1);assert.equal(hits.length,200);
+  assert.throws(()=>b.sweepEraser(second,1),/бюджет/);
+  assert.equal(b.count(),600);assert.equal(b.displayCount(),400);
+  const a=b.prepareEraser(hits.length);b.confirmEraser();
+  const remaining=b.sweepEraser(second,1);assert.equal(remaining.length,400);
+  const c=b.prepareEraser(remaining.length);b.confirmEraser();
+  for(const p of [...a,...c])peer.restore(p);
+  assert.equal(b.count(),0);assert.equal(peer.count(),0);
+});
