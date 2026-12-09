@@ -13,7 +13,7 @@ export class RoomConnection {
     this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
-    this.stopped=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
+    this.stopped=true;this.wanted=false;this.online=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
   }
   connect(token,{preserveRole=false}={}){
@@ -21,13 +21,30 @@ export class RoomConnection {
     const role=this.role;
     this.close({leave:!preserveRole});
     if(preserveRole)this.role=role;
-    this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.open(token);
+    this.wanted=true;this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.open(token);
   }
   recoverConnection(){
     if(!this.endpoint()||!this.recover)throw new Error("Нет сохранённого подключения");
     if(this.paired)return;
     const resume=this.resume;
-    this.pause();this.resume=resume;this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.reconnect();
+    this.pause();this.resume=resume;this.wanted=true;this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.reconnect();
+  }
+  // Browser lifecycle events feed the existing session owner; never create a second socket path.
+  setOnline(online){
+    const changed=this.online!==online;this.online=online;
+    if(!changed||!this.wanted)return;
+    if(!online){
+      this.unschedule(this.retryTimer);this.retryTimer=null;
+      if(this.ws)this.interrupt();
+      this.report("Нет сети · локальные данные сохранены");
+      return;
+    }
+    this.wake();
+  }
+  wake(){
+    if(!this.wanted||!this.online||this.paired||this.ws||(!this.resume&&!this.recover))return;
+    this.unschedule(this.retryTimer);this.retryTimer=null;
+    this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.reconnect();
   }
   pause(){
     const role=this.role;
@@ -64,7 +81,7 @@ export class RoomConnection {
     };
   }
   reconnect(){
-    if(this.stopped||this.retryTimer!==null)return;
+    if(this.stopped||!this.online||this.retryTimer!==null)return;
     if((!this.resume&&!this.recover)||this.retries>=MAX_RETRIES||(this.initialStarted&&Date.now()-this.initialStarted>=45000)){
       this.stopped=true;this.report("Связь потеряна. Локальные данные сохранены.");return;
     }
@@ -78,11 +95,11 @@ export class RoomConnection {
         const recovered=(!this.resume||attempt>1)?await this.recover?.():null;
         if(this.stopped||generation!==this.generation)return;
         const auth=recovered??(this.resume?"resume:"+this.resume:null);
-        if(!auth){this.stopped=true;this.report("Нужно новое приглашение.");return;}
+        if(!auth){this.wanted=false;this.stopped=true;this.report("Нужно новое приглашение.");return;}
         this.open(auth);
       }catch(error){
         if(this.stopped||generation!==this.generation)return;
-        if([401,403,404].includes(error.status)){this.stopped=true;this.report("Доступ к доске завершён. Локальные данные сохранены.");return;}
+        if([401,403,404].includes(error.status)){this.wanted=false;this.stopped=true;this.report("Доступ к доске завершён. Локальные данные сохранены.");return;}
         this.reconnect();
       }
     },delay);
@@ -223,7 +240,7 @@ export class RoomConnection {
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }
   close({leave=true}={}){
-    this.stopped=true;this.resume=null;this.role=null;this.initialStarted=0;this.initialDeadline=0;++this.generation;
+    this.wanted=false;this.stopped=true;this.resume=null;this.role=null;this.initialStarted=0;this.initialDeadline=0;++this.generation;
     this.unschedule(this.retryTimer);this.retryTimer=null;
     const ws=this.ws;
     if(leave&&ws&&this.paired&&ws.readyState===1){try{ws.send("leave");}catch{}}
