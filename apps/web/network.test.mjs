@@ -32,8 +32,10 @@ test("a durable change immediately requests replay, including changes during rep
   await c.message(socket,"replay-end",c.generation);
   assert.deepEqual(sent,["replay","replay"]);
   await c.message(socket,"replay-end",c.generation);
+  assert.equal(sent.at(-1),"replay-ready");
   await c.message(socket,"changed",c.generation);
-  assert.deepEqual(sent,["replay","replay","replay"]);
+  await c.message(socket,"ready",c.generation);
+  assert.deepEqual(sent,["replay","replay","replay-ready","replay"]);
   c.close();
 });
 
@@ -47,6 +49,8 @@ test("initial replay publishes only after an empty replay with no pending writes
   const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,1);
   await c.message(socket,packet,c.generation);await c.message(socket,"replay-end",c.generation);
   assert.deepEqual(transitions,[true]);await c.message(socket,"replay-end",c.generation);
+  assert.deepEqual(transitions,[true]);
+  await c.message(socket,"ready",c.generation);
   assert.deepEqual(transitions,[true,false]);c.close();
 });
 
@@ -59,6 +63,7 @@ test("incoming journal records do not strand the initial replay barrier",async()
   c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
   const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,9);
   await c.message(socket,packet,c.generation);await c.message(socket,"replay-end",c.generation);await c.message(socket,"replay-end",c.generation);
+  await c.message(socket,"ready",c.generation);
   assert.deepEqual(transitions,[true,false]);assert.equal(c.cursor,1);assert.equal(c.pending.size,0);c.close();
 });
 test("rotated input is inverse of a clockwise display transform",async()=>{
@@ -81,11 +86,13 @@ test("readiness is invalidated on a live change until the final empty replay",as
   const states=[],socket={readyState:1,bufferedAmount:0,send(){},close(){}};
   const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},onProgress:s=>states.push(s),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
   c.connect("a".repeat(64));await c.message(socket,"paired-viewer",c.generation);await c.message(socket,"replay-end",c.generation);
+  assert.equal(states.at(-1).caughtUp,false);
+  await c.message(socket,"ready",c.generation);
   assert.equal(states.at(-1).caughtUp,true);
   await c.message(socket,"changed",c.generation);assert.equal(states.at(-1).caughtUp,false);
   const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,1);v.setUint8(18,1);
   await c.message(socket,p,c.generation);await c.message(socket,"replay-end",c.generation);assert.equal(states.at(-1).caughtUp,false);
-  await c.message(socket,"replay-end",c.generation);assert.equal(states.at(-1).caughtUp,true);c.close();assert.equal(states.at(-1).caughtUp,false);
+  await c.message(socket,"replay-end",c.generation);await c.message(socket,"ready",c.generation);assert.equal(states.at(-1).caughtUp,true);c.close();assert.equal(states.at(-1).caughtUp,false);
 });
 
 test("the core resource window bounds durable writes without losing operations",async()=>{
@@ -126,4 +133,13 @@ test("reconnect discovers durable remote records before uploading only missing l
   await c.message(socket,"replay-end",c.generation);
   assert.equal(c.pending.size,1);assert.equal(sent.at(-1),local);
   c.close();
+});
+
+test("empty replay is not proof of readiness when host still has unconfirmed operations",async()=>{
+  const transitions=[],sent=[],socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  await c.message(socket,"replay-end",c.generation);assert.equal(sent.at(-1),"replay-ready");
+  await c.message(socket,"not-ready",c.generation);assert.equal(sent.at(-1),"replay");assert.deepEqual(transitions,[true]);
+  await c.message(socket,"replay-end",c.generation);await c.message(socket,"ready",c.generation);assert.deepEqual(transitions,[true,false]);c.close();
 });

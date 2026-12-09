@@ -4,7 +4,9 @@ export class BoardBridge {
   static async load(){
     const response=await fetch("./uib_web.wasm");
     if(!response.ok)throw new Error("WASM unavailable");
-    const {instance}=await WebAssembly.instantiate(await response.arrayBuffer(),{});
+    const {instance}=WebAssembly.instantiateStreaming&&response.headers.get("content-type")?.split(";")[0]==="application/wasm"
+      ?await WebAssembly.instantiateStreaming(response,{})
+      :await WebAssembly.instantiate(await response.arrayBuffer(),{});
     return new BoardBridge(instance.exports);
   }
   write(bytes){

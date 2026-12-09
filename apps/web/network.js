@@ -14,7 +14,7 @@ export class RoomConnection {
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.retries=0;this.pumping=null;this.replayPending=false;
     this.stopped=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
-    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];
+    this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
   }
   connect(token,{preserveRole=false}={}){
     if(!this.endpoint()||! /^(?:resume:)?[0-9a-f]{64}$/.test(token))throw new Error("Нужен HTTPS и одноразовое приглашение");
@@ -44,7 +44,7 @@ export class RoomConnection {
       this.reconnect();return;
     }
     this.ws=ws;ws.binaryType="arraybuffer";
-    this.handshakeTimer=this.schedule(()=>{if(this.ws===ws&&!this.paired)ws.close();},5000);
+    this.handshakeTimer=this.schedule(()=>{if(this.ws===ws&&!this.paired)ws.close();},15000);
     ws.onopen=()=>{if(this.ws===ws){try{ws.send(auth);}catch{ws.close();}}};
     ws.onmessage=e=>{
       this.chain=this.chain.then(async()=>{
@@ -88,7 +88,7 @@ export class RoomConnection {
     },delay);
   }
   interrupt(){this.ws?.close();}
-  progress(){this.onProgress?.({paired:this.paired,synchronizing:this.synchronizing,caughtUp:this.replayCaughtUp,pending:this.pending.size,cursor:this.cursor,editor:this.editor});}
+  progress(){this.onProgress?.({paired:this.paired,synchronizing:this.synchronizing,caughtUp:this.replayCaughtUp&&this.serverReady,pending:this.pending.size,cursor:this.cursor,editor:this.editor});}
   async message(ws,data,generation){
     if(typeof data==="string"&&/^resume:[0-9a-f]{64}$/.test(data)){
       this.resume=data.slice(7);return;
@@ -102,7 +102,17 @@ export class RoomConnection {
     }
     if(!this.paired)throw new Error("No grant");
     if(data==="changed"){
-      this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;
+      this.serverReady=false;this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;
+    }
+    if(data==="ready"||data==="not-ready"){
+      if(!this.verifying)throw new Error("Unexpected readiness response");
+      this.verifying=false;this.verifyDeadline=0;
+      this.serverReady=data==="ready"&&this.replayCaughtUp&&!this.replayWake;
+      if(!this.serverReady){this.replayCaughtUp=false;this.requestReplay();this.progress();return;}
+      if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
+        this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
+      }
+      this.progress();return;
     }
     if(data==="replay-end"){
       await this.flushInbound(ws,generation);
@@ -115,9 +125,7 @@ export class RoomConnection {
       await this.pump();
       if(this.ws!==ws||this.generation!==generation)return;
       if(!this.replayCaughtUp)this.requestReplay();
-      else if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
-        this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");this.progress();
-      }
+      else if(!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length))this.verifyReady();
       this.progress();return;
     }
     if(!(data instanceof ArrayBuffer)||data.byteLength<18)throw new Error("Protocol");
@@ -134,7 +142,7 @@ export class RoomConnection {
     }
     if((kind>=3&&kind<=5)||kind===9){this.preview(data);return;}
     if(kind!==1&&kind!==6&&kind!==7&&kind!==8)throw new Error("Packet");
-    this.replayCaughtUp=false;this.replayReceived=true;this.progress();
+    this.serverReady=false;this.replayCaughtUp=false;this.replayReceived=true;this.progress();
     if(this.synchronizing){this.initialStarted=Date.now();this.initialDeadline=this.initialStarted+45000;}
     this.inbound.push(data);
     // The host sends bounded batches with replay-end. ACK only after the
@@ -153,8 +161,12 @@ export class RoomConnection {
     }
     this.progress();
   }
+  verifyReady(){
+    if(this.verifying||!this.paired||!this.ws||this.replayPending)return;
+    this.verifying=true;this.verifyDeadline=Date.now()+15000;this.ws.send("replay-ready");
+  }
   requestReplay(){
-    if(!this.paired||this.replayPending||!this.ws||this.ws.bufferedAmount>300000)return;
+    if(!this.paired||this.replayPending||this.verifying||!this.ws||this.ws.bufferedAmount>300000)return;
     this.replayPending=true;this.replayReceived=false;this.replayWake=false;this.replayDeadline=Date.now()+15000;
     this.ws.send("replay");
   }
@@ -164,7 +176,7 @@ export class RoomConnection {
       if(!this.paired||generation!==this.generation)return;
       const now=Date.now();
       if(this.synchronizing&&this.initialDeadline&&now>=this.initialDeadline){this.stopped=true;this.report("Восстановление не завершено. Повторите подключение.");this.interrupt();return;}
-      if((this.replayDeadline&&now>=this.replayDeadline)||(this.ackDeadline&&now>=this.ackDeadline)){
+      if((this.replayDeadline&&now>=this.replayDeadline)||(this.ackDeadline&&now>=this.ackDeadline)||(this.verifyDeadline&&now>=this.verifyDeadline)){
         this.report("Синхронизация не подтверждена. Восстанавливаем связь…");this.interrupt();return;
       }
       try{this.requestReplay();void this.pump().catch(()=>this.ws?.close());}
@@ -191,14 +203,14 @@ export class RoomConnection {
         if(this.confirmed.has(key)||this.pending.has(key)){this.cursor++;continue;}
         if(this.pending.size>=this.replayPackets||ws.bufferedAmount>300000)break;
         if(!this.pending.size)this.ackDeadline=Date.now()+15000;
-        this.pending.set(key,packet);ws.send(packet);this.cursor++;
+        this.serverReady=false;this.pending.set(key,packet);ws.send(packet);this.cursor++;
       }
     }finally{if(this.pumping===ws){this.pumping=null;this.progress();}}
   }
   detach(){
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
-    this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];
+    this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
     this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }

@@ -40,6 +40,8 @@ try{
   placePageTools();
   touchBoard.addEventListener("change",()=>{document.body.classList.toggle("touch-board",touchBoard.matches);placePageTools();});
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
+  canvas.dataset.sync=initialSync?"pending":"offline";
+  canvas.parentElement.dataset.sync=canvas.dataset.sync;
   // A durable local copy can be viewed immediately; network readiness is separate.
   let hasVisibleCopy=packetCache.length>0;
   renderer.restoring=initialSync&&!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);
@@ -81,9 +83,9 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
-    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";},
+    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;},
     onSync:pending=>{
-      if(pending&&!boardOwner){initialSync=true;renderer.restoring=!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);}
+      if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);}
       if(!pending){syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");refreshPages();renderer.invalidate();if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;}
       updateEditControls();
     },
@@ -170,17 +172,27 @@ try{
       nextDb?.close();importing=false;notifyWrites();updateEditControls();
     }
   }
-  async function issue(role){
+  async function waitOwnerReady(generation){
+    const until=performance.now()+45000;
+    while(performance.now()<until){
+      if(generation!==requestGeneration||!dialog.open)throw new Error("Приглашение отменено");
+      if(connection.paired&&!connection.synchronizing&&connection.serverReady&&!connection.pending.size&&connection.cursor>=packetCache.length&&!saving&&!importing)return;
+      if(connection.stopped)throw new Error("Связь компьютера с доской не установлена");
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    throw new Error("Последние рисунки ещё не подтверждены сервером");
+  }
+  async function issue(role,generation){
     if(location.protocol!=="https:")throw new Error("Для QR-подключения откройте доску по HTTPS");
-    let result;
     if(!boardId){
       if(!creating)creating=createBoard().finally(()=>{creating=null;});
-      const initial=await creating;
-      if(role==="editor")result=initial;
+      await creating;
     }
     if(!boardOwner)throw new Error("Приглашения создаёт компьютер, открывший доску.");
     if(connection.stopped){connection.recoverConnection();remember();}
-    if(!result)result=await boardRequest(role);
+    el("pair-feedback").textContent="Подтверждаем последние рисунки…";
+    await waitOwnerReady(generation);
+    const result=await boardRequest(role);
     const url=new URL(result.url);
     if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+boardId+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
     return result;
@@ -195,7 +207,7 @@ try{
     clearInvite();el("pair-renew").hidden=true;
     el("pair-feedback").textContent="Создаём приглашение…";
     try{
-      const result=await issue(role);
+      const result=await issue(role,generation);
       if(generation!==requestGeneration||!dialog.open)return;
       if(typeof result.peer!=="string"||!/^[0-9]+$/.test(result.peer))throw new Error("Некорректный номер подключения");
       invitedPeer=result.peer;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
@@ -213,15 +225,15 @@ try{
     try{
       const data=await boardRequest("participants");
       if(generation!==requestGeneration||request!==participantRequest)return;
-      if(dialog.open&&invitedPeer&&connection.paired&&data.participants.some(p=>p.id===invitedPeer&&p.online===true)){
-        dialog.close();report("Телефон подключён");return;
+      if(dialog.open&&invitedPeer&&connection.serverReady&&data.participants.some(p=>p.id===invitedPeer&&p.online===true&&p.ready===true)){
+        dialog.close();report("Телефон синхронизирован");return;
       }
       const list=el("participants");list.replaceChildren();
       for(const participant of data.participants){
         if(!/^[0-9]+$/.test(participant.id))continue;
         const line=document.createElement("li");
         line.textContent=participant.id==="1"?"Этот компьютер":participant.role==="editor"?"Устройство · рисование":"Устройство · просмотр";
-        line.textContent+=participant.online===true?" · в сети":" · не в сети";
+        line.textContent+=participant.ready===true?" · синхронизирован":participant.online===true?" · восстановление":" · не в сети";
         if(participant.id!=="1"){const button=document.createElement("button");button.textContent="Отключить";button.onclick=async()=>{try{await boardRequest("revoke/"+participant.id);await refreshParticipants();}catch(error){el("pair-feedback").textContent=error.message;}};line.append(" ",button);}
         list.append(line);
       }
@@ -601,7 +613,7 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(initialSync||syncFailure)return;
+    if(initialSync||syncFailure){el("network-status").textContent="Дождитесь актуальной доски";return;}
     if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();const p=screenPoint(e);panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:p.x,startY:p.y};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
     if(replayingHistory||initialSync)return;
     if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;

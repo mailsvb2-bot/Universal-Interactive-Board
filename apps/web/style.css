@@ -110,3 +110,5 @@ body.touch-board .page-tools button{font-size:11px;padding:4px 1px;min-height:30
 body.touch-board #viewport{grid-column:2;grid-row:1;min-width:0;min-height:0;padding:2px;position:relative;overflow:hidden}
 body.touch-board #network-status{font-size:10px;overflow-wrap:anywhere}
 body.touch-board #board{border-radius:0}
+
+#viewport[data-sync="pending"]:not(:has(#board.restoring))::after{content:"Локальная копия · обновление…";position:absolute;top:6px;right:8px;padding:4px 8px;background:#fff;color:#475569;border:1px solid #cbd5e1;border-radius:4px;font-size:12px;pointer-events:none;z-index:2}

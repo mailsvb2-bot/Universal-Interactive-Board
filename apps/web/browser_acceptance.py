@@ -98,9 +98,9 @@ def run():
                             count_local(pc,i+1)
                         pc.locator("#marker-tool").click()
                         stroke(pc,.42,.3,.58,.52);count_local(pc,21)
-                        with pc.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/operator/board")) as response:
+                        with pc.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/editor"),timeout=45000) as response:
                             pc.locator("#pair-create").click()
-                        invite=response.value.json()["invite"]["url"]
+                        invite=response.value.json()["url"]
                         phone.goto(invite)
                         expect(phone.locator("#board")).not_to_have_class("restoring",timeout=45000)
                         expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
