@@ -279,8 +279,8 @@ impl Gateway {
                 .room
                 .peer_caught_up(grant, now)
                 .map_err(Error::Runtime)?;
-            let ready = ready
-                && (self.route == "/room" || grant.peer == 1 || state.owner_published);
+            let ready =
+                ready && (self.route == "/room" || grant.peer == 1 || state.owner_published);
             peers.insert(grant.peer, (grant.role, true, ready));
         }
         Ok(peers
