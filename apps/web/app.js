@@ -159,7 +159,7 @@ try{
     if(!remaining){clearInvite();el("pair-feedback").textContent="Код истёк";el("pair-renew").hidden=false;}
   }
   let creating=null;
-  async function createBoard(){
+  async function createBoard(onInvitation){
     if(active!==null||saving||importing||erasing||drag||replayingHistory)throw new Error("Сначала завершите редактирование");
     if(!connection.stopped)throw new Error("Сначала отключитесь от текущей доски");
     importing=true;updateEditControls();
@@ -167,8 +167,10 @@ try{
     try{
       const data=await boardRequest("");
       if(!validSecret(data.board)||!validSecret(data.token)||!data.invite)throw new Error("Некорректный сеанс");
-      // Copy the current local drawing and undo history in a single transaction
-      // before publishing the new board identity or opening its transport.
+      // Display the validated invitation immediately. The server publication
+      // barrier keeps the guest hidden until migration and upload finish.
+      onInvitation(data.invite,data.board);
+      // Do not switch local identity until the copy transaction commits.
       nextDb=await openStorage(data.board);
       await persistBatch(nextDb,packetCache,allHistory);
       const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
@@ -180,11 +182,13 @@ try{
       nextDb?.close();importing=false;notifyWrites();updateEditControls();
     }
   }
-  async function issue(role,generation){
+  async function issue(role,generation,onInvitation){
     if(location.protocol!=="https:")throw new Error("Для QR-подключения откройте доску по HTTPS");
     let result;
     if(!boardId){
-      if(!creating)creating=createBoard().finally(()=>{creating=null;});
+      if(!creating)creating=createBoard((invite,id)=>{
+        if(role==="editor")onInvitation(validateInvitation(invite,id));
+      }).finally(()=>{creating=null;});
       const initial=await creating;
       if(role==="editor")result=initial;
     }
@@ -193,8 +197,11 @@ try{
     // Invitation issuance is independent of journal upload. The joining
     // device must pass the owner's publication barrier before it is ready.
     if(!result)result=await boardRequest(role);
+    return validateInvitation(result,boardId);
+  }
+  function validateInvitation(result,id){
     const url=new URL(result.url);
-    if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+boardId+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
+    if(url.origin!==location.origin||url.pathname!=="/"||url.search||!new RegExp("^#board="+id+"&pair=[0-9a-f]{64}$").test(url.hash)||!Number.isInteger(result.width)||result.width<21||result.width>177||!new RegExp("^[01]{"+result.width*result.width+"}$").test(result.modules)||result.ttl!==120)throw new Error("Некорректное приглашение");
     return result;
   }
   function drawQr(result){
@@ -206,14 +213,18 @@ try{
     const generation=++requestGeneration;
     clearInvite();el("pair-renew").hidden=true;
     el("pair-feedback").textContent="Создаём приглашение…";
-    try{
-      const result=await issue(role,generation);
+    const show=result=>{
       if(generation!==requestGeneration||!dialog.open)return;
       if(typeof result.peer!=="string"||!/^[0-9]+$/.test(result.peer))throw new Error("Некорректный номер подключения");
+      if(invitedPeer===result.peer)return;
+      clearInvite();
       invitedPeer=result.peer;expires=Date.now()+result.ttl*1000;drawQr(result);el("pair-result").hidden=false;
       el("pair-feedback").textContent="Ожидаем подключения телефона…";
       showExpiry();expiryTimer=setInterval(showExpiry,1000);void refreshParticipants();
-    }catch(error){if(generation===requestGeneration){el("pair-feedback").textContent=error.message;el("pair-renew").hidden=false;}}
+    };
+    try{
+      show(await issue(role,generation,show));
+    }catch(error){if(generation===requestGeneration){clearInvite();el("pair-feedback").textContent=error.message;el("pair-renew").hidden=false;}}
   }
   el("pair-create").onclick=()=>{clearInvite();el("pair-feedback").textContent="";dialog.showModal();participantRefresh=setInterval(()=>void refreshParticipants(),750);void createInvite("editor");};
   el("pair-close").onclick=()=>dialog.close();
