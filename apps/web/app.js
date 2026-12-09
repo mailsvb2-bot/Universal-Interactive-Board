@@ -25,8 +25,8 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  const bridge=await BoardBridge.load();
-  let db=await openStorage(boardId);
+  const [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
+  let db=openedDb;
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
@@ -40,7 +40,9 @@ try{
   placePageTools();
   touchBoard.addEventListener("change",()=>{document.body.classList.toggle("touch-board",touchBoard.matches);placePageTools();});
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
-  renderer.restoring=initialSync;canvas.classList.toggle("restoring",initialSync);
+  // A durable local copy can be viewed immediately; network readiness is separate.
+  let hasVisibleCopy=packetCache.length>0;
+  renderer.restoring=initialSync&&!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);
   let currentPage="1",desiredPage=null;
   try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??"local"));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
@@ -48,7 +50,7 @@ try{
   let syncFailure=false;
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
-  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
+  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);hasVisibleCopy=true;if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
@@ -81,23 +83,34 @@ try{
     onRole:()=>{remember();updateEditControls();},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";},
     onSync:pending=>{
-      if(pending&&!boardOwner){initialSync=true;renderer.restoring=true;if(!active&&!erasing&&!drag)canvas.classList.add("restoring");}
+      if(pending&&!boardOwner){initialSync=true;renderer.restoring=!hasVisibleCopy;canvas.classList.toggle("restoring",renderer.restoring);}
       if(!pending){syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");refreshPages();renderer.invalidate();if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;}
       updateEditControls();
     },
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report("Связь потеряна · локальная копия может быть неполной");}},
-    receive:async (packet,isCurrent)=>{
-      // Validate duplicates too: identical IDs must never hide divergent bytes.
-      // Remote commits can coexist with unstaged local ink. During an eraser
-      // gesture or local durable transaction, wait without acknowledging.
+    receiveBatch:async (packets,isCurrent)=>{
       await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory);
       if(!isCurrent())throw new Error("Сеанс завершён");
-      bridge.validate(packet);
-      if(known.has(key(packet)))return;
       importing=true;updateEditControls();
-      try{await persist(db,packet);bridge.restore(packet);recordPacket(packet);renderer.invalidate();fitIfIdle();}finally{importing=false;notifyWrites();updateEditControls();if(new DataView(packet).getUint8(1)===7&&!initialSync)refreshPages();}
+      try{
+        const fresh=[],batchKeys=new Set();
+        for(const packet of packets){
+          bridge.validate(packet);
+          const k=key(packet);
+          if(known.has(k))continue;
+          if(batchKeys.has(k))throw new Error("Повтор операции внутри пакета");
+          batchKeys.add(k);fresh.push(packet);
+        }
+        if(!fresh.length)return;
+        await persistBatch(db,fresh);
+        for(const packet of fresh){bridge.restore(packet);recordPacket(packet);}
+        hasVisibleCopy=true;
+        renderer.restoring=false;canvas.classList.remove("restoring");
+        renderer.invalidate();fitIfIdle();
+        if(fresh.some(p=>new DataView(p).getUint8(1)===7))refreshPages();
+      }finally{importing=false;notifyWrites();updateEditControls();}
     }
   });
   function joinRoom(token){
@@ -272,7 +285,6 @@ try{
     if(queue.length)return flush();
     return true;
   }
-  function schedule(){if(!flushScheduled){flushScheduled=true;requestAnimationFrame(flush);}}
   let editMode=null,selected=null;
   // Only locally created actions enter this history; received peer packets never do.
   // The packet and cursor are persisted in the same IndexedDB transaction.
@@ -298,7 +310,7 @@ try{
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=initialSync||syncFailure||connection.role==="viewer";
-    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
+    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
@@ -466,6 +478,38 @@ try{
     }
     await edit(item.target,direction==="undo"?item.before:item.after,false,mask,item.segment,{direction,item});
   }
+  el("clear-board").onclick=async()=>{
+    if(pageBusy()||connection.role==="viewer")return;
+    if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
+    saving=true;updateEditControls();
+    try{
+      const packets=bridge.prepareClear();
+      if(!packets.length)return;
+      const group=crypto.randomUUID();
+      const entries=packets.map(packet=>{
+        const target=packet.slice(34,50),before=bridge.objectState(target),operation=opId(packet);
+        if(!before)throw new Error("Объект не найден");
+        const predecessors=[];
+        for(let i=history.undo.length-1;i>=0;i--){
+          const prev=history.undo[i];
+          if(!(prev.mask&1)||!new Uint8Array(prev.target).every((v,j)=>v===new Uint8Array(target)[j]))continue;
+          if(bridge.ownedFields(target,prev.operation,1,0)){predecessors.push({operation:prev.operation,mask:1});break;}
+        }
+        return {target,before,after:{...before,visible:false},mask:1,segment:0,operation,predecessors,group,page:currentPage};
+      });
+      // Keep the entire clear action undoable, even on a large page.
+      const nextHistory={undo:[...history.undo.slice(-Math.max(1,historyLimit-entries.length)),...entries],redo:[]};
+      const merged=mergeHistory(nextHistory);
+      renderer.invalidate();
+      await persistBatch(db,packets,merged);
+      bridge.confirmEraser();acceptHistory(nextHistory,merged);
+      for(const packet of packets)recordPacket(packet);
+      selected=null;renderer.selection=null;renderer.invalidate();
+      void connection.pump().catch(()=>connection.interrupt());
+      report("Лист очищен");
+    }catch(error){bridge.cancelEraser();renderer.invalidate();report("Очистка не сохранена: "+error.message);}
+    finally{saving=false;notifyWrites();updateEditControls();}
+  };
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
   refreshPages();
@@ -513,6 +557,9 @@ try{
       const hits=bridge.sweepEraser(points,12/gesture.scale);
       renderer.invalidate();
       if(hits.length){
+        // Paint the canonical projection before expensive history serialization.
+        // Keep the existing transaction owner locked until durable confirmation.
+        await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
         const packets=bridge.prepareEraser(hits.length);
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
@@ -583,7 +630,7 @@ try{
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed||finishingStroke)return;
     const events=e.getCoalescedEvents?.()??[];for(const item of events.length?events:[e])queue.push(bounded(pos(item)));
-    if(queue.length>=128)flush();else schedule();
+    flush();
   });
   async function save(){
     if(active===null||saving||invalidStroke||finishingStroke)return;

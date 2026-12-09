@@ -57,10 +57,14 @@ export class BoardBridge {
     const hits=[];if(n){const data=this.read(n),v=new DataView(data);for(let i=0;i<n;i+=20)hits.push({target:data.slice(i,i+16),segment:v.getUint32(i+16,true)});}
     return hits;
   }
-  prepareEraser(count){
+  prepareClear(){return this.prepareBatch(this.w.clear_target_count(),()=>this.w.prepare_clear());}
+  prepareEraser(count){return this.prepareBatch(count,()=>this.w.prepare_eraser());}
+  prepareBatch(count,prepare){
     if(!count)return [];
-    const ids=crypto.getRandomValues(new Uint8Array(count*16));this.write(ids.buffer);
-    const data=this.read(this.w.prepare_eraser()),v=new DataView(data),packets=[];
+    const ids=new Uint8Array(count*16);
+    for(let i=0;i<ids.length;i+=65536)crypto.getRandomValues(ids.subarray(i,i+65536));
+    this.write(ids.buffer);
+    const data=this.read(prepare()),v=new DataView(data),packets=[];
     for(let offset=0;offset<data.byteLength;){
       const size=v.getUint32(offset,true);offset+=4;
       if(size<34||offset+size>data.byteLength)throw new Error("Некорректный пакет ластика");
@@ -97,6 +101,8 @@ export class BoardBridge {
   remoteCount(){return this.w.remote_preview_count();}
   renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
   count(){return this.w.stroke_count();}
+  *displayPackets(){const n=this.w.begin_display();try{for(let i=0;i<n;i++)yield this.read(this.w.display_packet(i));}finally{this.w.end_display();}}
+  renderLocalPreview(){const n=this.w.render_local_preview();return n===0?null:this.read(n);}
   displayCount(){return this.w.display_count();}
   renderDisplay(index){const n=this.w.render_display(index);return n===0?null:this.read(n);}
   render(index){

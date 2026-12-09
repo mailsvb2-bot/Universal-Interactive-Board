@@ -239,6 +239,85 @@ impl Board {
         if self.validate_edit(op)? == Outcome::Duplicate {
             return Ok(Outcome::Duplicate);
         }
+        self.apply_validated_edit(op, &mut BTreeMap::new(), false);
+        Ok(Outcome::Applied)
+    }
+
+    /// Validate the complete segment transaction before changing any field.
+    /// Refresh each affected object once, not once per erased segment.
+    pub fn apply_segment_batch(&mut self, ops: &[edit::Edit]) -> Result<(), ApplyError> {
+        self.apply_edit_batch(ops, edit::SEGMENT)
+    }
+
+    pub fn visible_page_objects(&self) -> Vec<u128> {
+        self.strokes()
+            .map(|stroke| stroke.id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Clear uses the existing visibility register, not a second document model.
+    pub fn prepare_clear(&self, ids: &[u128], author: u128) -> Result<Vec<edit::Edit>, ApplyError> {
+        let targets = self.visible_page_objects();
+        if ids.len() != targets.len() || self.edits.len() + ids.len() > 100_000 {
+            return Err(ApplyError::Capacity);
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        let mut clock = self.max_edit_clock();
+        let mut result = Vec::with_capacity(ids.len());
+        for (target, &id) in targets.into_iter().zip(ids) {
+            if !unique.insert(id) {
+                return Err(ApplyError::ConflictingId);
+            }
+            clock = clock.checked_add(1).ok_or(ApplyError::Capacity)?;
+            let mut op = edit::Edit::identity(target);
+            op.id = id;
+            op.clock = clock;
+            op.author = author;
+            op.mask = edit::VISIBILITY;
+            op.visible = false;
+            if self.validate_edit(op)? != Outcome::Applied {
+                return Err(ApplyError::ConflictingId);
+            }
+            result.push(op);
+        }
+        Ok(result)
+    }
+
+    pub fn apply_clear_batch(&mut self, ops: &[edit::Edit]) -> Result<(), ApplyError> {
+        self.apply_edit_batch(ops, edit::VISIBILITY)
+    }
+
+    fn apply_edit_batch(&mut self, ops: &[edit::Edit], mask: u8) -> Result<(), ApplyError> {
+        if self.edits.len() + ops.len() > 100_000 {
+            return Err(ApplyError::Capacity);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for &op in ops {
+            if op.mask != mask || !ids.insert(op.id) {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if self.validate_edit(op)? != Outcome::Applied {
+                return Err(ApplyError::ConflictingId);
+            }
+        }
+        let mut dirty = BTreeMap::new();
+        for &op in ops {
+            self.apply_validated_edit(op, &mut dirty, true);
+        }
+        for (target, old_layer) in dirty {
+            self.refresh_edit(target, old_layer);
+        }
+        Ok(())
+    }
+
+    fn apply_validated_edit(
+        &mut self,
+        op: edit::Edit,
+        dirty: &mut BTreeMap<u128, i32>,
+        deferred: bool,
+    ) {
         self.edits.insert(op.id, op);
         self.max_clock = self.max_clock.max(op.clock);
         let old_layer = self.winners.get(&op.target).map_or(0, |e| e.layer);
@@ -268,17 +347,24 @@ impl Board {
             }
         }
         if changed {
-            let keys: Vec<_> = self
-                .projected
-                .range((old_layer, op.target, 0)..=(old_layer, op.target, u32::MAX))
-                .map(|(key, _)| *key)
-                .collect();
-            for key in keys {
-                self.projected.remove(&key);
+            if deferred {
+                dirty.entry(op.target).or_insert(old_layer);
+            } else {
+                self.refresh_edit(op.target, old_layer);
             }
-            self.refresh(op.target);
         }
-        Ok(Outcome::Applied)
+    }
+
+    fn refresh_edit(&mut self, target: u128, old_layer: i32) {
+        let keys: Vec<_> = self
+            .projected
+            .range((old_layer, target, 0)..=(old_layer, target, u32::MAX))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in keys {
+            self.projected.remove(&key);
+        }
+        self.refresh(target);
     }
 
     pub fn is_current_edit(&self, op: edit::Edit) -> bool {

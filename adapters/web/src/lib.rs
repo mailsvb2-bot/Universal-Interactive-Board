@@ -15,6 +15,7 @@ const MAX_BUFFER: usize = 300_000;
 #[derive(Default)]
 struct State {
     board: Board,
+    display_snapshot: Vec<Stroke>,
     governor: Governor,
     page: u128,
     input: InputEngine,
@@ -963,6 +964,49 @@ pub extern "C" fn sweep_eraser(radius: f64) -> i32 {
     })
 }
 #[no_mangle]
+pub extern "C" fn clear_target_count() -> u32 {
+    STATE.with_borrow(|state| state.board.visible_page_objects().len() as u32)
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_clear() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let (ids, rest) = state.buffer.as_chunks::<16>();
+        if !rest.is_empty() {
+            return -1;
+        }
+        let ids: Vec<_> = ids.iter().map(|id| u128::from_le_bytes(*id)).collect();
+        let Ok(edits) = state.board.prepare_clear(&ids, state.author) else {
+            return -1;
+        };
+        state.buffer.clear();
+        for edit in &edits {
+            let Ok(packet) = (Message::Edit {
+                room: 1,
+                edit: *edit,
+            })
+            .encode() else {
+                return -1;
+            };
+            state
+                .buffer
+                .extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            state.buffer.extend_from_slice(&packet);
+        }
+        state.staged_eraser = edits;
+        state.eraser_projection = Some(Vec::new());
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn prepare_eraser() -> i32 {
     STATE.with_borrow_mut(|state| {
         if state.staged.is_some()
@@ -1008,10 +1052,13 @@ pub extern "C" fn confirm_eraser() -> i32 {
         if edits.is_empty() {
             return -1;
         }
-        for op in edits {
-            if state.board.apply_edit(op).is_err() {
-                return -1;
-            }
+        let result = if edits[0].mask == uib_board::edit::VISIBILITY {
+            state.board.apply_clear_batch(&edits)
+        } else {
+            state.board.apply_segment_batch(&edits)
+        };
+        if result.is_err() {
+            return -1;
         }
         state.eraser_hits.clear();
         state.eraser_projection = None;
@@ -1028,6 +1075,56 @@ pub extern "C" fn cancel_eraser() {
 }
 
 // Display-only ABI. Existing count/render remain the durable snapshot.
+/// Build one sequential display snapshot; never re-scan the board for every item.
+/// The snapshot is discarded as soon as the renderer completes its pass.
+#[no_mangle]
+pub extern "C" fn begin_display() -> u32 {
+    STATE.with_borrow_mut(|state| {
+        state.display_snapshot = match &state.eraser_projection {
+            Some(strokes) => strokes.clone(),
+            None => state.board.strokes().cloned().collect(),
+        };
+        state.display_snapshot.len() as u32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn display_packet(index: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some(stroke) = state.display_snapshot.get(index as usize) else {
+            return 0;
+        };
+        let Ok(packet) = (Message::Stroke {
+            room: 1,
+            stroke: stroke.clone(),
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn end_display() {
+    STATE.with_borrow_mut(|state| state.display_snapshot.clear());
+}
+
+#[no_mangle]
+pub extern "C" fn render_local_preview() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        let Some(stroke) = state.input.render_preview() else {
+            return 0;
+        };
+        let Ok(packet) = (Message::Stroke { room: 1, stroke }).encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn display_count() -> u32 {
     STATE.with_borrow(|s| {

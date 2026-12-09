@@ -214,3 +214,29 @@ test("guarded undo and redo of a newly created stroke use canonical visibility o
   assert.throws(()=>b.prepareGuardedHistory(target,state,1,0,zero));
   b.prepareGuardedHistory(target,state,1,0,undo.slice(18,34));b.confirmEdit();assert.equal(b.objectState(target).visible,true);
 });
+
+test("linear display snapshot matches canonical order and eraser projection",async()=>{
+  const b=await board();
+  for(let i=0;i<80;i++){
+    assert(b.begin(i+1,10+i,20,1,0x112233ff,2,1));
+    b.append(i+1,[{x:10+i,y:40,time:2}]);b.prepare(i+1,0);b.confirm();
+  }
+  const check=()=>assert.deepEqual([...b.displayPackets()],Array.from({length:b.displayCount()},(_,i)=>b.renderDisplay(i)));
+  check();
+  const hits=b.sweepEraser([{x:12,y:30},{x:40,y:30}],1);assert(hits.length);
+  check();b.prepareEraser(hits.length);b.confirmEraser();check();
+  assert.equal(b.renderLocalPreview(),null);
+  assert(b.begin(999,20,20,1,0x112233ff,2,1));
+  assert.deepEqual(b.renderLocalPreview(),b.render(b.count()));b.cancel(999);
+});
+
+test("clear current page is atomic, cancelable and replayable through canonical edits",async()=>{
+  const b=await board(),peer=await board();
+  for(let i=0;i<3;i++){assert(b.begin(i+1,10+i*20,20,1,0x112233ff,2,1));const p=b.prepare(i+1,0);b.confirm();peer.restore(p);}
+  const clear=b.prepareClear();assert.equal(clear.length,3);assert.equal(b.displayCount(),0);assert.equal(b.count(),3);
+  b.cancelEraser();assert.equal(b.displayCount(),3);
+  const committed=b.prepareClear();b.confirmEraser();assert.equal(b.count(),0);
+  for(const p of committed)peer.restore(p);assert.equal(peer.count(),0);
+  for(const p of committed){const target=p.slice(34,50),state=b.objectState(target);b.prepareGuardedHistory(target,{...state,visible:true},1,0,p.slice(18,34));b.confirmEdit();}
+  assert.equal(b.count(),3);
+});
