@@ -1,6 +1,6 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
-import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT} from "./renderer.js";
+import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
@@ -356,7 +356,7 @@ try{
   function pageBusy(){return initialSync||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
     const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
-    el("document-export").disabled=busy;
+    for(const id of ["document-export","page-export-svg","page-export-png"])el(id).disabled=busy;
     el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
@@ -544,12 +544,23 @@ try{
   };
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
+  function downloadDocument(blob,name){
+    const url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  for(const [id,extension] of [["page-export-svg","svg"],["page-export-png","png"]])el(id).onclick=async()=>{
+    if(pageBusy())return;
+    try{
+      const page=currentPage;
+      const blob=extension==="svg"?new Blob([exportPageSvg(bridge)],{type:"image/svg+xml"}):await exportPagePng(bridge);
+      downloadDocument(blob,"page-"+page+"."+extension);report("Страница экспортирована");
+    }catch(error){report("Экспорт: "+error.message);}
+  };
   el("document-export").onclick=async()=>{
     if(pageBusy())return;
     try{
-      const data=encodeDocument(await listPackets(db)),url=URL.createObjectURL(new Blob([data],{type:"application/octet-stream"}));
-      const link=document.createElement("a");link.href=url;link.download="board-"+new Date().toISOString().slice(0,10)+".uib";link.click();
-      setTimeout(()=>URL.revokeObjectURL(url),1000);report("Документ экспортирован");
+      const data=encodeDocument(await listPackets(db));
+      downloadDocument(new Blob([data],{type:"application/octet-stream"}),"board-"+new Date().toISOString().slice(0,10)+".uib");report("Документ экспортирован");
     }catch(error){report("Экспорт: "+error.message);}
   };
   el("document-import").onchange=async()=>{
