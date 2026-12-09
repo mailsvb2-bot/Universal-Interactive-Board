@@ -401,13 +401,13 @@ impl RoomRuntime {
         Ok(PeerProgress {
             confirmed: peer.replay.count(),
             pending: peer.sync.pending().count(),
-            known_strokes: self.journal.board().strokes().count(),
+            known_strokes: self.journal.board().base_strokes().count(),
         })
     }
 
     pub fn diagnostics(&self) -> Diagnostics {
         Diagnostics {
-            durable_strokes: self.journal.board().strokes().count(),
+            durable_strokes: self.journal.board().base_strokes().count(),
             preview_points: self.previews.points(),
             active_peers: self.session.active_peers(),
             pending_packets: self

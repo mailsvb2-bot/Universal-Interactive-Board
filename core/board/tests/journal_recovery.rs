@@ -83,3 +83,32 @@ fn corrupt_complete_frame_is_not_truncated() {
     ));
     assert_eq!(fs::read(path).unwrap(), data);
 }
+
+#[test]
+fn legacy_and_explicit_first_page_share_one_journal_identity() {
+    let dir = Temp::new("page-owner");
+    let path = dir.file();
+    let mut journal = JournaledBoard::open(&path).unwrap();
+    assert_eq!(
+        journal.commit_page_stroke(1, stroke(10)).unwrap(),
+        Outcome::Applied
+    );
+    assert_eq!(journal.commit(stroke(10)).unwrap(), Outcome::Duplicate);
+    assert_eq!(
+        journal.commit_page_stroke(2, stroke(11)).unwrap(),
+        Outcome::Applied
+    );
+    assert!(matches!(
+        journal.commit(stroke(11)),
+        Err(JournalError::Document(uib_board::ApplyError::ConflictingId))
+    ));
+    drop(journal);
+    let mut reopened = JournaledBoard::open(&path).unwrap();
+    assert_eq!(reopened.board().stroke_page(10), 1);
+    assert_eq!(reopened.board().stroke_page(11), 2);
+    assert_eq!(
+        reopened.commit_page_stroke(2, stroke(11)).unwrap(),
+        Outcome::Duplicate
+    );
+    assert!(reopened.commit(stroke(11)).is_err());
+}

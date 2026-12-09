@@ -91,26 +91,24 @@ impl State {
             if !deliver {
                 continue;
             }
-            if peer != source
-                && matches!(
-                    sender.try_send(
-                        if matches!(
-                            &message,
-                            Message::Stroke { .. }
-                                | Message::Edit { .. }
-                                | Message::Page { .. }
-                                | Message::PageStroke { .. }
-                        ) {
-                            // A wakeup is not an operation: canonical replay still owns durable delivery.
-                            Vec::new()
-                        } else {
-                            packet.to_vec()
-                        }
-                    ),
-                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-                )
-            {
-                overflow.push(peer);
+            if peer == source {
+                continue;
+            }
+            let durable = matches!(
+                &message,
+                Message::Stroke { .. }
+                    | Message::Edit { .. }
+                    | Message::Page { .. }
+                    | Message::PageStroke { .. }
+            );
+            match sender.try_send(if durable { Vec::new() } else { packet.to_vec() }) {
+                Ok(()) => {}
+                // Durable work already belongs to the journal. A full notification
+                // queue is not a lost operation: periodic replay repairs it.
+                Err(TrySendError::Full(_)) if durable => {}
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    overflow.push(peer);
+                }
             }
         }
         for peer in overflow {

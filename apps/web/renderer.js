@@ -23,35 +23,14 @@ export function canvasPoint(clientX,clientY,rect,rotated=false){
 export function fitScale(width,height,zoom=1){
   return Math.max(.001,Math.min(width/PAGE_WIDTH,height/PAGE_HEIGHT))*zoom;
 }
-export function landscapeBounds(bounds){
-  const width=bounds.maxX-bounds.minX,height=bounds.maxY-bounds.minY;
-  const targetWidth=Math.max(width,height*PAGE_WIDTH/PAGE_HEIGHT),targetHeight=Math.max(height,width*PAGE_HEIGHT/PAGE_WIDTH);
-  return {minX:bounds.minX-(targetWidth-width)/2,maxX:bounds.maxX+(targetWidth-width)/2,minY:bounds.minY-(targetHeight-height)/2,maxY:bounds.maxY+(targetHeight-height)/2};
-}
-export function packetBounds(packet,bounds){
-  const v=new DataView(packet),n=v.getUint32(46,true),r=v.getFloat64(38,true)/2;
-  for(let i=0;i<n;i++){
-    const x=v.getFloat64(50+i*16,true),y=v.getFloat64(58+i*16,true);
-    bounds.minX=Math.min(bounds.minX,x-r);bounds.minY=Math.min(bounds.minY,y-r);
-    bounds.maxX=Math.max(bounds.maxX,x+r);bounds.maxY=Math.max(bounds.maxY,y+r);
-  }
-  return bounds;
-}
 export class Renderer {
   constructor(canvas,bridge){
-    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.originX=0;this.originY=0;this.panX=0;this.panY=0;this.boundsDirty=true;this.bounds=null;this.restoring=false;this.low=false;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
+    this.canvas=canvas;this.bridge=bridge;this.ctx=canvas.getContext("2d");this.scale=1;this.zoom=1;this.originX=0;this.originY=0;this.panX=0;this.panY=0;this.bounds=Object.freeze({minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT});this.restoring=false;this.renderFps=60;this.pending=false;this.last=0;this.committed=document.createElement("canvas");this.dirty=true;this.selection=null;this.dragOffset=null;
   }
   resize(){
     const viewport=this.canvas.parentElement,style=getComputedStyle(viewport);
     const width=Math.max(1,viewport.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight));
     const height=Math.max(1,viewport.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom));
-    if(this.boundsDirty||!this.bounds){
-      const bounds={minX:0,minY:0,maxX:PAGE_WIDTH,maxY:PAGE_HEIGHT};
-      for(let i=0,n=this.bridge.displayCount();i<n;i++){
-        const packet=this.bridge.renderDisplay(i);if(packet)packetBounds(packet,bounds);
-      }
-      this.bounds=landscapeBounds(bounds);this.boundsDirty=false;
-    }
     const bounds=this.bounds;
     const scale=Math.max(.000001,Math.min(width/(bounds.maxX-bounds.minX),height/(bounds.maxY-bounds.minY)))*this.zoom;
     const dpr=Math.min(devicePixelRatio||1,3),w=width,h=height;
@@ -67,8 +46,8 @@ export class Renderer {
     this.canvas.width=bw;this.canvas.height=bh;
     this.scale=scale;this.dpr=density;this.originX=originX;this.originY=originY;this.dirty=true;this.request();
   }
-  invalidate(){this.dirty=true;this.boundsDirty=true;this.request();}
-  fit(){this.panX=this.panY=0;this.zoom=1;this.boundsDirty=true;this.resize();}
+  invalidate(){this.dirty=true;this.request();}
+  fit(){this.panX=this.panY=0;this.zoom=1;this.resize();}
   pan(x,y){
     if(!Number.isFinite(x)||!Number.isFinite(y))return;
     this.panX=x;this.panY=y;
@@ -81,7 +60,7 @@ export class Renderer {
     if(this.pending)return;
     this.pending=true;
     const run=now=>{
-      if(this.low&&now-this.last<33){requestAnimationFrame(run);return;}
+      if(this.renderFps<60&&now-this.last<1000/this.renderFps){requestAnimationFrame(run);return;}
       this.pending=false;this.last=now;this.draw();
     };
     requestAnimationFrame(run);
@@ -94,11 +73,13 @@ export class Renderer {
       const cache=this.committed.getContext("2d");cache.setTransform(1,0,0,1,0,0);cache.fillStyle="#e2e8f0";cache.fillRect(0,0,canvas.width,canvas.height);
       cache.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
       cache.fillStyle="#fff";const b=this.bounds;cache.fillRect(b.minX*scale,b.minY*scale,(b.maxX-b.minX)*scale,(b.maxY-b.minY)*scale);
+      cache.beginPath();cache.rect(0,0,PAGE_WIDTH*scale,PAGE_HEIGHT*scale);cache.clip();
       for(let i=0,n=bridge.displayCount();i<n;i++)drawPacket(cache,bridge.renderDisplay(i),scale);
       this.dirty=false;
     }
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(this.committed,0,0);
     ctx.setTransform(dpr,0,0,dpr,this.originX*dpr,this.originY*dpr);
+    ctx.save();ctx.beginPath();ctx.rect(0,0,PAGE_WIDTH*scale,PAGE_HEIGHT*scale);ctx.clip();
     for(let i=0,n=bridge.remoteCount();i<n;i++){const remote=bridge.renderRemote(i);if(remote)drawPacket(ctx,remote,scale);}
     const preview=bridge.render(bridge.count());if(preview)drawPacket(ctx,preview,scale);
     if(this.eraserCursor){
@@ -115,5 +96,6 @@ export class Renderer {
         ctx.save();ctx.strokeStyle="#2563eb";ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(minX-6,minY-6,maxX-minX+12,maxY-minY+12);ctx.restore();
       }
     }
+    ctx.restore();
   }
 }

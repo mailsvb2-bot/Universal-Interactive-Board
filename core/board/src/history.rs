@@ -14,6 +14,29 @@ pub enum HistoryError {
 }
 
 impl Board {
+    /// Stage a compensation for an explicit local history entry. The local
+    /// cursor supplies the desired values; only the board can authorize the
+    /// exact field versions. Legacy stroke creation uses source zero.
+    pub fn guard_history_edit(&self, source: u128, mut next: Edit) -> Result<Edit, HistoryError> {
+        if !self.on_active_page(next.target) || self.stroke(next.target).is_none() {
+            return Err(HistoryError::Unknown);
+        }
+        let owned = self.owned_fields(next.target, source, next.mask, next.segment);
+        if owned == 0 || owned != next.mask {
+            return Err(HistoryError::Superseded);
+        }
+        // Old browser histories have no author or parent. Preserve their
+        // persisted cursor semantics instead of fabricating an author.
+        if let Some(original) = self.edit(source) {
+            if next.author != 0 && original.author == next.author {
+                next.parent = source;
+            }
+        }
+        self.validate_edit(next)
+            .map_err(|_| HistoryError::Invalid)?;
+        Ok(next)
+    }
+
     /// Recover the previous value for each field from immutable operations,
     /// not from a browser-side snapshot. Only the current writer may compensate.
     pub fn compensation(

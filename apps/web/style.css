@@ -86,28 +86,27 @@ body.forced-landscape footer{display:none}
 body.forced-landscape #viewport{position:relative}
 body.forced-landscape #landscape{display:none}
 
-/* One narrow side rail on touch devices; all canonical controls remain in the DOM. */
-body.touch-board{display:grid;grid-template-columns:104px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;gap:0}
-body.touch-board header{display:none}
-body.touch-board .tools{grid-column:1;grid-row:1;min-height:0;max-height:none;overflow:auto;padding:5px;border-right:1px solid #dbe3ee}
-body.touch-board .quick-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;overflow:visible;padding:0}
+/* One scroll owner for mobile controls. Page controls never overlay primary tools. */
+body.touch-board{display:grid;grid-template-columns:104px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;overscroll-behavior:none}
+body.touch-board header,body.touch-board footer{display:none}
+body.touch-board .tools{grid-column:1;grid-row:1;min-height:0;max-height:none;overflow:auto;padding:4px;border-right:1px solid #dbe3ee;overscroll-behavior:contain}
+body.touch-board .quick-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;overflow:visible;padding:0}
 body.touch-board .quick-tools>*{min-width:0;white-space:normal}
-body.touch-board .quick-tools button{padding:4px 2px;min-height:36px;font-size:11px;line-height:1.15}
+body.touch-board .quick-tools button{padding:3px 1px;min-height:36px;font-size:10px;line-height:1.15;overflow-wrap:anywhere}
 body.touch-board #pen-tool,body.touch-board #marker-tool{font-size:23px}
 body.touch-board .shape-picker,body.touch-board #pair-create,body.touch-board #network-status,body.touch-board #reconnect-now{grid-column:1/-1}
 body.touch-board .shape-picker{display:block;font-size:0}
 body.touch-board .shape-picker select{font-size:11px;width:100%;max-width:none;padding:5px 1px}
 body.touch-board .quick-tools label:not(.shape-picker){font-size:0;justify-content:center}
 body.touch-board #color{width:36px;height:32px}
-body.touch-board #landscape{display:none}
+body.touch-board #landscape{display:block}
 body.touch-board .advanced summary{font-size:11px}
 body.touch-board .advanced-tools{display:flex;flex-direction:column;align-items:stretch}
 body.touch-board .advanced-tools>*{max-width:100%;flex-wrap:wrap}
-body.touch-board .page-tools{grid-column:1;grid-row:2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:3px;gap:3px;overflow:visible}
+body.touch-board .page-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:3px 0;gap:3px;overflow:visible}
 body.touch-board .page-tools label{grid-column:1/-1;display:block;font-size:0}
 body.touch-board .page-tools select{width:100%;max-width:none;font-size:11px;padding:4px 1px}
-body.touch-board .page-tools button{font-size:11px;padding:4px 1px;min-height:28px}
-body.touch-board #viewport{grid-column:2;grid-row:1/3;min-width:0;min-height:0;padding:2px;position:relative}
-body.touch-board footer{display:none}
+body.touch-board .page-tools button{font-size:11px;padding:4px 1px;min-height:30px}
+body.touch-board #viewport{grid-column:2;grid-row:1;min-width:0;min-height:0;padding:2px;position:relative;overflow:hidden}
 body.touch-board #network-status{font-size:10px;overflow-wrap:anywhere}
 body.touch-board #board{border-radius:0}

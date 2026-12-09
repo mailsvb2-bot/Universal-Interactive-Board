@@ -103,7 +103,12 @@ impl JournaledBoard {
                     let page = u128::from_le_bytes(payload[split + 3..].try_into().unwrap());
                     let stroke =
                         decode(&payload[..split]).map_err(|_| JournalError::InvalidRecord)?;
-                    let entry = (stroke.id, 66 + stroke.points.len() * 16);
+                    let prefix = if page == crate::pages::FIRST_PAGE {
+                        50
+                    } else {
+                        66
+                    };
+                    let entry = (stroke.id, prefix + stroke.points.len() * 16);
                     if board
                         .apply_page_stroke(page, stroke)
                         .map_err(JournalError::Document)?
@@ -204,6 +209,9 @@ impl JournaledBoard {
         page: u128,
         stroke: Stroke,
     ) -> Result<Outcome, JournalError> {
+        if page == crate::pages::FIRST_PAGE {
+            return self.commit(stroke);
+        }
         if self.poisoned {
             return Err(JournalError::Poisoned);
         }

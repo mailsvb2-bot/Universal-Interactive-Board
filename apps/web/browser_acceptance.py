@@ -109,6 +109,18 @@ def run():
                         board=phone.locator("#board").bounding_box()
                         assert rail["width"]<=110 and board["x"]>=rail["x"]+rail["width"]-2
                         assert board["height"]>=300, board
+                        phone.set_viewport_size({"width":844,"height":280})
+                        for tool in ["pen-tool","marker-tool","segment-mode","select-mode"]:
+                            box=phone.locator("#"+tool).bounding_box()
+                            assert box and box["y"]>=0 and box["y"]+box["height"]<=280, (tool,box)
+                            expect(phone.locator("#"+tool)).to_be_in_viewport(ratio=1)
+                        phone.set_viewport_size({"width":844,"height":390})
+                        phone.locator("#pen-tool").click()
+                        stroke(phone,.50,.50,.99,.50,touch=True);n=converge(pc,phone,n+1)
+                        before=len(journal(phone))
+                        stroke(phone,.01,.40,.01,.60,touch=True)
+                        phone.wait_for_timeout(300)
+                        assert len(journal(phone))==before
                         phone.locator("#pen-tool").click()
                         stroke(phone,.42,.30,.58,.60,touch=True);n=converge(pc,phone,n+1)
                         phone.locator("#marker-tool").click()
