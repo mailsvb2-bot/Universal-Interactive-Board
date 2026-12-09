@@ -995,7 +995,9 @@ pub extern "C" fn prepare_clear() -> i32 {
             .encode() else {
                 return -1;
             };
-            state.buffer.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            state
+                .buffer
+                .extend_from_slice(&(packet.len() as u32).to_le_bytes());
             state.buffer.extend_from_slice(&packet);
         }
         state.staged_eraser = edits;

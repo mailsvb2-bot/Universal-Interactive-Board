@@ -258,11 +258,7 @@ impl Board {
     }
 
     /// Clear uses the existing visibility register, not a second document model.
-    pub fn prepare_clear(
-        &self,
-        ids: &[u128],
-        author: u128,
-    ) -> Result<Vec<edit::Edit>, ApplyError> {
+    pub fn prepare_clear(&self, ids: &[u128], author: u128) -> Result<Vec<edit::Edit>, ApplyError> {
         let targets = self.visible_page_objects();
         if ids.len() != targets.len() || self.edits.len() + ids.len() > 100_000 {
             return Err(ApplyError::Capacity);
