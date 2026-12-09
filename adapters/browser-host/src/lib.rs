@@ -45,6 +45,7 @@ struct State {
     invites: Invitations,
     subscribers: BTreeMap<u128, Subscriber>,
     next_browser_peer: u128,
+    owner_published: bool,
 }
 
 pub struct Gateway {
@@ -58,6 +59,9 @@ pub struct Gateway {
 impl State {
     fn remove_peer(&mut self, peer: u128) {
         self.subscribers.remove(&peer);
+        if peer == 1 {
+            self.owner_published = false;
+        }
         let ids = self.room.preview_ids_for(peer);
         self.room.revoke(peer);
         {
@@ -173,6 +177,7 @@ impl Gateway {
                 invites,
                 subscribers: BTreeMap::new(),
                 next_browser_peer,
+                owner_published: false,
             }),
             origin,
             route,
@@ -274,6 +279,8 @@ impl Gateway {
                 .room
                 .peer_caught_up(grant, now)
                 .map_err(Error::Runtime)?;
+            let ready = ready
+                && (self.route == "/room" || grant.peer == 1 || state.owner_published);
             peers.insert(grant.peer, (grant.role, true, ready));
         }
         Ok(peers
@@ -449,13 +456,22 @@ impl Gateway {
                         return Ok(());
                     }
                     WsMessage::Text(command) if command == "replay-ready" => {
-                        let ready = self
-                            .state
-                            .lock()
-                            .map_err(|_| Error::Lock)?
-                            .room
-                            .peer_caught_up(grant, self.now())
-                            .map_err(Error::Runtime)?;
+                        let ready = {
+                            let mut state = self.state.lock().map_err(|_| Error::Lock)?;
+                            let caught_up = state
+                                .room
+                                .peer_caught_up(grant, self.now())
+                                .map_err(Error::Runtime)?;
+                            // A scoped guest must not publish the old server journal
+                            // while the owner is still uploading its local work.
+                            if grant.peer == 1 && caught_up {
+                                state.owner_published = true;
+                            }
+                            caught_up
+                                && (self.route == "/room"
+                                    || grant.peer == 1
+                                    || state.owner_published)
+                        };
                         ws.send(WsMessage::Text(
                             if ready { "ready" } else { "not-ready" }.into(),
                         ))

@@ -225,7 +225,7 @@ try{
     try{
       const data=await boardRequest("participants");
       if(generation!==requestGeneration||request!==participantRequest)return;
-      if(dialog.open&&invitedPeer&&connection.serverReady&&data.participants.some(p=>p.id===invitedPeer&&p.online===true&&p.ready===true)){
+      if(dialog.open&&invitedPeer&&connection.serverReady&&!connection.pending.size&&connection.cursor>=packetCache.length&&data.participants.some(p=>p.id===invitedPeer&&p.online===true&&p.ready===true)){
         dialog.close();report("Телефон синхронизирован");return;
       }
       const list=el("participants");list.replaceChildren();
