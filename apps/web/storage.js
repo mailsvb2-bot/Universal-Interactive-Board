@@ -290,3 +290,53 @@ export function loadRecording(db,id){
     });
   });
 }
+
+
+// Portable lesson envelope: the existing UIB document codec owns all operation
+// bytes. Only presentation metadata and elapsed commit times are added.
+const LESSON_MAGIC=new Uint8Array([85,73,66,82,1,0,0,0]);
+const MAX_LESSON_DURATION=7*24*60*60*1000;
+function lessonMetadata(recording){
+  const name=documentName(recording.record?.name),duration=recording.record?.duration;
+  const {baseline,elapsed,packets}=recording;
+  if(!Array.isArray(packets)||packets.length>MAX_OPERATIONS||!Array.isArray(elapsed)||elapsed.length!==packets.length||
+    !Number.isInteger(baseline)||baseline<0||baseline>packets.length||!Number.isSafeInteger(duration)||duration<0||duration>MAX_LESSON_DURATION)
+    throw new Error("Некорректные параметры занятия");
+  let previous=0;
+  for(let i=0;i<elapsed.length;i++){
+    const time=elapsed[i];
+    if(!Number.isSafeInteger(time)||time<previous||time>duration||(i<baseline&&time!==0))throw new Error("Некорректная шкала времени занятия");
+    previous=time;
+  }
+  return {name,duration,baseline};
+}
+export function encodeRecording(recording){
+  const metadata=lessonMetadata(recording);
+  const name=new TextEncoder().encode(metadata.name),document=encodeDocument(recording.packets);
+  const size=28+name.length+recording.elapsed.length*4+document.byteLength;
+  if(size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
+  const buffer=new ArrayBuffer(size),bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  bytes.set(LESSON_MAGIC);view.setUint32(8,name.length,true);view.setUint32(12,metadata.duration,true);
+  view.setUint32(16,metadata.baseline,true);view.setUint32(20,recording.elapsed.length,true);
+  view.setUint32(24,document.byteLength,true);bytes.set(name,28);
+  let offset=28+name.length;
+  for(const time of recording.elapsed){view.setUint32(offset,time,true);offset+=4;}
+  bytes.set(new Uint8Array(document),offset);return buffer;
+}
+export function decodeRecording(buffer){
+  if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<40||buffer.byteLength>MAX_ARCHIVE)throw new Error("Недопустимый размер записи");
+  const bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  if(!LESSON_MAGIC.every((byte,i)=>bytes[i]===byte))throw new Error("Неизвестный формат или версия записи");
+  const nameSize=view.getUint32(8,true),duration=view.getUint32(12,true),baseline=view.getUint32(16,true);
+  const count=view.getUint32(20,true),docSize=view.getUint32(24,true),offset=28+nameSize+count*4;
+  if(nameSize<1||nameSize>480||count>MAX_OPERATIONS||baseline>count||docSize<12||offset+docSize!==buffer.byteLength)throw new Error("Запись повреждена");
+  const name=new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(28,28+nameSize));
+  const elapsed=Array.from({length:count},(_,i)=>view.getUint32(28+nameSize+i*4,true));
+  const packets=decodeDocument(buffer.slice(offset));
+  const recording={record:{name,duration},baseline,elapsed,packets};
+  lessonMetadata(recording);return recording;
+}
+export async function readRecording(file){
+  if(file.size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
+  return decodeRecording(await file.arrayBuffer());
+}
