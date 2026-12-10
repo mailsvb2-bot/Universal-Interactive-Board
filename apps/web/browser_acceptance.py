@@ -15,7 +15,8 @@ ORIGIN = "https://127.0.0.1:18444"
 def journal(page):
     return page.evaluate("""async () => {
       const session = JSON.parse(sessionStorage.getItem('uib-board-session') || 'null');
-      const name = 'uib-local-v1' + (session ? '-' + session.board : '');
+      const local = sessionStorage.getItem('uib-local-document') || 'default';
+      const name = 'uib-local-v1' + (session ? '-' + session.board : local==='default' ? '' : '-document-'+local);
       const db = await new Promise((ok,fail) => {
         const r = indexedDB.open(name); r.onsuccess=()=>ok(r.result); r.onerror=()=>fail(r.error);
       });
@@ -98,6 +99,39 @@ def run():
                             count_local(pc,i+1)
                         pc.locator("#marker-tool").click()
                         stroke(pc,.42,.3,.58,.52);count_local(pc,21)
+                        # Library documents keep separate canonical journals and reload identity.
+                        original=journal(pc)
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#library-open").click()
+                        pc.once("dialog",lambda dialog: dialog.accept("Library copy"))
+                        with pc.expect_navigation():
+                            pc.locator("#library-copy").click()
+                        expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        assert journal(pc)==original
+                        copy_id=pc.evaluate("sessionStorage.getItem('uib-local-document')")
+                        assert copy_id and copy_id!="default"
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#library-open").click()
+                        pc.once("dialog",lambda dialog: dialog.accept("Independent board"))
+                        with pc.expect_navigation():
+                            pc.locator("#library-new").click()
+                        expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        assert journal(pc)==[]
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#library-open").click()
+                        pc.locator("#library-list").select_option(copy_id)
+                        pc.locator("#library-archive").click()
+                        expect(pc.locator("#library-list option[value='"+copy_id+"']")).to_have_count(0)
+                        pc.locator("#library-archived").check()
+                        pc.locator("#library-list").select_option(copy_id)
+                        pc.locator("#library-archive").click()
+                        expect(pc.locator("#library-list option[value='"+copy_id+"']")).to_have_count(0)
+                        pc.locator("#library-archived").uncheck()
+                        pc.locator("#library-list").select_option("default")
+                        with pc.expect_navigation():
+                            pc.locator("#library-select").click()
+                        expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        assert journal(pc)==original
                         # Hold the owner's transport until the phone has joined.
                         # This must not delay QR display or expose an empty journal.
                         pc.evaluate("""() => {

@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -24,7 +24,9 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
+  let localId="default";
+  try{const saved=sessionStorage.getItem("uib-local-document");if(validLocalId(saved))localId=saved;}catch{}
+  let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId,localId)]);
   let db=openedDb;
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
@@ -45,7 +47,7 @@ try{
   // Never animate the arrival of historical operations.
   renderer.restoring=initialSync;canvas.classList.toggle("restoring",renderer.restoring);
   let currentPage="1",desiredPage=null;
-  try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??"local"));}catch{}
+  try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Set();
   let syncFailure=false;
@@ -137,6 +139,7 @@ try{
     el("connect").textContent=boardId?"Восстановить связь":"Подключить";
     el("pair-create").hidden=Boolean(boardId&&!boardOwner);
     el("device-management").hidden=!boardOwner;
+    el("library-open").hidden=Boolean(boardId);
   }
   el("connect").onclick=()=>{try{
     if(boardId){connection.recoverConnection();remember();return;}
@@ -358,6 +361,7 @@ try{
     const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
     for(const id of ["document-export","page-export-svg","page-export-png","document-export-pdf"])el(id).disabled=busy;
     el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
+    el("library-open").disabled=busy||Boolean(boardId)||connection.wanted;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
@@ -370,7 +374,7 @@ try{
     if(pageBusy()||!bridge.selectPage(id))return false;
     currentPage=id;desiredPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
     renderer.invalidate();renderer.fit();el("zoom").value="1";
-    try{sessionStorage.setItem("uib-page-"+(boardId??"local"),id);}catch{}
+    try{sessionStorage.setItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)),id);}catch{}
     el("page-list").value=id;updateEditControls();return true;
   }
   function refreshPages(){
@@ -544,6 +548,68 @@ try{
   };
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
+  const library=el("library-dialog"),libraryList=el("library-list");
+  let libraryRecords=[];
+  function libraryAllowed(){return !pageBusy()&&!boardId&&!connection.wanted;}
+  function librarySelection(){return libraryRecords.find(record=>record.id===libraryList.value);}
+  async function refreshLibrary(){
+    libraryRecords=await listDocuments();
+    const archived=el("library-archived").checked;
+    libraryList.replaceChildren(...libraryRecords.filter(record=>record.archived===archived).map(record=>{
+      const option=document.createElement("option");option.value=record.id;option.textContent=record.name+(!boardId&&record.id===localId?" · открыта":"");return option;
+    }));
+    if(!boardId&&libraryRecords.some(record=>record.id===localId&&record.archived===archived))libraryList.value=localId;
+    libraryButtons();
+  }
+  function libraryButtons(){
+    const record=librarySelection(),current=!boardId&&record?.id===localId;
+    el("library-select").disabled=!record||record.archived||current;
+    el("library-rename").disabled=!record;
+    el("library-archive").disabled=!record||current;
+    el("library-archive").textContent=record?.archived?"Восстановить":"В архив";
+  }
+  function switchLocalDocument(id){
+    if(!validLocalId(id))throw new Error("Документ не найден");
+    // Library navigation is restricted to local documents; shared session
+    // ownership and recovery metadata must never be discarded by this path.
+    sessionStorage.setItem("uib-local-document",id);
+    if(boardId||connection.wanted)throw new Error("Сначала завершите общий сеанс");
+    location.reload();
+  }
+  async function libraryAction(action){
+    if(!libraryAllowed()){report("Сначала завершите редактирование");return;}
+    importing=true;updateEditControls();
+    try{await action();}
+    catch(error){el("library-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  }
+  el("library-open").onclick=()=>void libraryAction(async()=>{
+    el("library-status").textContent="Документы хранятся в этом браузере.";
+    await refreshLibrary();library.showModal();
+  });
+  el("library-close").onclick=()=>library.close();
+  libraryList.onchange=libraryButtons;
+  el("library-archived").onchange=()=>void libraryAction(refreshLibrary);
+  el("library-new").onclick=()=>void libraryAction(async()=>{
+    const name=prompt("Название новой доски","Новая доска");if(name===null)return;
+    const record=await createLocalDocument(name);switchLocalDocument(record.id);
+  });
+  el("library-copy").onclick=()=>void libraryAction(async()=>{
+    const name=prompt("Название копии текущей доски","Копия доски");if(name===null)return;
+    const record=await createLocalDocument(name,await listPackets(db));switchLocalDocument(record.id);
+  });
+  el("library-select").onclick=()=>void libraryAction(async()=>{
+    const record=librarySelection();if(record&&!record.archived)switchLocalDocument(record.id);
+  });
+  el("library-rename").onclick=()=>void libraryAction(async()=>{
+    const record=librarySelection();if(!record)return;
+    const name=prompt("Название доски",record.name);if(name===null)return;
+    await updateLocalDocument(record.id,{name});await refreshLibrary();
+  });
+  el("library-archive").onclick=()=>void libraryAction(async()=>{
+    const record=librarySelection();if(!record||(!boardId&&record.id===localId))return;
+    await updateLocalDocument(record.id,{archived:!record.archived});await refreshLibrary();
+  });
   function downloadDocument(blob,name){
     const url=URL.createObjectURL(blob),link=document.createElement("a");
     link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
