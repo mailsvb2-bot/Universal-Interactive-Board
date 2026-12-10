@@ -59,6 +59,28 @@ def stroke(page, x1, y1, x2, y2, touch=False):
     else:
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(xx,yy,steps=8);page.mouse.up()
 
+def wait_voice_position(page, minimum, timeout=10):
+    # Playwright's string predicate uses eval in the page and is forbidden
+    # by the production CSP. Use a callable DOM probe, not a CSP bypass.
+    # Also require actual media advancement; a seek alone is not playback.
+    audio=page.locator("#playback-voice")
+    deadline=time.monotonic()+timeout
+    previous=None
+    last=None
+    while time.monotonic()<deadline:
+        last=audio.evaluate("""a=>({time:a.currentTime,paused:a.paused,seeking:a.seeking,
+          ready:a.readyState,error:a.error?.code??null,message:a.error?.message??null})""")
+        if last["error"] is not None:
+            raise AssertionError(f"Voice media error: {last}")
+        if not last["paused"] and not last["seeking"] and last["ready"]>=2:
+            if previous is not None and last["time"]>minimum and last["time"]-previous>0.015:
+                return last
+            previous=last["time"]
+        else:
+            previous=None
+        page.wait_for_timeout(40)
+    raise AssertionError(f"Voice did not advance beyond {minimum}: {last}; {page.locator('#playback-status').inner_text()}; {page.locator('#playback-voice-status').inner_text()}")
+
 def count_local(page, minimum):
     until = time.monotonic() + 15
     while time.monotonic() < until:
@@ -76,7 +98,7 @@ def run():
             host=subprocess.Popen([str(ROOT/"target/debug/uib-browser-host"),"127.0.0.1:18444",ORIGIN,str(cert),str(key),str(d/"room"),str(ROOT/"dist/web")],env={**os.environ,"UIB_OWNER_KEY_FILE":str(owner)},stdout=log,stderr=log)
             try:
                 with sync_playwright() as p:
-                    browser=p.chromium.launch(headless=True)
+                    browser=p.chromium.launch(headless=True,args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"])
                     pcctx=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
                     phonectx=browser.new_context(ignore_https_errors=True,viewport={"width":844,"height":390},device_scale_factor=2,is_mobile=True,has_touch=True)
                     pc,phone=pcctx.new_page(),phonectx.new_page()
@@ -91,6 +113,75 @@ def run():
                                 if host.poll() is not None:raise
                                 time.sleep(.1)
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        # Real native MediaRecorder on Chromium's synthetic microphone.
+                        voice_ctx=browser.new_context(ignore_https_errors=True,permissions=["microphone"],viewport={"width":1440,"height":900})
+                        voice=voice_ctx.new_page()
+                        voice.on("pageerror",lambda error: errors.append(str(error)))
+                        voice.goto(ORIGIN)
+                        expect(voice.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        voice.locator(".advanced > summary").click()
+                        voice.locator("#recording-voice").check()
+                        voice.once("dialog",lambda dialog: dialog.accept("Voice lesson"))
+                        voice.locator("#recording-toggle").click()
+                        expect(voice.locator("#voice-indicator")).to_be_visible()
+                        voice.wait_for_timeout(1400)
+                        stroke(voice,.4,.4,.6,.45);count_local(voice,1)
+                        voice.wait_for_timeout(1200)
+                        voice.locator("#recording-toggle").click()
+                        expect(voice.locator("#voice-indicator")).not_to_be_visible()
+                        expect(voice.locator("#status")).to_contain_text("Запись занятия сохранена")
+                        info=voice.evaluate("""async()=>{
+                          const s=await import('./storage.js'),db=await s.openStorage();
+                          try{const r=(await s.listRecordings(db)).recordings[0],lesson=await s.loadRecording(db,r.id);
+                            return {state:lesson.record.voice.state,size:lesson.record.voice.blob.size,count:lesson.record.voice.count,offset:lesson.record.voice.offset,ended:lesson.record.voice.ended,elapsed:lesson.elapsed};
+                          }finally{db.close();}
+                        }""")
+                        assert info["state"]=="complete" and info["size"]>0 and info["count"]>=2
+                        assert info["offset"]<=info["elapsed"][0]<=info["ended"]
+                        voice.locator("#recordings-open").click()
+                        voice.locator("#recordings-list").select_option(index=0)
+                        voice.locator("#recordings-play").click()
+                        expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
+                        voice.locator("#playback-play").click()
+                        wait_voice_position(voice,0.1)
+                        expect(voice.locator("#playback-status")).to_have_text("1 / 1 операций",timeout=10000)
+                        voice.locator("#playback-close").click()
+                        assert voice.locator("#playback-voice").evaluate("(a)=>a.paused")
+                        voice.locator("#recordings-open").click()
+                        voice.locator("#recordings-list").select_option(index=0)
+                        with voice.expect_download() as voice_download:
+                            voice.locator("#recordings-export").click()
+                        voice_file=d/"voice.uibr"
+                        voice_download.value.save_as(voice_file)
+                        voice.reload()
+                        expect(voice.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        voice.locator(".advanced > summary").click()
+                        voice.locator("#recording-import").set_input_files(voice_file)
+                        expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
+                        voice.locator("#playback-play").click()
+                        wait_voice_position(voice,0.1)
+                        voice.locator("#playback-close").click()
+                        voice.locator("#recordings-open").click()
+                        voice.locator("#recordings-list").select_option(index=0)
+                        voice.locator("#recordings-edit").click()
+                        voice.locator("#montage-name").fill("Voice montage")
+                        voice.locator("#montage-start").fill("0.5")
+                        voice.locator("#montage-end").fill("1.2")
+                        voice.locator("#montage-add").click()
+                        with voice.expect_download() as montage_download:
+                            voice.locator("#montage-export").click()
+                        montage_file=d/"voice-montage.uibr"
+                        montage_download.value.save_as(montage_file)
+                        voice.locator("#montage-close").click()
+                        voice.locator("#recording-import").set_input_files(montage_file)
+                        expect(voice.locator("#playback-description")).to_contain_text("Voice montage")
+                        expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
+                        voice.locator("#playback-play").click()
+                        wait_voice_position(voice,1.2)
+                        expect(voice.locator("#playback-status")).to_have_text("1 / 1 операций",timeout=10000)
+                        voice.locator("#playback-close").click()
+                        assert len(journal(voice))==1
+                        voice_ctx.close()
                         # Build history longer than one replay batch, before the room exists.
                         pc.locator("#pen-tool").click()
                         for i in range(20):
