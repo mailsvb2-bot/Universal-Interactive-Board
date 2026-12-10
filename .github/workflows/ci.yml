@@ -14,7 +14,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show
       - run: rustc --version
       - run: cargo fmt --all -- --check
@@ -24,7 +24,7 @@ jobs:
     # Playwright 1.56 supports Ubuntu 24.04; keep the browser gate mandatory.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
