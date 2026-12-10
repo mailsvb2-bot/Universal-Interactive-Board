@@ -47,7 +47,7 @@ try{
   // Never animate the arrival of historical operations.
   renderer.restoring=initialSync;canvas.classList.toggle("restoring",renderer.restoring);
   let currentPage="1",desiredPage=null;
-  try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??("local-"+localId)));}catch{}
+  try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Set();
   let syncFailure=false;
@@ -139,7 +139,7 @@ try{
     el("connect").textContent=boardId?"Восстановить связь":"Подключить";
     el("pair-create").hidden=Boolean(boardId&&!boardOwner);
     el("device-management").hidden=!boardOwner;
-    el("library-open").hidden=Boolean(boardId&&!boardOwner);
+    el("library-open").hidden=Boolean(boardId);
   }
   el("connect").onclick=()=>{try{
     if(boardId){connection.recoverConnection();remember();return;}
@@ -361,7 +361,7 @@ try{
     const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
     for(const id of ["document-export","page-export-svg","page-export-png"])el(id).disabled=busy;
     el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
-    el("library-open").disabled=busy||Boolean(boardId&&!boardOwner)||Boolean(!boardId&&connection.wanted);
+    el("library-open").disabled=busy||Boolean(boardId)||connection.wanted;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
@@ -374,7 +374,7 @@ try{
     if(pageBusy()||!bridge.selectPage(id))return false;
     currentPage=id;desiredPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
     renderer.invalidate();renderer.fit();el("zoom").value="1";
-    try{sessionStorage.setItem("uib-page-"+(boardId??("local-"+localId)),id);}catch{}
+    try{sessionStorage.setItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)),id);}catch{}
     el("page-list").value=id;updateEditControls();return true;
   }
   function refreshPages(){
@@ -550,7 +550,7 @@ try{
   el("redo-edit").onclick=()=>void replayHistory("redo");
   const library=el("library-dialog"),libraryList=el("library-list");
   let libraryRecords=[];
-  function libraryAllowed(){return !pageBusy()&&(!boardId||boardOwner)&&(!connection.wanted||Boolean(boardId&&boardOwner));}
+  function libraryAllowed(){return !pageBusy()&&!boardId&&!connection.wanted;}
   function librarySelection(){return libraryRecords.find(record=>record.id===libraryList.value);}
   async function refreshLibrary(){
     libraryRecords=await listDocuments();
@@ -570,10 +570,10 @@ try{
   }
   function switchLocalDocument(id){
     if(!validLocalId(id))throw new Error("Документ не найден");
-    // Shared sessions remain stored on the server. No leave or revocation is
-    // sent by navigation; the next local document starts without network intent.
+    // Library navigation is restricted to local documents; shared session
+    // ownership and recovery metadata must never be discarded by this path.
     sessionStorage.setItem("uib-local-document",id);
-    sessionStorage.removeItem("uib-board-session");
+    if(boardId||connection.wanted)throw new Error("Сначала завершите общий сеанс");
     location.reload();
   }
   async function libraryAction(action){
@@ -584,7 +584,7 @@ try{
     finally{importing=false;notifyWrites();updateEditControls();}
   }
   el("library-open").onclick=()=>void libraryAction(async()=>{
-    el("library-status").textContent=boardId?"Общие доски не удаляются при переходе в локальную библиотеку.":"Документы хранятся в этом браузере.";
+    el("library-status").textContent="Документы хранятся в этом браузере.";
     await refreshLibrary();library.showModal();
   });
   el("library-close").onclick=()=>library.close();
