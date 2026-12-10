@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
-import {encodeDocument,decodeDocument,encodeRecording,decodeRecording,chapterPosition} from "./storage.js";
+import {encodeDocument,decodeDocument,encodeRecording,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
   const {instance,module}=await WebAssembly.instantiate(binary,{});
@@ -383,4 +383,26 @@ test("lesson chapters survive portable export and resolve canonical operation bo
   assert.throws(()=>encodeRecording({...lesson,record:{...lesson.record,chapters:[{name:"A",time:2000},{name:"B",time:1000}]}}));
   assert.throws(()=>encodeRecording({...lesson,record:{...lesson.record,chapters:[{name:"A",time:3001}]}}));
   assert.throws(()=>decodeRecording(archive.slice(0,-1)));
+});
+
+
+test("lesson montage compresses overlapping intervals and retains operation dependencies",async()=>{
+  const b=await board(),packets=[];
+  const page=b.preparePage("2",1,"Second",true);b.restore(page);packets.push(page);assert(b.selectPage("2"));
+  assert(b.begin(1,10,20,1,0x112233ff,2,1));b.append(1,[{x:30,y:20,time:2}]);const stroke=b.prepare(1,0);b.confirm();packets.push(stroke);
+  const target=b.selectObject(20,20,2);assert(target);const edit=b.prepareEdit(target,true,5,7);b.confirmEdit();packets.push(edit);
+  const source={record:{name:"Original",duration:10000,chapters:[{name:"A",time:1000},{name:"B",time:6000}]},baseline:1,elapsed:[0,2000,8000],packets};
+  const before=encodeRecording(source);
+  const result=editRecording(source,{name:"Copy",cuts:[{start:1000,end:5000},{start:3000,end:6000},{start:9000,end:10000}]});
+  assert.equal(result.record.duration,4000);assert.deepEqual(result.elapsed,[0,1000,3000]);
+  assert.deepEqual(result.record.chapters,[{name:"A",time:1000},{name:"B",time:1000}]);
+  assert.deepEqual(result.packets,source.packets);assert.deepEqual(encodeRecording(source),before);
+  const imported=decodeRecording(encodeRecording(result)),playback=new JournalPlayback(b,imported.packets);
+  assert.deepEqual([...(await playback.seek(3,"2")).displayPackets()],[...b.displayPackets()]);
+  playback.close();
+  assert.deepEqual(suggestRecordingCuts(source,1000),[{start:1000,end:2000},{start:3000,end:8000},{start:9000,end:10000}]);
+  assert.throws(()=>editRecording(source,{cuts:[{start:2,end:1}]}));
+  assert.throws(()=>editRecording(source,{cuts:[{start:0,end:10001}]}));
+  const compressed=editRecording(source,{cuts:[{start:0,end:10000}]});
+  assert.equal(compressed.record.duration,0);assert.deepEqual(compressed.elapsed,[0,0,0]);
 });

@@ -388,3 +388,131 @@ export async function readRecording(file){
   if(file.size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
   return decodeRecording(await file.arrayBuffer());
 }
+
+
+// Montage is a projection of the source timeline. No operation bytes are removed,
+// reordered, rewritten, or copied into a second persistent journal. A cut collapses
+// a time interval to a single instant, retaining all causal dependencies.
+// Endpoints are integer milliseconds on the source timeline.
+export function editRecording(recording,{name=recording.record.name,cuts=[],chapters=recording.record.chapters??[]}={}){
+  const source=lessonMetadata(recording);
+  if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много фрагментов монтажа");
+  const ordered=cuts.map(cut=>{
+    const start=cut?.start,end=cut?.end;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>source.duration)throw new Error("Некорректный диапазон монтажа");
+    return {start,end};
+  }).sort((a,b)=>a.start-b.start||a.end-b.end);
+  const merged=[];
+  for(const cut of ordered){
+    const last=merged[merged.length-1];
+    if(last&&cut.start<=last.end)last.end=Math.max(last.end,cut.end);else merged.push(cut);
+  }
+  // Prefix lengths permit a bounded binary search per operation/chapter.
+  const ends=merged.map(c=>c.end),prefix=[0];
+  for(const cut of merged)prefix.push(prefix[prefix.length-1]+cut.end-cut.start);
+  function project(time){
+    let lo=0,hi=ends.length;
+    while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(ends[mid]<=time)lo=mid+1;else hi=mid;}
+    const partial=lo<merged.length?Math.max(0,time-merged[lo].start):0;
+    return time-prefix[lo]-partial;
+  }
+  const duration=project(source.duration);
+  const record={name:documentName(name),duration,chapters:validatedChapters(chapters,source.duration).map(c=>({...c,time:project(c.time)}))};
+  const result={record,baseline:recording.baseline,elapsed:recording.elapsed.map(project),packets:recording.packets.slice()};
+  lessonMetadata(result);return result;
+}
+// Suggest only empty gaps, retaining a user-selected amount of reading time.
+export function suggestRecordingCuts(recording,keepMs){
+  const source=lessonMetadata(recording);
+  if(!Number.isSafeInteger(keepMs)||keepMs<0||keepMs>source.duration)throw new Error("Некорректная длительность паузы");
+  const cuts=[];let previous=0;
+  for(let i=recording.baseline;i<=recording.elapsed.length;i++){
+    const next=i===recording.elapsed.length?source.duration:recording.elapsed[i];
+    if(next-previous>keepMs){cuts.push({start:previous+keepMs,end:next});if(cuts.length===256)break;}
+    previous=next;
+  }
+  return cuts;
+}
+
+
+// Montage versions are metadata attached to the original recording. They
+// reference its immutable operation range; no second document or journal.
+const MAX_MONTAGE_VERSIONS=32;
+function recordingMutation(db,id,action,withTimes=false){
+  if(typeof id!=="string"||!LOCAL_ID.test(id))return Promise.reject(new Error("Некорректный идентификатор записи"));
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(withTimes?["recordings","recordingTimes"]:["recordings"],"readwrite",{durability:"strict"});
+    const store=tx.objectStore("recordings");
+    let result,failure;
+    const guarded=fn=>()=>{try{fn();}catch(error){failure=error;tx.abort();}};
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Изменение не сохранено"));
+    const active=store.get("active");
+    active.onsuccess=guarded(()=>{
+      if(active.result)throw new Error("Сначала завершите текущую запись");
+      const req=store.get(id);
+      req.onsuccess=guarded(()=>{
+        const record=req.result;
+        if(!record||record.ended===null)throw new Error("Запись недоступна");
+        result=action(record,store,tx);
+      });
+    });
+  });
+}
+export function saveMontageVersion(db,id,draft){
+  // The persisted source duration is authoritative even in another tab.
+  return recordingMutation(db,id,(record,store)=>{
+    const name=documentName(draft.name);
+    const chapters=validatedChapters(draft.chapters,record.duration);
+    const cuts=draft.cuts;
+    if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много интервалов");
+    const validated=cuts.map(c=>{
+      if(!Number.isSafeInteger(c?.start)||!Number.isSafeInteger(c?.end)||c.start<0||c.end<=c.start||c.end>record.duration)throw new Error("Некорректный диапазон монтажа");
+      return {start:c.start,end:c.end};
+    });
+    const versions=record.montages??[];
+    if(versions.length>=MAX_MONTAGE_VERSIONS)throw new Error("Лимит версий: удалите ненужную версию");
+    const version={id:crypto.randomUUID(),created:Date.now(),name,cuts:validated,chapters};
+    record.montages=[...versions,version];store.put(record);return version;
+  });
+}
+export function deleteMontageVersion(db,id,versionId){
+  return recordingMutation(db,id,(record,store)=>{
+    const versions=record.montages??[];
+    if(!versions.some(v=>v.id===versionId))throw new Error("Версия не найдена");
+    record.montages=versions.filter(v=>v.id!==versionId);store.put(record);
+  });
+}
+export function deleteRecording(db,id){
+  return recordingMutation(db,id,(record,store,tx)=>{
+    // Atomic deletion of the recording and its derived metadata only.
+    // The canonical strokes store is intentionally outside this transaction.
+    tx.objectStore("recordingTimes").delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+    store.delete(id);
+  },true);
+}
+export function setRecordingRetention(db,id,days){
+  if(![0,7,30,90,365].includes(days))return Promise.reject(new Error("Недопустимый срок хранения"));
+  return recordingMutation(db,id,(record,store)=>{
+    record.expiresAt=days===0?null:Date.now()+days*86400000;
+    store.put(record);return record.expiresAt;
+  });
+}
+export function purgeExpiredRecordings(db,now=Date.now()){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["recordings","recordingTimes"],"readwrite",{durability:"strict"});
+    const store=tx.objectStore("recordings"),times=tx.objectStore("recordingTimes");
+    let count=0,failure;
+    const req=store.openCursor();
+    req.onsuccess=()=>{
+      try{
+        const cursor=req.result;if(!cursor)return;
+        const record=cursor.value;
+        if(record.id!=="active"&&record.ended!==null&&Number.isSafeInteger(record.expiresAt)&&record.expiresAt<=now){
+          times.delete(IDBKeyRange.bound([record.id,0],[record.id,Number.MAX_SAFE_INTEGER]));cursor.delete();count++;
+        }
+        cursor.continue();
+      }catch(error){failure=error;tx.abort();}
+    };
+    tx.oncomplete=()=>resolve(count);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Очистка записей не завершена"));
+  });
+}
