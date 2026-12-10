@@ -58,6 +58,9 @@ pub fn recognize(points: &[Point]) -> Option<Vec<Point>> {
     {
         return None;
     }
+    if let Some(polygon) = recognize_polygon(points, low, high, length) {
+        return Some(polygon);
+    }
     let center = Point {
         x: low.x + rx,
         y: low.y + ry,
@@ -111,4 +114,90 @@ pub fn recognize(points: &[Point]) -> Option<Vec<Point>> {
             })
             .collect(),
     )
+}
+
+/** Fit a closed, convex three- or four-sided polygon to ordered ink.
+ * Reject retracing, concavity, extra corners and excessive residuals.
+ */
+fn recognize_polygon(points: &[Point], low: Point, high: Point, length: f64) -> Option<Vec<Point>> {
+    let diagonal = distance(low, high);
+    let tolerance = diagonal * 0.045;
+    // Remove the duplicated closure point, then split the ring at a farthest pair.
+    let ring = &points[..points.len() - 1];
+    let farthest = |origin: Point| {
+        ring.iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| distance(**a, origin).total_cmp(&distance(**b, origin)))
+            .map(|(i, _)| i)
+    };
+    let a = farthest(ring[0])?;
+    let b = farthest(ring[a])?;
+    let (a, b) = (a.min(b), a.max(b));
+    if a == b {
+        return None;
+    }
+    let mut second = ring[b..].to_vec();
+    second.extend_from_slice(&ring[..=a]);
+    let first = &ring[a..=b];
+    let mut vertices = simplify_chain(first, tolerance)?;
+    vertices.extend(simplify_chain(&second, tolerance)?.into_iter().skip(1));
+    if vertices.len() != 4 && vertices.len() != 5 {
+        return None;
+    }
+    let count = vertices.len() - 1;
+    let mut sign = 0_f64;
+    let mut perimeter = 0.;
+    for i in 0..count {
+        let p = vertices[i];
+        let q = vertices[(i + 1) % count];
+        let r = vertices[(i + 2) % count];
+        let u = (q.x - p.x, q.y - p.y);
+        let v = (r.x - q.x, r.y - q.y);
+        let side = u.0.hypot(u.1);
+        let next = v.0.hypot(v.1);
+        if side < diagonal * 0.18 || next < diagonal * 0.18 {
+            return None;
+        }
+        let cross = (u.0 * v.1 - u.1 * v.0) / (side * next);
+        if cross.abs() < 0.35 || (sign != 0. && sign != cross.signum()) {
+            return None;
+        }
+        sign = cross.signum();
+        perimeter += side;
+    }
+    if !(0.9..=1.15).contains(&(length / perimeter)) {
+        return None;
+    }
+    // Fit only if every original sample is close to the fitted boundary.
+    if points.iter().any(|p| {
+        vertices
+            .windows(2)
+            .all(|edge| segment_distance(*p, edge[0], edge[1]) > tolerance)
+    }) {
+        return None;
+    }
+    Some(vertices)
+}
+
+fn simplify_chain(points: &[Point], tolerance: f64) -> Option<Vec<Point>> {
+    let mut stack = vec![(0, points.len() - 1)];
+    let mut indices = vec![0];
+    while let Some((start, end)) = stack.pop() {
+        let farthest = (start + 1..end)
+            .map(|i| (i, segment_distance(points[i], points[start], points[end])))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, _)) = farthest.filter(|(_, d)| *d > tolerance) {
+            if stack.len() + indices.len() > 5 {
+                return None;
+            }
+            stack.push((i, end));
+            stack.push((start, i));
+        } else {
+            indices.push(end);
+            if indices.len() > 5 {
+                return None;
+            }
+        }
+    }
+    Some(indices.into_iter().map(|i| points[i]).collect())
 }
