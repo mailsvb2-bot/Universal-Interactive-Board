@@ -33,7 +33,7 @@
 <label>Масштаб <select id="zoom"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="5">5×</option><option value="10">10×</option></select></label>
 <label><input type="checkbox" id="low"> Экономия энергии</label>
 <button id="delete-selected" type="button" disabled>Удалить выделенное</button><button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button>
-<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export-pdf" type="button">Все страницы PDF</button><button id="recording-toggle" type="button">● Записать занятие</button><button id="recordings-open" type="button">Записи занятий</button><label>Открыть запись занятия <input id="recording-import" type="file" accept=".uibr,application/octet-stream"></label><button id="playback-open" type="button">История доски</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
+<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export-pdf" type="button">Все страницы PDF</button><button id="recording-toggle" type="button">● Записать занятие</button><button id="recording-chapter" type="button" disabled>Добавить главу</button><button id="recordings-open" type="button">Записи занятий</button><label>Открыть запись занятия <input id="recording-import" type="file" accept=".uibr,application/octet-stream"></label><button id="playback-open" type="button">История доски</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
 
@@ -49,7 +49,7 @@
 <p id="playback-description">Воспроизведение сохранённых операций, без исходных интервалов времени.</p>
 <div id="playback-viewport"><canvas id="playback-canvas" aria-label="Историческое состояние доски"></canvas></div>
 <label>Позиция <input id="playback-position" type="range" min="0" max="0" value="0" step="1"></label>
-<p id="playback-status" role="status"></p>
+<p id="playback-status" role="status"></p><select id="playback-chapters" aria-label="Главы занятия" hidden></select>
 <div class="library-actions"><label>Страница <select id="playback-page"></select></label><label>Скорость <select id="playback-speed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><button id="playback-play" type="button">Воспроизвести</button><button id="playback-close" type="button">Закрыть</button></div>
 </dialog>
 <dialog id="library-dialog" aria-labelledby="library-title">
