@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -369,6 +369,7 @@ try{
     el("recording-indicator").hidden=!recordingActive;
     el("pair-create").disabled=recordingActive||busy;
     el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
+    el("recording-import").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
     el("playback-open").disabled=busy||Boolean(boardId)||connection.wanted;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
@@ -655,11 +656,18 @@ try{
       playbackStep();
     },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-(session.position?playbackTiming[session.position-1]:0)):500))/Number(el("playback-speed").value));
   }
-  async function openPlayback(recordingId=null){
+  async function openPlayback(recordingId=null,file=null){
     if(pageBusy()||boardId||connection.wanted)return;
     importing=true;updateEditControls();
     try{
-      const recording=recordingId?await loadRecording(db,recordingId):null;
+      const recording=file?await readRecording(file):recordingId?await loadRecording(db,recordingId):null;
+      if(file){
+        const check=await bridge.emptyReplica();
+        for(let i=0;i<recording.packets.length;i++){
+          check.validate(recording.packets[i]);check.restore(recording.packets[i]);
+          if(i%128===127)await new Promise(resolve=>setTimeout(resolve,0));
+        }
+      }
       const packets=recording?recording.packets:await listPackets(db);
       playbackTiming=recording?.elapsed??null;playbackDuration=recording?.record.duration??0;playbackBaseline=recording?.baseline??0;playbackFinished=false;
       el("playback-description").textContent=recording?"Запись занятия: "+recording.record.name+" · "+Math.round(playbackDuration/1000)+" сек.":"История операций без исходных интервалов времени.";
@@ -706,10 +714,12 @@ try{
     importing=true;updateEditControls();
     try{
       const data=await listRecordings(db),list=el("recordings-list");
+      el("recordings-status").textContent="";
       list.replaceChildren(...data.recordings.filter(r=>r.ended!==null).map(record=>{
         const option=document.createElement("option");option.value=record.id;option.textContent=record.name+" · "+Math.round(record.duration/1000)+" сек.";return option;
       }));
       el("recordings-play").disabled=!list.options.length;
+      el("recordings-export").disabled=!list.options.length;
       el("recordings-dialog").showModal();
     }catch(error){report("Записи: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
@@ -718,6 +728,22 @@ try{
   el("recordings-play").onclick=()=>{
     const id=el("recordings-list").value;if(!id)return;
     el("recordings-dialog").close();void openPlayback(id);
+  };
+  el("recordings-export").onclick=async()=>{
+    const id=el("recordings-list").value;if(!id||pageBusy()||boardId||connection.wanted||recordingActive)return;
+    importing=true;updateEditControls();
+    el("recordings-export").disabled=true;el("recordings-play").disabled=true;
+    try{
+      const data=encodeRecording(await loadRecording(db,id));
+      downloadDocument(new Blob([data],{type:"application/octet-stream"}),"lesson-"+id+".uibr");
+      el("recordings-dialog").close();report("Запись занятия экспортирована");
+    }catch(error){report("Экспорт записи: "+error.message);el("recordings-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();el("recordings-export").disabled=false;el("recordings-play").disabled=false;}
+  };
+  el("recording-import").onchange=()=>{
+    const input=el("recording-import"),file=input.files?.[0];input.value="";
+    if(!file||recordingActive||pageBusy()||boardId||connection.wanted)return;
+    void openPlayback(null,file);
   };
   function downloadDocument(blob,name){
     const url=URL.createObjectURL(blob),link=document.createElement("a");
