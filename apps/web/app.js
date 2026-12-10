@@ -612,7 +612,7 @@ try{
     await updateLocalDocument(record.id,{archived:!record.archived});await refreshLibrary();
   });
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
-  let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false;
+  let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
   function stopPlayback(){
     playbackPlaying=false;clearTimeout(playbackTimer);playbackTimer=null;
     el("playback-play").textContent="Воспроизвести";
@@ -620,6 +620,7 @@ try{
   async function seekPlayback(position){
     const session=playback,request=++playbackRequest;
     if(!session)return false;
+    playbackSeeking=true;el("playback-play").disabled=true;
     try{
       const replica=await session.seek(position,el("playback-page").value||"1");
       if(!replica||session!==playback||request!==playbackRequest)return false;
@@ -631,6 +632,7 @@ try{
       el("playback-status").textContent=position+" / "+session.packets.length+" операций";
       return true;
     }catch(error){if(session===playback&&request===playbackRequest){stopPlayback();el("playback-status").textContent=error.message;}return false;}
+    finally{if(session===playback&&request===playbackRequest){playbackSeeking=false;el("playback-play").disabled=false;}}
   }
   function playbackStep(){
     if(!playbackPlaying||!playback)return;
@@ -661,14 +663,14 @@ try{
     }
   };
   playbackDialog.addEventListener("close",()=>{
-    stopPlayback();playbackRequest++;playback?.close();playback=null;playbackRenderer=null;
+    stopPlayback();playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
   });
   el("playback-close").onclick=()=>playbackDialog.close();
   playbackRange.oninput=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
   el("playback-page").onchange=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
   el("playback-play").onclick=async()=>{
-    if(!playback)return;
+    if(!playback||playbackSeeking)return;
     if(playbackPlaying){stopPlayback();return;}
     const session=playback;
     if(session.position>=session.packets.length&&!await seekPlayback(0))return;
