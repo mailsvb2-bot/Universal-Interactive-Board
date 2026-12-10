@@ -2,7 +2,7 @@ import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -700,6 +700,7 @@ try{
       playbackRecording=recording;playbackElapsed=0;
       voiceTrack=recording?.record.voice?.blob?recording.record.voice:null;
       if(voiceTrack){voiceUrl=URL.createObjectURL(voiceTrack.blob);voiceAudio.src=voiceUrl;}
+      voiceAudio.onerror=()=>{if(voiceTrack){stopPlayback();el("playback-voice-status").textContent="Голосовая дорожка не декодируется";}};
       el("playback-voice-status").textContent=voiceTrack?(voiceTrack.state==="interrupted"?"Сохранённая часть голоса (запись прервана)":"Голос преподавателя"):recording?.record.voice?.state==="interrupted"?"Голосовая запись прервана":"Без звука";
       const chapters=el("playback-chapters");
       chapters.replaceChildren(new Option("Перейти к главе",""),...(recording?.record.chapters??[]).map((chapter,index)=>new Option(Math.floor(chapter.time/60000)+":"+String(Math.floor(chapter.time/1000)%60).padStart(2,"0")+" · "+chapter.name,String(index))));
@@ -719,7 +720,7 @@ try{
   }
   el("playback-open").onclick=()=>void openPlayback();
   playbackDialog.addEventListener("close",()=>{
-    stopPlayback();voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
+    stopPlayback();voiceAudio.onerror=null;voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
   });
   el("playback-close").onclick=()=>playbackDialog.close();
@@ -829,7 +830,7 @@ try{
     importing=true;updateEditControls();
     el("recordings-export").disabled=true;el("recordings-play").disabled=true;
     try{
-      const data=encodeRecording(await loadRecording(db,id));
+      const data=await encodeLesson(await loadRecording(db,id));
       downloadDocument(new Blob([data],{type:"application/octet-stream"}),"lesson-"+id+".uibr");
       el("recordings-dialog").close();report("Запись занятия экспортирована");
     }catch(error){report("Экспорт записи: "+error.message);el("recordings-status").textContent=error.message;}

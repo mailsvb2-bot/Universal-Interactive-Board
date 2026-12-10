@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
-import {encodeDocument,decodeDocument,encodeRecording,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
+import {encodeDocument,decodeDocument,encodeRecording,encodeLesson,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
   const {instance,module}=await WebAssembly.instantiate(binary,{});
@@ -405,4 +405,19 @@ test("lesson montage compresses overlapping intervals and retains operation depe
   assert.throws(()=>editRecording(source,{cuts:[{start:0,end:10001}]}));
   const compressed=editRecording(source,{cuts:[{start:0,end:10000}]});
   assert.equal(compressed.record.duration,0);assert.deepEqual(compressed.elapsed,[0,0,0]);
+});
+
+
+test("voice envelope preserves the canonical archive, audio bytes and original timing",async()=>{
+  // Synthetic bytes exercise envelope validation only. Native media decoding
+  // is independently exercised by Chromium's real MediaRecorder acceptance.
+  const source={record:{name:"Voice",duration:3000,voice:{state:"complete",offset:100,ended:2900,blob:new Blob([new Uint8Array([1,2,3,4])],{type:"audio/webm"})}},baseline:0,elapsed:[],packets:[]};
+  const archive=await encodeLesson(source);assert.equal(new Uint8Array(archive)[4],3);
+  const decoded=decodeRecording(archive);
+  assert.equal(decoded.record.voice.offset,100);assert.equal(decoded.record.voice.ended,2900);
+  assert.deepEqual(new Uint8Array(await decoded.record.voice.blob.arrayBuffer()),new Uint8Array([1,2,3,4]));
+  assert.deepEqual(decoded.packets,source.packets);assert.equal(decoded.record.duration,3000);
+  assert.throws(()=>decodeRecording(archive.slice(0,-1)));
+  await assert.rejects(encodeLesson({...source,record:{...source.record,voice:{...source.record.voice,ended:3001}}}));
+  assert.throws(()=>editRecording(source,{cuts:[{start:0,end:100}]}));
 });

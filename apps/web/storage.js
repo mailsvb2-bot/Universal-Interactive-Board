@@ -381,6 +381,7 @@ export function decodeRecording(buffer){
   if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<40||buffer.byteLength>MAX_ARCHIVE)throw new Error("Недопустимый размер записи");
   const bytes=new Uint8Array(buffer),view=new DataView(buffer);
   const version=bytes[4];
+  if(version===3)return decodeVoiceRecording(buffer);
   if(![1,2].includes(version)||!LESSON_MAGIC.every((byte,i)=>i===4||bytes[i]===byte))throw new Error("Неизвестный формат или версия записи");
   const nameSize=view.getUint32(8,true),duration=view.getUint32(12,true),baseline=view.getUint32(16,true);
   const count=view.getUint32(20,true),docSize=view.getUint32(24,true),offset=28+nameSize+count*4;
@@ -575,4 +576,45 @@ export function finishVoiceTrack(db,id,ended){
 }
 export function interruptVoiceTrack(db,id){
   return voiceMutation(db,id,record=>{if(record.voice?.state==="capturing")record.voice.state="interrupted";});
+}
+
+
+// UIBR v3 wraps an unchanged v1/v2 archive with local encoded media.
+export async function encodeLesson(recording){
+  const voice=recording.record.voice;
+  if(!voice?.blob){
+    if(voice?.count)throw new Error("Голосовая дорожка не загружена");
+    return encodeRecording(recording);
+  }
+  const metadata=validateVoice(voice,recording.record.duration);
+  const {voice:ignored,...record}=recording.record;
+  const archive=encodeRecording({...recording,record});
+  const header=new TextEncoder().encode(JSON.stringify(metadata));
+  const size=20+header.length+archive.byteLength+voice.blob.size;
+  if(size>MAX_ARCHIVE)throw new Error("Запись со звуком превышает 64 МиБ");
+  const buffer=new ArrayBuffer(size),view=new DataView(buffer),bytes=new Uint8Array(buffer);
+  bytes.set(LESSON_MAGIC);bytes[4]=3;
+  view.setUint32(8,header.length,true);view.setUint32(12,archive.byteLength,true);view.setUint32(16,voice.blob.size,true);
+  bytes.set(header,20);bytes.set(new Uint8Array(archive),20+header.length);
+  bytes.set(new Uint8Array(await voice.blob.arrayBuffer()),20+header.length+archive.byteLength);
+  return buffer;
+}
+function validateVoice(voice,duration){
+  const {state,offset,ended,blob}=voice;
+  if(!["complete","interrupted"].includes(state)||!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||
+    !blob.size||blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(offset)||!Number.isSafeInteger(ended)||offset<0||ended<offset||ended>duration)
+    throw new Error("Некорректная голосовая дорожка");
+  return {state,offset,ended,mime:blob.type};
+}
+function decodeVoiceRecording(buffer){
+  const bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  if(!LESSON_MAGIC.every((byte,i)=>i===4||bytes[i]===byte)||buffer.byteLength<20)throw new Error("Запись повреждена");
+  const header=view.getUint32(8,true),length=view.getUint32(12,true),audio=view.getUint32(16,true);
+  const start=20+header,end=start+length;
+  if(!header||header>1024||length<40||!audio||audio>MAX_VOICE_BYTES||end+audio!==buffer.byteLength||![1,2].includes(bytes[start+4]))throw new Error("Запись со звуком повреждена");
+  const meta=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(20,start)));
+  if(typeof meta?.mime!=="string"||!VOICE_TYPES.test(meta.mime))throw new Error("Неподдерживаемый тип звука");
+  const recording=decodeRecording(buffer.slice(start,end));
+  const voice={state:meta.state,offset:meta.offset,ended:meta.ended,blob:new Blob([buffer.slice(end)],{type:meta.mime})};
+  validateVoice(voice,recording.record.duration);recording.record.voice=voice;return recording;
 }

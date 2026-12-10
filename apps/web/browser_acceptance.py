@@ -125,6 +125,20 @@ def run():
                         expect(voice.locator("#playback-status")).to_have_text("1 / 1 операций",timeout=10000)
                         voice.locator("#playback-close").click()
                         assert voice.locator("#playback-voice").evaluate("(a)=>a.paused")
+                        voice.locator("#recordings-open").click()
+                        voice.locator("#recordings-list").select_option(index=0)
+                        with voice.expect_download() as voice_download:
+                            voice.locator("#recordings-export").click()
+                        voice_file=d/"voice.uibr"
+                        voice_download.value.save_as(voice_file)
+                        voice.reload()
+                        expect(voice.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        voice.locator(".advanced > summary").click()
+                        voice.locator("#recording-import").set_input_files(voice_file)
+                        expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
+                        voice.locator("#playback-play").click()
+                        voice.wait_for_function("document.getElementById('playback-voice').currentTime > 0.1")
+                        voice.locator("#playback-close").click()
                         voice_ctx.close()
                         # Build history longer than one replay batch, before the room exists.
                         pc.locator("#pen-tool").click()
