@@ -638,7 +638,7 @@ try{
     if(segment!==voiceSegment||Math.abs(voiceAudio.currentTime-seconds)>.20||!playing)try{voiceAudio.currentTime=seconds;}catch{}
     voiceSegment=segment;
     voiceAudio.playbackRate=clockRate;
-    if(playing&&voiceAudio.paused)voiceAudio.play().catch(()=>{if(playbackPlaying){stopPlayback();el("playback-status").textContent="Звук недоступен. Повторите запуск.";}});
+    if(playing&&voiceAudio.paused){const session=playback;voiceAudio.play().then(()=>{if(session===playback&&(!playbackPlaying||!playbackDialog.open))voiceAudio.pause();}).catch(()=>{if(session===playback&&playbackPlaying){stopPlayback();el("playback-status").textContent="Звук недоступен. Повторите запуск.";}});}
   }
   function stopPlayback(){
     if(playbackPlaying&&playbackTiming)playbackElapsed=timelineNow();
@@ -666,7 +666,7 @@ try{
     finally{if(session===playback&&request===playbackRequest){playbackSeeking=false;el("playback-play").disabled=false;}}
   }
   function playbackStep(){
-    if(!playbackPlaying||!playback)return;
+    if(!playbackPlaying||!playback||!playbackDialog.open){stopPlayback();return;}
     const session=playback;
     if(playbackTiming){
       const time=timelineNow();syncVoice(time,true);
@@ -715,17 +715,21 @@ try{
       playbackRenderer=new Renderer(el("playback-canvas"),bridge);
       await seekPlayback(playbackBaseline);
     }catch(error){
-      if(playbackDialog.open)playbackDialog.close();
-      else{playback?.close();playback=null;importing=false;notifyWrites();updateEditControls();}
+      closePlayback();
       report("История: "+error.message);
     }
   }
   el("playback-open").onclick=()=>void openPlayback();
-  playbackDialog.addEventListener("close",()=>{
+  function disposePlayback(){
     stopPlayback();voiceAudio.onerror=null;voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;voiceSegment=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
-  });
-  el("playback-close").onclick=()=>playbackDialog.close();
+  }
+  function closePlayback(){
+    disposePlayback();if(playbackDialog.open)playbackDialog.close();
+  }
+  playbackDialog.addEventListener("cancel",event=>{event.preventDefault();closePlayback();});
+  playbackDialog.addEventListener("close",()=>{if(!playbackDialog.open&&playback)disposePlayback();});
+  el("playback-close").onclick=closePlayback;
   playbackRange.oninput=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
   el("playback-page").onchange=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value),playbackElapsed);};
   el("playback-chapters").onchange=()=>{
