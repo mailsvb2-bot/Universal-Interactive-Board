@@ -198,6 +198,64 @@ pub extern "C" fn data_ptr() -> u32 {
     STATE.with_borrow(|state| state.buffer.as_ptr() as usize as u32)
 }
 
+/// Propose a canonical replacement for a freshly committed original stroke.
+/// This does not mutate the board or reserve a new state owner.
+#[no_mangle]
+pub extern "C" fn recognize_stroke(
+    target_hi: u64,
+    target_lo: u64,
+    id_hi: u64,
+    id_lo: u64,
+) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || state.input.preview().is_some()
+            || !state.staged_eraser.is_empty()
+        {
+            return -1;
+        }
+        let target = (u128::from(target_hi) << 64) | u128::from(target_lo);
+        let id = (u128::from(id_hi) << 64) | u128::from(id_lo);
+        let Some(source) = state.board.stroke(target) else {
+            return -1;
+        };
+        if state.board.winner(target).is_some() || !state.board.on_active_page(target) {
+            return 0;
+        }
+        let Some(points) = uib_board::recognition::recognize(&source.points) else {
+            return 0;
+        };
+        if points == source.points {
+            return 0;
+        }
+        let stroke = Stroke {
+            id,
+            points,
+            rgba: source.rgba,
+            width: source.width,
+        };
+        let page = state.board.stroke_page(target);
+        if state.board.validate_page_stroke(page, &stroke).is_err() {
+            return -1;
+        }
+        let message = if page == FIRST_PAGE {
+            Message::Stroke { room: 1, stroke }
+        } else {
+            Message::PageStroke {
+                room: 1,
+                page,
+                stroke,
+            }
+        };
+        let Ok(packet) = message.encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
 /// Called only after IndexedDB transaction completion. Failure keeps the active stroke.
 #[no_mangle]
 pub extern "C" fn confirm() -> i32 {

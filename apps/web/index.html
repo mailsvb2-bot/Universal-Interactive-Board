@@ -26,7 +26,7 @@
 <label>Чувствительность <input type="range" id="sensitivity" min="0.25" max="4" step="0.05" value="1"></label>
 <label>Смещение X <input type="number" id="offset-x" min="-100" max="100" value="0"></label>
 <label>Смещение Y <input type="number" id="offset-y" min="-100" max="100" value="0"></label>
-<button id="reset-calibration" type="button">Сброс калибровки</button>
+<p id="input-diagnostics" role="status">Диагностика: коснитесь доски инструментом. Если экран не регистрирует касание, программа не получает координаты.</p><label><input id="adaptive-geometry" type="checkbox"> Умная геометрия (линии, окружности, эллипсы)</label><button id="reset-calibration" type="button">Сброс калибровки</button>
 
 <label>Толщина <input type="range" id="width" min="1" max="24" value="3"></label>
 <label>Сглаживание <input type="range" id="smooth" min="0" max="1" step="0.05" value="0.4"></label>

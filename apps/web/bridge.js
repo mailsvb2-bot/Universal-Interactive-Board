@@ -94,6 +94,7 @@ export class BoardBridge {
     return this.w.append_batch(pointer);
   }
   prepare(pointer,smooth){return this.read(this.w.prepare(pointer,smooth));}
+  recognize(target){const v=new DataView(target),id=crypto.getRandomValues(new BigUint64Array(2));const n=this.w.recognize_stroke(v.getBigUint64(8,true),v.getBigUint64(0,true),id[0],id[1]);return n===0?null:this.read(n);}
   confirm(){if(this.w.confirm()!==0)throw new Error("Commit confirmation failed");}
   abort(){this.w.abort_storage();}
   cancel(pointer){return this.w.cancel(pointer)===0;}

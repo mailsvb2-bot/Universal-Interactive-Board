@@ -1101,6 +1101,8 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
+    const kind=e.pointerType==="pen"?"Перо":e.pointerType==="touch"?"Касание":e.pointerType==="mouse"?"Мышь":"Неизвестный указатель";
+    el("input-diagnostics").textContent=kind+" · событие получено"+(e.pointerType==="pen"&&Number.isFinite(e.pressure)?" · давление "+e.pressure.toFixed(2):"");
     if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();const p=screenPoint(e);panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:p.x,startY:p.y};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
     if(editingBlocked()){el("network-status").textContent="Редактирование недоступно · проверьте подключение";return;}
     if(replayingHistory)return;
@@ -1132,6 +1134,27 @@ try{
     const events=e.getCoalescedEvents?.()??[];for(const item of events.length?events:[e])queue.push(bounded(pos(item)));
     flush();
   });
+  // A second durable transaction replaces only the presentation of committed ink.
+  // The original remains in the same journal; grouped undo restores it.
+  async function recognizeCommitted(target){
+    if(editingBlocked())return false;
+    try{
+      const replacement=bridge.recognize(target);if(!replacement)return false;
+      const before=bridge.objectState(target);if(!before?.visible)return false;
+      const hidden=bridge.prepareMasked(target,{...before,visible:false},1);
+      const group=crypto.randomUUID(),newTarget=opId(replacement);
+      const initial={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
+      const entries=[
+        {target,before,after:{...before,visible:false},mask:1,segment:0,operation:opId(hidden),predecessors:[{operation:new ArrayBuffer(16),mask:1}],group,page:currentPage},
+        {target:newTarget,before:initial,after:{...initial,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],group,page:currentPage}
+      ];
+      const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]},merged=mergeHistory(nextHistory);
+      await persistBatch(db,[hidden,replacement],merged);
+      bridge.confirmEdit();bridge.restore(replacement);acceptHistory(nextHistory,merged);
+      recordPacket(hidden);recordPacket(replacement);
+      return true;
+    }catch(error){bridge.abortEdit();report("Исходный штрих сохранён; преобразование: "+error.message);return false;}
+  }
   async function save(){
     if(active===null||saving||invalidStroke||finishingStroke)return;
     finishingStroke=true;
@@ -1144,7 +1167,7 @@ try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
       const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
-      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;renderer.invalidate();if(renderer.resizePending)resizeBoard();else fitIfIdle();lockedTools();void connection.pump().catch(()=>connection.interrupt());report(boardId?(connection.paired?"Сохранено · отправка":"Сохранено локально · нет связи"):"Сохранено локально");
+      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;const recognized=el("adaptive-geometry").checked&&el("tool").value==="0"&&await recognizeCommitted(target);renderer.invalidate();if(renderer.resizePending)resizeBoard();else fitIfIdle();lockedTools();void connection.pump().catch(()=>connection.interrupt());report(recognized?"Фигура распознана · отмена вернёт исходный штрих":boardId?(connection.paired?"Сохранено · отправка":"Сохранено локально · нет связи"):"Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();updateEditControls();notifyWrites();}
   }

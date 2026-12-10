@@ -15,6 +15,7 @@ pub mod preview;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]
 mod reconcile;
+pub mod recognition;
 pub mod resource;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
