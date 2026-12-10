@@ -119,6 +119,7 @@ fn serve(
         "GET /renderer.js HTTP/1.1" => ("renderer.js", "text/javascript"),
         "GET /storage.js HTTP/1.1" => ("storage.js", "text/javascript"),
         "GET /network.js HTTP/1.1" => ("network.js", "text/javascript"),
+        "GET /voice.js HTTP/1.1" => ("voice.js", "text/javascript"),
         "GET /style.css HTTP/1.1" => ("style.css", "text/css"),
         "GET /manifest.webmanifest HTTP/1.1" => {
             ("manifest.webmanifest", "application/manifest+json")

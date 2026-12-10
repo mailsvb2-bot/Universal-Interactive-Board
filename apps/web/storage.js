@@ -6,11 +6,12 @@ export function openStorage(board=null,localId="default") {
   if(!validLocalId(localId))throw new Error("Некорректный локальный документ");
   const name=board?DB+"-"+board:localId==="default"?DB:DB+"-document-"+localId;
   return new Promise((resolve,reject)=>{
-    const req=indexedDB.open(name,3);
+    const req=indexedDB.open(name,4);
     req.onupgradeneeded=()=>{
       if(!req.result.objectStoreNames.contains("strokes"))req.result.createObjectStore("strokes",{autoIncrement:true});
       if(!req.result.objectStoreNames.contains("localHistory"))req.result.createObjectStore("localHistory");
       if(!req.result.objectStoreNames.contains("recordings"))req.result.createObjectStore("recordings",{keyPath:"id"});
+      if(!req.result.objectStoreNames.contains("voiceChunks"))req.result.createObjectStore("voiceChunks",{keyPath:["recording","sequence"]});
       if(!req.result.objectStoreNames.contains("recordingTimes"))req.result.createObjectStore("recordingTimes",{keyPath:["recording","key"]});
     };
     req.onsuccess=()=>{req.result.onversionchange=()=>req.result.close();resolve(req.result);};
@@ -230,7 +231,7 @@ export function stopRecording(db){
       record.onsuccess=()=>{
         result=record.result;
         if(!result){failure=new Error("Запись повреждена");tx.abort();return;}
-        if(result.voice?.state==="capturing")result.voice={state:"interrupted",offset:result.voice.offset};
+        if(result.voice?.state==="capturing")result.voice={...result.voice,state:"interrupted"};
         result.duration=Math.max(active.elapsed,Date.now()-active.started,result.voice?.ended??0,0);
         result.ended=active.started+result.duration;
         records.put(result);records.delete("active");
@@ -249,7 +250,7 @@ export function listRecordings(db){
 export function loadRecording(db,id){
   if(typeof id!=="string"||!LOCAL_ID.test(id))return Promise.reject(new Error("Некорректный идентификатор записи"));
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(["recordings","recordingTimes","strokes"],"readonly");
+    const tx=db.transaction(["recordings","recordingTimes","strokes","voiceChunks"],"readonly");
     let result,failure;
     const guarded=action=>()=>{try{action();}catch(error){failure=error;try{tx.abort();}catch{reject(error);}}};
     tx.oncomplete=()=>{if(result)resolve(result);else reject(new Error("Запись не прочитана"));};
@@ -259,6 +260,16 @@ export function loadRecording(db,id){
       const record=req.result;
       if(!record||record.ended===null)throw new Error("Сначала завершите запись");
       if(!Number.isSafeInteger(record.base)||record.base<0||!Number.isFinite(record.duration)||record.duration<0)throw new Error("Некорректные метаданные записи");
+      if(record.voice?.count){
+        const chunks=tx.objectStore("voiceChunks").getAll(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+        chunks.onsuccess=guarded(()=>{
+          const rows=chunks.result;
+          if(rows.length!==record.voice.count||rows.some((row,i)=>row.sequence!==i||!(row.blob instanceof Blob)))throw new Error("Голосовая дорожка неполна");
+          const blob=new Blob(rows.map(row=>row.blob),{type:record.voice.mime});
+          if(blob.size!==record.voice.bytes||blob.size>MAX_VOICE_BYTES)throw new Error("Размер голосовой дорожки неверен");
+          record.voice={...record.voice,blob};
+        });
+      }
       const stamps=tx.objectStore("recordingTimes").openCursor(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
       const byKey=new Map();
       let last=record.base,previous=0;
@@ -350,7 +361,7 @@ function lessonMetadata(recording){
   return {name,duration,baseline,chapters:validatedChapters(recording.record.chapters??[],duration)};
 }
 export function encodeRecording(recording){
-  if(recording.record.voice?.state==="complete")throw new Error("Экспорт занятия со звуком пока недоступен");
+  if(recording.record.voice?.count||recording.record.voice?.blob)throw new Error("Экспорт занятия со звуком пока недоступен");
   const metadata=lessonMetadata(recording);
   const name=new TextEncoder().encode(metadata.name),document=encodeDocument(recording.packets);
   const chapters=metadata.chapters.length?new TextEncoder().encode(JSON.stringify(metadata.chapters)):null;
@@ -398,7 +409,7 @@ export async function readRecording(file){
 // Endpoints are integer milliseconds on the source timeline.
 export function editRecording(recording,{name=recording.record.name,cuts=[],chapters=recording.record.chapters??[]}={}){
   const source=lessonMetadata(recording);
-  if(recording.record.voice?.state==="complete")throw new Error("Монтаж занятия со звуком пока недоступен");
+  if(recording.record.voice?.count||recording.record.voice?.blob)throw new Error("Монтаж занятия со звуком пока недоступен");
   if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много фрагментов монтажа");
   const ordered=cuts.map(cut=>{
     const start=cut?.start,end=cut?.end;
@@ -444,7 +455,7 @@ const MAX_MONTAGE_VERSIONS=32;
 function recordingMutation(db,id,action,withTimes=false){
   if(typeof id!=="string"||!LOCAL_ID.test(id))return Promise.reject(new Error("Некорректный идентификатор записи"));
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(withTimes?["recordings","recordingTimes"]:["recordings"],"readwrite",{durability:"strict"});
+    const tx=db.transaction(withTimes?["recordings","recordingTimes","voiceChunks"]:["recordings"],"readwrite",{durability:"strict"});
     const store=tx.objectStore("recordings");
     let result,failure;
     const guarded=fn=>()=>{try{fn();}catch(error){failure=error;tx.abort();}};
@@ -490,6 +501,7 @@ export function deleteRecording(db,id){
     // Atomic deletion of the recording and its derived metadata only.
     // The canonical strokes store is intentionally outside this transaction.
     tx.objectStore("recordingTimes").delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+    tx.objectStore("voiceChunks").delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
     store.delete(id);
   },true);
 }
@@ -502,7 +514,7 @@ export function setRecordingRetention(db,id,days){
 }
 export function purgeExpiredRecordings(db,now=Date.now()){
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(["recordings","recordingTimes"],"readwrite",{durability:"strict"});
+    const tx=db.transaction(["recordings","recordingTimes","voiceChunks"],"readwrite",{durability:"strict"});
     const store=tx.objectStore("recordings"),times=tx.objectStore("recordingTimes");
     let count=0,failure;
     const req=store.openCursor();
@@ -511,7 +523,7 @@ export function purgeExpiredRecordings(db,now=Date.now()){
         const cursor=req.result;if(!cursor)return;
         const record=cursor.value;
         if(record.id!=="active"&&record.ended!==null&&Number.isSafeInteger(record.expiresAt)&&record.expiresAt<=now){
-          times.delete(IDBKeyRange.bound([record.id,0],[record.id,Number.MAX_SAFE_INTEGER]));cursor.delete();count++;
+          times.delete(IDBKeyRange.bound([record.id,0],[record.id,Number.MAX_SAFE_INTEGER]));tx.objectStore("voiceChunks").delete(IDBKeyRange.bound([record.id,0],[record.id,Number.MAX_SAFE_INTEGER]));cursor.delete();count++;
         }
         cursor.continue();
       }catch(error){failure=error;tx.abort();}
@@ -521,18 +533,12 @@ export function purgeExpiredRecordings(db,now=Date.now()){
 }
 
 
+
 const MAX_VOICE_BYTES=32*1024*1024;
 const VOICE_TYPES=/^audio\/(webm|ogg|mp4)(;codecs=[a-zA-Z0-9., -]+)?$/;
-export function beginVoiceTrack(db,id,offset){
-  return voiceMutation(db,id,record=>{
-    if(record.voice)throw new Error("Голосовая дорожка уже существует");
-    if(!Number.isSafeInteger(offset)||offset<0)throw new Error("Некорректное начало звука");
-    record.voice={state:"capturing",offset};
-  });
-}
 function voiceMutation(db,id,action){
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction("recordings","readwrite",{durability:"strict"}),store=tx.objectStore("recordings");
+    const tx=db.transaction(["recordings","voiceChunks"],"readwrite",{durability:"strict"}),store=tx.objectStore("recordings");
     let failure;
     const guard=fn=>()=>{try{fn();}catch(e){failure=e;tx.abort();}};
     tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Звук не сохранён"));
@@ -540,17 +546,33 @@ function voiceMutation(db,id,action){
     active.onsuccess=guard(()=>{
       if(active.result?.recording!==id)throw new Error("Запись занятия завершена");
       const req=store.get(id);
-      req.onsuccess=guard(()=>{const record=req.result;if(!record||record.ended!==null)throw new Error("Запись недоступна");action(record);store.put(record);});
+      req.onsuccess=guard(()=>{const record=req.result;if(!record||record.ended!==null)throw new Error("Запись недоступна");action(record,tx);store.put(record);});
     });
   });
 }
-export function finishVoiceTrack(db,id,blob,ended){
+export function beginVoiceTrack(db,id,offset){
   return voiceMutation(db,id,record=>{
-    if(record.voice?.state!=="capturing")throw new Error("Нет активного захвата голоса");
-    if(!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||!blob.size||blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(ended)||ended<record.voice.offset)throw new Error("Некорректная голосовая дорожка");
-    record.voice={state:"complete",offset:record.voice.offset,ended,blob};
+    if(record.voice)throw new Error("Голосовая дорожка уже существует");
+    if(!Number.isSafeInteger(offset)||offset<0)throw new Error("Некорректное начало звука");
+    record.voice={state:"capturing",offset,ended:offset,bytes:0,count:0,mime:""};
+  });
+}
+export function appendVoiceChunk(db,id,sequence,blob,ended){
+  return voiceMutation(db,id,(record,tx)=>{
+    const voice=record.voice;
+    if(voice?.state!=="capturing"||sequence!==voice.count)throw new Error("Нарушена последовательность звука");
+    if(!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||!blob.size||voice.bytes+blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(ended)||ended<voice.ended||(voice.mime&&voice.mime!==blob.type))throw new Error("Некорректный фрагмент звука");
+    tx.objectStore("voiceChunks").add({recording:id,sequence,blob});
+    voice.mime=blob.type;voice.bytes+=blob.size;voice.count++;voice.ended=ended;
+  });
+}
+export function finishVoiceTrack(db,id,ended){
+  return voiceMutation(db,id,record=>{
+    const voice=record.voice;
+    if(voice?.state!=="capturing"||!voice.count||!Number.isSafeInteger(ended)||ended<voice.offset)throw new Error("Нет полной голосовой дорожки");
+    voice.state="complete";voice.ended=Math.max(voice.ended,ended);
   });
 }
 export function interruptVoiceTrack(db,id){
-  return voiceMutation(db,id,record=>{if(record.voice?.state==="capturing")record.voice={state:"interrupted",offset:record.voice.offset};});
+  return voiceMutation(db,id,record=>{if(record.voice?.state==="capturing")record.voice.state="interrupted";});
 }

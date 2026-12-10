@@ -2,7 +2,7 @@ import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -369,7 +369,7 @@ try{
     el("recording-toggle").textContent=recordingActive?"■ Завершить запись":"● Записать занятие";
     el("recording-indicator").hidden=!recordingActive;
     el("recording-voice").disabled=busy||recordingActive||Boolean(boardId)||connection.wanted;
-    el("voice-indicator").hidden=!voiceCapture;
+    el("voice-indicator").hidden=!voiceCapture||Boolean(voiceCapture.failure)||voiceCapture.finished;
     el("recording-chapter").disabled=busy||!recordingActive||Boolean(boardId)||connection.wanted;
     el("pair-create").disabled=recordingActive||busy;
     el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
@@ -698,9 +698,9 @@ try{
       }
       const packets=recording?recording.packets:await listPackets(db);
       playbackRecording=recording;playbackElapsed=0;
-      voiceTrack=recording?.record.voice?.state==="complete"?recording.record.voice:null;
+      voiceTrack=recording?.record.voice?.blob?recording.record.voice:null;
       if(voiceTrack){voiceUrl=URL.createObjectURL(voiceTrack.blob);voiceAudio.src=voiceUrl;}
-      el("playback-voice-status").textContent=voiceTrack?"Голос преподавателя":recording?.record.voice?.state==="interrupted"?"Голосовая запись прервана":"Без звука";
+      el("playback-voice-status").textContent=voiceTrack?(voiceTrack.state==="interrupted"?"Сохранённая часть голоса (запись прервана)":"Голос преподавателя"):recording?.record.voice?.state==="interrupted"?"Голосовая запись прервана":"Без звука";
       const chapters=el("playback-chapters");
       chapters.replaceChildren(new Option("Перейти к главе",""),...(recording?.record.chapters??[]).map((chapter,index)=>new Option(Math.floor(chapter.time/60000)+":"+String(Math.floor(chapter.time/1000)%60).padStart(2,"0")+" · "+chapter.name,String(index))));
       chapters.hidden=chapters.options.length===1;
@@ -762,7 +762,7 @@ try{
         if(voiceCapture){
           const capture=voiceCapture,record=voiceRecord;
           const ended=Math.max(0,Date.now()-record.started);
-          try{const blob=await capture.stop();if(!blob)throw capture.failure??new Error("Звук прерван");await finishVoiceTrack(db,record.id,blob,ended);}
+          try{const complete=await capture.stop();if(!complete)throw capture.failure??new Error("Звук прерван");await finishVoiceTrack(db,record.id,ended);}
           catch(error){warning=" · голос не сохранён: "+error.message;await interruptVoiceTrack(db,record.id);}
           finally{capture.release();voiceCapture=null;voiceRecord=null;}
         }
@@ -772,13 +772,13 @@ try{
         if(el("recording-voice").checked){
           if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==="undefined")throw new Error("Запись микрофона недоступна");
           const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
-          capture=new LessonVoiceCapture(stream,{onFailure:error=>report("Голос: "+error.message)});
+          capture=new LessonVoiceCapture(stream,{onFailure:error=>{el("voice-indicator").hidden=true;report("Голос: "+error.message);},onChunk:(sequence,blob,at)=>appendVoiceChunk(db,voiceRecord.id,sequence,blob,Math.max(0,at-voiceRecord.started))});
         }
         try{
           const record=await startRecording(db,name);recordingActive=true;
           if(capture){
             await beginVoiceTrack(db,record.id,Math.max(0,Date.now()-record.started));
-            capture.start();voiceCapture=capture;voiceRecord=record;
+            voiceRecord=record;capture.start();voiceCapture=capture;
           }
           report("Запись занятия начата");
         }catch(error){capture?.release();throw error;}
