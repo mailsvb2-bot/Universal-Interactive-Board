@@ -185,6 +185,9 @@ def run():
                         expect(recording_page.locator("#pair-create")).to_be_disabled()
                         recording_page.wait_for_timeout(300)
                         stroke(recording_page,.4,.4,.6,.45);count_local(recording_page,22)
+                        recording_page.once("dialog",lambda dialog: dialog.accept("Example chapter"))
+                        recording_page.locator("#recording-chapter").click()
+                        expect(recording_page.locator("#status")).to_contain_text("Глава сохранена")
                         recording_page.reload()
                         expect(recording_page.locator("#status")).to_contain_text("Готово",timeout=15000)
                         expect(recording_page.locator("#recording-indicator")).to_be_visible()
@@ -214,6 +217,23 @@ def run():
                         expect(recording_page.locator("#playback-status")).to_have_text("23 / 23 операций")
                         recording_page.locator("#playback-close").click()
                         assert journal(recording_page)==recorded
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        with recording_page.expect_download() as downloaded:
+                            recording_page.locator("#recordings-export").click()
+                        lesson_file=d/"lesson.uibr"
+                        downloaded.value.save_as(lesson_file)
+                        assert lesson_file.stat().st_size>40
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#recording-import").set_input_files(lesson_file)
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 23 операций")
+                        expect(pc.locator("#playback-chapters")).to_be_visible()
+                        pc.locator("#playback-chapters").select_option("0")
+                        expect(pc.locator("#playback-status")).to_have_text("22 / 23 операций")
+                        pc.locator("#playback-position").fill("23")
+                        expect(pc.locator("#playback-status")).to_have_text("23 / 23 операций")
+                        pc.locator("#playback-close").click()
+                        pc.locator(".advanced > summary").click()
                         recording_page.close()
                         assert journal(pc)==original
                         # Hold the owner's transport until the phone has joined.

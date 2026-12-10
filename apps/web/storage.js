@@ -212,7 +212,7 @@ export function startRecording(db,name){
       last.onsuccess=()=>{
         const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
         const started=Date.now(),base=last.result?.key??0;
-        result={id,name,started,base,ended:null,duration:null};
+        result={id,name,started,base,ended:null,duration:null,chapters:[]};
         records.add(result);records.add({id:"active",recording:id,started,elapsed:0});
       };
     };
@@ -289,4 +289,102 @@ export function loadRecording(db,id){
       });
     });
   });
+}
+
+
+// Chapter metadata is attached to the existing recording, not its operation log.
+const MAX_CHAPTERS=256;
+function validatedChapters(chapters,duration){
+  if(!Array.isArray(chapters)||chapters.length>MAX_CHAPTERS)throw new Error("Слишком много глав");
+  let previous=-1;
+  return chapters.map(chapter=>{
+    const time=chapter?.time;
+    if(!Number.isSafeInteger(time)||time<0||time<previous||time>duration)throw new Error("Некорректное время главы");
+    previous=time;return {time,name:documentName(chapter.name)};
+  });
+}
+export function addRecordingChapter(db,name){
+  name=documentName(name);
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("recordings","readwrite",{durability:"strict"}),store=tx.objectStore("recordings");
+    let result,failure;
+    const guarded=action=>()=>{try{action();}catch(error){failure=error;tx.abort();}};
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Глава не сохранена"));
+    const request=store.get("active");
+    request.onsuccess=guarded(()=>{
+      const active=request.result;if(!active)throw new Error("Нет активной записи");
+      const req=store.get(active.recording);
+      req.onsuccess=guarded(()=>{
+        const record=req.result;if(!record||record.ended!==null)throw new Error("Запись недоступна");
+        const time=Math.max(active.elapsed,Date.now()-active.started,0);
+        result={time,name};record.chapters=validatedChapters([...(record.chapters??[]),result],time);
+        active.elapsed=time;store.put(record);store.put(active);
+      });
+    });
+  });
+}
+export function chapterPosition(recording,time){
+  if(!Number.isSafeInteger(time)||time<0||time>recording.record.duration)throw new Error("Некорректная позиция главы");
+  let lo=recording.baseline,hi=recording.elapsed.length;
+  while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(recording.elapsed[mid]<=time)lo=mid+1;else hi=mid;}
+  return lo;
+}
+
+// Portable lesson envelope: the existing UIB document codec owns all operation
+// bytes. Only presentation metadata and elapsed commit times are added.
+const LESSON_MAGIC=new Uint8Array([85,73,66,82,1,0,0,0]);
+const MAX_LESSON_DURATION=7*24*60*60*1000;
+function lessonMetadata(recording){
+  const name=documentName(recording.record?.name),duration=recording.record?.duration;
+  const {baseline,elapsed,packets}=recording;
+  if(!Array.isArray(packets)||packets.length>MAX_OPERATIONS||!Array.isArray(elapsed)||elapsed.length!==packets.length||
+    !Number.isInteger(baseline)||baseline<0||baseline>packets.length||!Number.isSafeInteger(duration)||duration<0||duration>MAX_LESSON_DURATION)
+    throw new Error("Некорректные параметры занятия");
+  let previous=0;
+  for(let i=0;i<elapsed.length;i++){
+    const time=elapsed[i];
+    if(!Number.isSafeInteger(time)||time<previous||time>duration||(i<baseline&&time!==0))throw new Error("Некорректная шкала времени занятия");
+    previous=time;
+  }
+  return {name,duration,baseline,chapters:validatedChapters(recording.record.chapters??[],duration)};
+}
+export function encodeRecording(recording){
+  const metadata=lessonMetadata(recording);
+  const name=new TextEncoder().encode(metadata.name),document=encodeDocument(recording.packets);
+  const chapters=metadata.chapters.length?new TextEncoder().encode(JSON.stringify(metadata.chapters)):null;
+  const size=28+name.length+recording.elapsed.length*4+document.byteLength+(chapters?4+chapters.length:0);
+  if(size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
+  const buffer=new ArrayBuffer(size),bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  bytes.set(LESSON_MAGIC);if(chapters)bytes[4]=2;view.setUint32(8,name.length,true);view.setUint32(12,metadata.duration,true);
+  view.setUint32(16,metadata.baseline,true);view.setUint32(20,recording.elapsed.length,true);
+  view.setUint32(24,document.byteLength,true);bytes.set(name,28);
+  let offset=28+name.length;
+  for(const time of recording.elapsed){view.setUint32(offset,time,true);offset+=4;}
+  bytes.set(new Uint8Array(document),offset);offset+=document.byteLength;
+  if(chapters){view.setUint32(offset,chapters.length,true);bytes.set(chapters,offset+4);}
+  return buffer;
+}
+export function decodeRecording(buffer){
+  if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<40||buffer.byteLength>MAX_ARCHIVE)throw new Error("Недопустимый размер записи");
+  const bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  const version=bytes[4];
+  if(![1,2].includes(version)||!LESSON_MAGIC.every((byte,i)=>i===4||bytes[i]===byte))throw new Error("Неизвестный формат или версия записи");
+  const nameSize=view.getUint32(8,true),duration=view.getUint32(12,true),baseline=view.getUint32(16,true);
+  const count=view.getUint32(20,true),docSize=view.getUint32(24,true),offset=28+nameSize+count*4;
+  if(nameSize<1||nameSize>480||count>MAX_OPERATIONS||baseline>count||docSize<12||offset+docSize>buffer.byteLength||(version===1&&offset+docSize!==buffer.byteLength))throw new Error("Запись повреждена");
+  const name=new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(28,28+nameSize));
+  const elapsed=Array.from({length:count},(_,i)=>view.getUint32(28+nameSize+i*4,true));
+  const end=offset+docSize,packets=decodeDocument(buffer.slice(offset,end));
+  const recording={record:{name,duration},baseline,elapsed,packets};
+  if(version===2){
+    if(end+4>buffer.byteLength)throw new Error("Главы повреждены");
+    const length=view.getUint32(end,true);
+    if(length>512*1024||end+4+length!==buffer.byteLength)throw new Error("Главы повреждены");
+    recording.record.chapters=validatedChapters(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(end+4))),duration);
+  }
+  lessonMetadata(recording);return recording;
+}
+export async function readRecording(file){
+  if(file.size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
+  return decodeRecording(await file.arrayBuffer());
 }
