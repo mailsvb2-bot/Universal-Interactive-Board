@@ -2,7 +2,7 @@ import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -631,8 +631,8 @@ try{
   const timelineNow=()=>Math.min(playbackDuration,clockBase+(performance.now()-clockStart)*clockRate);
   function syncVoice(time,playing){
     if(!voiceTrack)return;
-    const offset=time-voiceTrack.offset;
-    if(offset<0||time>=voiceTrack.ended){voiceAudio.pause();return;}
+    const offset=voicePosition(voiceTrack.segments,time);
+    if(offset===null){voiceAudio.pause();return;}
     const seconds=offset/1000;
     if(Math.abs(voiceAudio.currentTime-seconds)>.20||!playing)try{voiceAudio.currentTime=seconds;}catch{}
     voiceAudio.playbackRate=clockRate;
@@ -699,7 +699,7 @@ try{
       const packets=recording?recording.packets:await listPackets(db);
       playbackRecording=recording;playbackElapsed=0;
       voiceTrack=recording?.record.voice?.blob?recording.record.voice:null;
-      if(voiceTrack){voiceUrl=URL.createObjectURL(voiceTrack.blob);voiceAudio.src=voiceUrl;}
+      if(voiceTrack){voiceTrack={...voiceTrack,segments:voiceSegments(voiceTrack,recording.record.duration)};voiceUrl=URL.createObjectURL(voiceTrack.blob);voiceAudio.src=voiceUrl;}
       voiceAudio.onerror=()=>{if(voiceTrack){stopPlayback();el("playback-voice-status").textContent="Голосовая дорожка не декодируется";}};
       el("playback-voice-status").textContent=voiceTrack?(voiceTrack.state==="interrupted"?"Сохранённая часть голоса (запись прервана)":"Голос преподавателя"):recording?.record.voice?.state==="interrupted"?"Голосовая запись прервана":"Без звука";
       const chapters=el("playback-chapters");
@@ -930,9 +930,12 @@ try{
     try{const result=montageResult();montageDialog.close();void openPlayback(null,null,result);}
     catch(error){el("montage-status").textContent=error.message;}
   };
-  el("montage-export").onclick=()=>{
-    try{const data=encodeRecording(montageResult());downloadDocument(new Blob([data],{type:"application/octet-stream"}),"lesson-edited.uibr");el("montage-status").textContent="Копия сохранена в файле. Исходная запись не изменена.";}
+  el("montage-export").onclick=async()=>{
+    if(pageBusy())return;
+    importing=true;updateEditControls();
+    try{const data=await encodeLesson(montageResult());downloadDocument(new Blob([data],{type:"application/octet-stream"}),"lesson-edited.uibr");el("montage-status").textContent="Копия сохранена в файле. Исходная запись не изменена.";}
     catch(error){el("montage-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
   };
   el("montage-close").onclick=()=>montageDialog.close();
   montageDialog.addEventListener("close",()=>{montageSource=null;montageCuts=[];montageChapters=[];montageVersions=[];});

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss:; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss:; media-src 'self' blob:; object-src 'none'; base-uri 'none'">
 <meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
@@ -47,7 +47,7 @@
 </dialog>
 <dialog id="montage-dialog" aria-labelledby="montage-title">
 <h2 id="montage-title">Монтаж копии занятия</h2>
-<p>Сжатые интервалы воспроизводятся без паузы, но все изменения доски сохраняются. Исходная запись не меняется.</p>
+<p>Сжатые интервалы пропускаются в звуке и времени доски, но все операции доски сохраняются. Аудиобайты остаются в файле копии: монтаж не предназначен для удаления конфиденциальных данных. Исходная запись не меняется.</p>
 <label>Название копии <input id="montage-name" maxlength="120"></label>
 <div class="library-actions"><label>Начало, сек. <input id="montage-start" type="number" min="0" step="0.001"></label><label>Конец, сек. <input id="montage-end" type="number" min="0" step="0.001"></label><button id="montage-add" type="button">Сжать интервал</button></div>
 <label>Интервалы <select id="montage-cuts" size="4"></select></label>

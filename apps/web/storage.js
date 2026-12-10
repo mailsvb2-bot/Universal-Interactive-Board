@@ -410,7 +410,7 @@ export async function readRecording(file){
 // Endpoints are integer milliseconds on the source timeline.
 export function editRecording(recording,{name=recording.record.name,cuts=[],chapters=recording.record.chapters??[]}={}){
   const source=lessonMetadata(recording);
-  if(recording.record.voice?.count||recording.record.voice?.blob)throw new Error("Монтаж занятия со звуком пока недоступен");
+  if(recording.record.voice?.count&&!recording.record.voice.blob)throw new Error("Голосовая дорожка не загружена");
   if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много фрагментов монтажа");
   const ordered=cuts.map(cut=>{
     const start=cut?.start,end=cut?.end;
@@ -434,6 +434,22 @@ export function editRecording(recording,{name=recording.record.name,cuts=[],chap
   const duration=project(source.duration);
   const record={name:documentName(name),duration,chapters:validatedChapters(chapters,source.duration).map(c=>({...c,time:project(c.time)}))};
   const result={record,baseline:recording.baseline,elapsed:recording.elapsed.map(project),packets:recording.packets.slice()};
+  if(recording.record.voice?.blob){
+    const voice=recording.record.voice;
+    const segments=voiceSegments(voice,source.duration),kept=[];
+    for(const segment of segments){
+      let start=segment.start;
+      for(const cut of merged){
+        if(cut.end<=start)continue;if(cut.start>=segment.end)break;
+        if(cut.start>start)kept.push({start:project(start),end:project(cut.start),media:segment.media+start-segment.start});
+        start=Math.max(start,cut.end);if(start>=segment.end)break;
+      }
+      if(start<segment.end)kept.push({start:project(start),end:project(segment.end),media:segment.media+start-segment.start});
+    }
+    if(kept.length)record.voice={state:voice.state,offset:kept[0].start,ended:kept[kept.length-1].end,blob:voice.blob,segments:kept};
+    // No retained audio intervals means a deliberately silent derivative.
+    if(record.voice)voiceSegments(record.voice,duration);
+  }
   lessonMetadata(result);return result;
 }
 // Suggest only empty gaps, retaining a user-selected amount of reading time.
@@ -604,17 +620,40 @@ function validateVoice(voice,duration){
   if(!["complete","interrupted"].includes(state)||!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||
     !blob.size||blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(offset)||!Number.isSafeInteger(ended)||offset<0||ended<offset||ended>duration)
     throw new Error("Некорректная голосовая дорожка");
-  return {state,offset,ended,mime:blob.type};
+  const segments=voiceSegments(voice,duration);
+  return {state,offset,ended,mime:blob.type,...(voice.segments?{segments}: {})};
 }
 function decodeVoiceRecording(buffer){
   const bytes=new Uint8Array(buffer),view=new DataView(buffer);
   if(!LESSON_MAGIC.every((byte,i)=>i===4||bytes[i]===byte)||buffer.byteLength<20)throw new Error("Запись повреждена");
   const header=view.getUint32(8,true),length=view.getUint32(12,true),audio=view.getUint32(16,true);
   const start=20+header,end=start+length;
-  if(!header||header>1024||length<40||!audio||audio>MAX_VOICE_BYTES||end+audio!==buffer.byteLength||![1,2].includes(bytes[start+4]))throw new Error("Запись со звуком повреждена");
+  if(!header||header>65536||length<40||!audio||audio>MAX_VOICE_BYTES||end+audio!==buffer.byteLength||![1,2].includes(bytes[start+4]))throw new Error("Запись со звуком повреждена");
   const meta=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(20,start)));
   if(typeof meta?.mime!=="string"||!VOICE_TYPES.test(meta.mime))throw new Error("Неподдерживаемый тип звука");
   const recording=decodeRecording(buffer.slice(start,end));
-  const voice={state:meta.state,offset:meta.offset,ended:meta.ended,blob:new Blob([buffer.slice(end)],{type:meta.mime})};
+  const voice={state:meta.state,offset:meta.offset,ended:meta.ended,blob:new Blob([buffer.slice(end)],{type:meta.mime}),...(meta.segments!==undefined?{segments:meta.segments}:{})};
   validateVoice(voice,recording.record.duration);recording.record.voice=voice;return recording;
+}
+
+
+// Single presentation mapping shared by montage, archive validation and player.
+// Media remains immutable; cuts are edit decisions, NOT privacy redaction.
+export function voiceSegments(voice,duration){
+  const segments=voice.segments??(voice.ended>voice.offset?[{start:voice.offset,end:voice.ended,media:0}]:[]);
+  if(!Array.isArray(segments)||segments.length>512)throw new Error("Слишком много звуковых фрагментов");
+  let previous=0,mediaEnd=0;
+  for(const segment of segments){
+    const {start,end,media}=segment;
+    if(![start,end,media].every(Number.isSafeInteger)||start<previous||end<=start||end>duration||media<mediaEnd||media+end-start>MAX_LESSON_DURATION)throw new Error("Некорректная шкала звука");
+    previous=end;mediaEnd=media+end-start;
+  }
+  if(segments.length&&(segments[0].start!==voice.offset||previous!==voice.ended))throw new Error("Границы звука не совпадают");
+  return segments;
+}
+export function voicePosition(segments,time){
+  let lo=0,hi=segments.length;
+  while(lo<hi){const mid=(lo+hi)>>1;if(segments[mid].end<=time)lo=mid+1;else hi=mid;}
+  const segment=segments[lo];
+  return segment&&time>=segment.start?segment.media+time-segment.start:null;
 }

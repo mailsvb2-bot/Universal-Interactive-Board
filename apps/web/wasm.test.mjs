@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
-import {encodeDocument,decodeDocument,encodeRecording,encodeLesson,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
+import {encodeDocument,decodeDocument,encodeRecording,encodeLesson,voicePosition,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
   const {instance,module}=await WebAssembly.instantiate(binary,{});
@@ -419,5 +419,14 @@ test("voice envelope preserves the canonical archive, audio bytes and original t
   assert.deepEqual(decoded.packets,source.packets);assert.equal(decoded.record.duration,3000);
   assert.throws(()=>decodeRecording(archive.slice(0,-1)));
   await assert.rejects(encodeLesson({...source,record:{...source.record,voice:{...source.record.voice,ended:3001}}}));
-  assert.throws(()=>editRecording(source,{cuts:[{start:0,end:100}]}));
+  const edited=editRecording(source,{cuts:[{start:500,end:1500}]});
+  assert.equal(edited.record.duration,2000);
+  assert.deepEqual(edited.record.voice.segments,[{start:100,end:500,media:0},{start:500,end:1900,media:1400}]);
+  assert.equal(voicePosition(edited.record.voice.segments,500),1400);
+  assert.equal(voicePosition(edited.record.voice.segments,99),null);
+  const reopened=decodeRecording(await encodeLesson(edited));
+  assert.deepEqual(reopened.record.voice.segments,edited.record.voice.segments);
+  assert.deepEqual(new Uint8Array(await reopened.record.voice.blob.arrayBuffer()),new Uint8Array([1,2,3,4]));
+  assert.equal(source.record.duration,3000);
+  assert.equal(editRecording(source,{cuts:[{start:0,end:3000}]}).record.voice,undefined);
 });
