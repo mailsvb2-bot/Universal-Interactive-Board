@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
-import {encodeDocument,decodeDocument} from "./storage.js";
+import {encodeDocument,decodeDocument,encodeRecording,decodeRecording} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
   const {instance,module}=await WebAssembly.instantiate(binary,{});
@@ -339,4 +339,31 @@ test("obsolete journal seeks and closed projections cannot publish",async()=>{
   assert.equal(await old,null);assert(await latest);
   const pending=new JournalPlayback(b,[]);
   const seek=pending.seek(0);pending.close();assert.equal(await seek,null);
+});
+
+
+test("portable lesson preserves baseline, timing, canonical edits and rejects damaged envelopes",async()=>{
+  const b=await board(),packets=[];
+  const page=b.preparePage("2",1,"Second",true);b.restore(page);packets.push(page);
+  assert(b.selectPage("2"));
+  assert(b.begin(1,10,20,1,0x112233ff,2,1));b.append(1,[{x:30,y:20,time:2}]);
+  const stroke=b.prepare(1,0);b.confirm();packets.push(stroke);
+  const target=b.selectObject(20,20,2);assert(target);
+  const edit=b.prepareEdit(target,true,5,7);b.confirmEdit();packets.push(edit);
+  const lesson={record:{name:"Урок",duration:3200},baseline:1,elapsed:[0,500,1800],packets};
+  const archive=encodeRecording(lesson);
+  assert.deepEqual(decodeRecording(archive),lesson);
+  const restored=decodeRecording(archive),playback=new JournalPlayback(b,restored.packets);
+  assert.equal((await playback.seek(restored.baseline,"2")).displayCount(),0);
+  assert.deepEqual([...(await playback.seek(3,"2")).displayPackets()],[...b.displayPackets()]);
+  playback.close();
+  assert.throws(()=>decodeRecording(archive.slice(0,-1)));
+  const badVersion=archive.slice(0);new Uint8Array(badVersion)[4]=2;assert.throws(()=>decodeRecording(badVersion));
+  const badCount=archive.slice(0);new DataView(badCount).setUint32(20,100001,true);assert.throws(()=>decodeRecording(badCount));
+  assert.throws(()=>encodeRecording({...lesson,elapsed:[0,2000,1000]}));
+  assert.throws(()=>encodeRecording({...lesson,elapsed:[1,500,1800]}));
+  assert.throws(()=>encodeRecording({...lesson,baseline:4}));
+  assert.throws(()=>encodeRecording({...lesson,record:{name:"Урок",duration:100}}));
+  const empty={record:{name:"Пауза",duration:500},baseline:0,elapsed:[],packets:[]};
+  assert.deepEqual(decodeRecording(encodeRecording(empty)),empty);
 });
