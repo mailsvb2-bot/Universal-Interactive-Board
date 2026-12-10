@@ -388,3 +388,48 @@ export async function readRecording(file){
   if(file.size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
   return decodeRecording(await file.arrayBuffer());
 }
+
+
+// Montage is a projection of the source timeline. No operation bytes are removed,
+// reordered, rewritten, or copied into a second persistent journal. A cut collapses
+// a time interval to a single instant, retaining all causal dependencies.
+// Endpoints are integer milliseconds on the source timeline.
+export function editRecording(recording,{name=recording.record.name,cuts=[],chapters=recording.record.chapters??[]}={}){
+  const source=lessonMetadata(recording);
+  if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много фрагментов монтажа");
+  const ordered=cuts.map(cut=>{
+    const start=cut?.start,end=cut?.end;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>source.duration)throw new Error("Некорректный диапазон монтажа");
+    return {start,end};
+  }).sort((a,b)=>a.start-b.start||a.end-b.end);
+  const merged=[];
+  for(const cut of ordered){
+    const last=merged[merged.length-1];
+    if(last&&cut.start<=last.end)last.end=Math.max(last.end,cut.end);else merged.push(cut);
+  }
+  // Prefix lengths permit a bounded binary search per operation/chapter.
+  const ends=merged.map(c=>c.end),prefix=[0];
+  for(const cut of merged)prefix.push(prefix[prefix.length-1]+cut.end-cut.start);
+  function project(time){
+    let lo=0,hi=ends.length;
+    while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(ends[mid]<=time)lo=mid+1;else hi=mid;}
+    const partial=lo<merged.length?Math.max(0,time-merged[lo].start):0;
+    return time-prefix[lo]-partial;
+  }
+  const duration=project(source.duration);
+  const record={name:documentName(name),duration,chapters:validatedChapters(chapters,source.duration).map(c=>({...c,time:project(c.time)}))};
+  const result={record,baseline:recording.baseline,elapsed:recording.elapsed.map(project),packets:recording.packets.slice()};
+  lessonMetadata(result);return result;
+}
+// Suggest only empty gaps, retaining a user-selected amount of reading time.
+export function suggestRecordingCuts(recording,keepMs){
+  const source=lessonMetadata(recording);
+  if(!Number.isSafeInteger(keepMs)||keepMs<0||keepMs>source.duration)throw new Error("Некорректная длительность паузы");
+  const cuts=[];let previous=0;
+  for(let i=recording.baseline;i<=recording.elapsed.length;i++){
+    const next=i===recording.elapsed.length?source.duration:recording.elapsed[i];
+    if(next-previous>keepMs){cuts.push({start:previous+keepMs,end:next});if(cuts.length===256)break;}
+    previous=next;
+  }
+  return cuts;
+}

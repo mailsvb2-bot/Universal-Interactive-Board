@@ -42,7 +42,19 @@
 <h2 id="recordings-title">Записи занятий</h2>
 <p>Записи операций этой локальной доски. Камера и микрофон не используются.</p>
 <label>Занятие <select id="recordings-list" size="5"></select></label><p id="recordings-status" role="status"></p>
-<div class="library-actions"><button id="recordings-play" type="button">Воспроизвести</button><button id="recordings-export" type="button">Скачать запись</button><button id="recordings-close" type="button">Закрыть</button></div>
+<div class="library-actions"><button id="recordings-play" type="button">Воспроизвести</button><button id="recordings-edit" type="button">Монтаж копии</button><button id="recordings-export" type="button">Скачать запись</button><button id="recordings-close" type="button">Закрыть</button></div>
+</dialog>
+<dialog id="montage-dialog" aria-labelledby="montage-title">
+<h2 id="montage-title">Монтаж копии занятия</h2>
+<p>Сжатые интервалы воспроизводятся без паузы, но все изменения доски сохраняются. Исходная запись не меняется.</p>
+<label>Название копии <input id="montage-name" maxlength="120"></label>
+<div class="library-actions"><label>Начало, сек. <input id="montage-start" type="number" min="0" step="0.001"></label><label>Конец, сек. <input id="montage-end" type="number" min="0" step="0.001"></label><button id="montage-add" type="button">Сжать интервал</button></div>
+<label>Интервалы <select id="montage-cuts" size="4"></select></label>
+<div class="library-actions"><button id="montage-remove" type="button">Убрать интервал</button><label>Оставить паузы, сек. <input id="montage-keep" type="number" min="0" step="0.001"></label><button id="montage-auto" type="button">Сжать длинные паузы</button></div>
+<label>Главы <select id="montage-chapters" size="3"></select></label>
+<div class="library-actions"><label>Время главы, сек. <input id="montage-chapter-time" type="number" min="0" step="0.001"></label><label>Название <input id="montage-chapter-name" maxlength="120"></label><button id="montage-chapter-add" type="button">Добавить главу</button><button id="montage-chapter-remove" type="button">Удалить главу</button></div>
+<p id="montage-status" role="status"></p>
+<div class="library-actions"><button id="montage-reset" type="button">Сбросить монтаж</button><button id="montage-preview" type="button">Предпросмотр</button><button id="montage-export" type="button">Скачать копию</button><button id="montage-close" type="button">Закрыть</button></div>
 </dialog>
 <dialog id="playback-dialog" aria-labelledby="playback-title">
 <h2 id="playback-title">История доски</h2>
