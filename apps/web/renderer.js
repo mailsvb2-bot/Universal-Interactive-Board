@@ -1,3 +1,10 @@
+import {decodeText} from "./bridge.js";
+// Layout uses the browser's Unicode shaping and bidirectional text engine.
+export function drawText(ctx,packet,scale){
+  const t=decodeText(packet);ctx.save();ctx.fillStyle="#172554";ctx.font=(t.size*scale)+"px sans-serif";ctx.textBaseline="top";ctx.textAlign="left";
+  t.text.split("\n").forEach((line,i)=>{ctx.direction=/^[\s\p{P}\p{N}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(line)?"rtl":"ltr";ctx.fillText(line,t.x*scale,(t.y+i*t.size*1.35)*scale);});
+  ctx.restore();
+}
 // Display-only decoding of the canonical stroke wire format. No document mutation.
 export function drawPacket(ctx,packet,scale){
   const v=new DataView(packet);
@@ -75,6 +82,7 @@ export class Renderer {
       cache.fillStyle="#fff";const b=this.bounds;cache.fillRect(b.minX*scale,b.minY*scale,(b.maxX-b.minX)*scale,(b.maxY-b.minY)*scale);
       cache.beginPath();cache.rect(0,0,PAGE_WIDTH*scale,PAGE_HEIGHT*scale);cache.clip();
       for(const packet of bridge.displayPackets())drawPacket(cache,packet,scale);
+      for(const packet of bridge.textPackets())drawText(cache,packet,scale);
       this.dirty=false;
     }
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(this.committed,0,0);
@@ -115,6 +123,8 @@ export function exportPageSvg(bridge){
     fill(){add('<circle cx="'+path[0]+'" cy="'+path[1]+'" r="'+path[2]+'" fill="'+this.fillStyle+'"/>');}
   };
   for(const packet of bridge.displayPackets())drawPacket(sink,packet,1);
+  const escape=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
+  for(const packet of bridge.textPackets()){const t=decodeText(packet);t.text.split("\n").forEach((line,i)=>add('<text x="'+number(t.x)+'" y="'+number(t.y+t.size*(i*1.35+0.9))+'" font-size="'+number(t.size)+'" font-family="sans-serif" fill="#172554" xml:space="preserve">'+escape(line)+'</text>'));}
   return '<svg xmlns="http://www.w3.org/2000/svg" width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'" viewBox="0 0 '+PAGE_WIDTH+' '+PAGE_HEIGHT+'"><defs><clipPath id="page"><rect width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'"/></clipPath></defs><rect width="100%" height="100%" fill="white"/><g clip-path="url(#page)">'+elements.join("")+'</g></svg>';
 }
 export async function exportPagePng(bridge){
@@ -122,6 +132,7 @@ export async function exportPagePng(bridge){
   const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Canvas недоступен");
   ctx.fillStyle="#fff";ctx.fillRect(0,0,PAGE_WIDTH,PAGE_HEIGHT);
   for(const packet of bridge.displayPackets())drawPacket(ctx,packet,1);
+  for(const packet of bridge.textPackets())drawText(ctx,packet,1);
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error("PNG не создан")),"image/png"));
 }
 
@@ -175,6 +186,8 @@ export async function exportDocumentPdf(bridge,packets){
       fill(){emit(paint(this.fillStyle,true)+" "+path.join(" ")+" f");}
     };
     for(const packet of replica.displayPackets())drawPacket(sink,packet,1);
+    // Do not silently omit Unicode text from PDF until font embedding is implemented.
+    if(!replica.textPackets().next().done)throw new Error("PDF с текстом пока недоступен; используйте SVG, PNG или UIB");
     emit("Q");
     const content=commands.join("\n")+"\n";
     const alphaBase=3+pages.length*2;

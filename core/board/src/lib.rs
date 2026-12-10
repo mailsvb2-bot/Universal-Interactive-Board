@@ -82,6 +82,10 @@ impl Board {
         self.text_operations.get(&id)
     }
 
+    pub fn text_winner(&self, object: u128) -> Option<&text::TextEdit> {
+        self.text_winners.get(&object).and_then(|id| self.text_operations.get(id))
+    }
+
     pub fn visible_text(&self) -> impl Iterator<Item = &text::TextEdit> {
         self.text_winners.values().filter_map(|id| self.text_operations.get(id)).filter(|edit| {
             edit.visible && self.active_page.is_none_or(|page| page == edit.page)
