@@ -113,3 +113,30 @@ export class BoardBridge {
     return len===0?null:this.read(len);
   }
 }
+
+
+// Read-only historical projection. The same canonical engine applies every
+// operation; seeking backwards reconstructs a fresh isolated replica.
+export class JournalPlayback {
+  constructor(bridge,packets){
+    this.source=bridge;this.packets=packets.slice();this.replica=null;this.position=0;this.closed=false;this.generation=0;
+  }
+  async seek(position,page="1"){
+    if(this.closed)throw new Error("Воспроизведение завершено");
+    if(!Number.isInteger(position)||position<0||position>this.packets.length)throw new Error("Некорректная позиция истории");
+    const generation=++this.generation;
+    // Never share a mutable partially reconstructed replica across requests.
+    const replica=await this.source.emptyReplica();
+    const current=()=>!this.closed&&this.generation===generation;
+    for(let i=0;i<position;i++){
+      if(!current())return null;
+      replica.restore(this.packets[i]);
+      if(i%128===127)await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    if(!current())return null;
+    if(!replica.selectPage(page)&&!replica.selectPage("1"))throw new Error("Страница истории недоступна");
+    this.replica=replica;this.position=position;
+    return replica;
+  }
+  close(){this.closed=true;this.generation++;this.replica=null;this.packets=[];}
+}
