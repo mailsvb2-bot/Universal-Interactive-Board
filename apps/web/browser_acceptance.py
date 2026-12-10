@@ -231,6 +231,19 @@ def run():
                         recording_page.locator("#montage-name").fill("Edited lesson")
                         recording_page.locator("#montage-add").click()
                         expect(recording_page.locator("#montage-status")).to_contain_text("После монтажа: 0.000 сек.")
+                        recording_page.locator("#montage-save").click()
+                        expect(recording_page.locator("#montage-versions option")).to_have_count(1)
+                        recording_page.locator("#montage-close").click()
+                        recording_page.reload()
+                        expect(recording_page.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        recording_page.locator(".advanced > summary").click()
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        recording_page.locator("#recordings-edit").click()
+                        recording_page.locator("#montage-versions").select_option(index=0)
+                        recording_page.locator("#montage-version-load").click()
+                        expect(recording_page.locator("#montage-name")).to_have_value("Edited lesson")
+                        expect(recording_page.locator("#montage-status")).to_contain_text("После монтажа: 0.000 сек.")
                         with recording_page.expect_download() as edited:
                             recording_page.locator("#montage-export").click()
                         edited_file=d/"edited.uibr"
@@ -265,6 +278,15 @@ def run():
                         expect(pc.locator("#playback-status")).to_have_text("23 / 23 операций")
                         pc.locator("#playback-close").click()
                         pc.locator(".advanced > summary").click()
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        recording_page.locator("#recordings-days").select_option("7")
+                        recording_page.locator("#recordings-retention").click()
+                        expect(recording_page.locator("#recordings-status")).to_have_text("Изменения сохранены")
+                        recording_page.once("dialog",lambda dialog: dialog.accept())
+                        recording_page.locator("#recordings-delete").click()
+                        expect(recording_page.locator("#recordings-list option")).to_have_count(0)
+                        assert journal(recording_page)==recorded
                         recording_page.close()
                         assert journal(pc)==original
                         # Hold the owner's transport until the phone has joined.

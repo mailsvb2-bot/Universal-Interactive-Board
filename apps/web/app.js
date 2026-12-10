@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -728,18 +728,35 @@ try{
     }catch(error){report("Запись: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
   };
+  async function refreshRecordings(){
+    await purgeExpiredRecordings(db);
+    const data=await listRecordings(db),list=el("recordings-list"),selected=list.value;
+    list.replaceChildren(...data.recordings.filter(r=>r.ended!==null).map(record=>{
+      const option=document.createElement("option");option.value=record.id;option.textContent=record.name+" · "+Math.round(record.duration/1000)+" сек."+(record.expiresAt?" · до "+new Date(record.expiresAt).toLocaleDateString():"");return option;
+    }));
+    if([...list.options].some(o=>o.value===selected))list.value=selected;
+    for(const id of ["recordings-play","recordings-export","recordings-edit","recordings-delete","recordings-retention"])el(id).disabled=!list.options.length;
+    return data;
+  }
+  async function recordingsMutation(action){
+    if(pageBusy()||boardId||connection.wanted||recordingActive)return;
+    const id=el("recordings-list").value;if(!id)return;
+    importing=true;updateEditControls();
+    try{await action(id);await refreshRecordings();el("recordings-status").textContent="Изменения сохранены";}
+    catch(error){el("recordings-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  }
+  el("recordings-delete").onclick=()=>{
+    if(!confirm("Удалить запись занятия, её главы и версии монтажа? Сама доска и скачанные файлы сохранятся."))return;
+    void recordingsMutation(id=>deleteRecording(db,id));
+  };
+  el("recordings-retention").onclick=()=>void recordingsMutation(id=>setRecordingRetention(db,id,Number(el("recordings-days").value)));
   el("recordings-open").onclick=async()=>{
     if(pageBusy()||boardId||connection.wanted||recordingActive)return;
     importing=true;updateEditControls();
     try{
-      const data=await listRecordings(db),list=el("recordings-list");
       el("recordings-status").textContent="";
-      list.replaceChildren(...data.recordings.filter(r=>r.ended!==null).map(record=>{
-        const option=document.createElement("option");option.value=record.id;option.textContent=record.name+" · "+Math.round(record.duration/1000)+" сек.";return option;
-      }));
-      el("recordings-play").disabled=!list.options.length;
-      el("recordings-export").disabled=!list.options.length;
-      el("recordings-edit").disabled=!list.options.length;
+      await refreshRecordings();
       el("recordings-dialog").showModal();
     }catch(error){report("Записи: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
@@ -765,9 +782,9 @@ try{
     if(!file||recordingActive||pageBusy()||boardId||connection.wanted)return;
     void openPlayback(null,file);
   };
-  // A draft is ephemeral, and the original source is never edited in IndexedDB.
+  // Draft state is ephemeral until explicitly saved as immutable montage metadata.
   const montageDialog=el("montage-dialog"),montageList=el("montage-cuts");
-  let montageSource=null,montageCuts=[],montageChapters=[];
+  let montageSource=null,montageCuts=[],montageChapters=[],montageVersions=[];
   function montageTime(id){
     const raw=el(id).value;
     if(raw.trim()==="")throw new Error("Укажите время в секундах");
@@ -800,13 +817,44 @@ try{
     importing=true;updateEditControls();
     try{
       const source=await loadRecording(db,id);
-      montageSource=source;montageCuts=[];montageChapters=(source.record.chapters??[]).slice();
+      montageSource=source;montageCuts=[];montageChapters=(source.record.chapters??[]).slice();montageVersions=(source.record.montages??[]).slice();refreshMontageVersions();
       el("montage-name").value=source.record.name;
       el("montage-start").value="0";el("montage-end").value=(source.record.duration/1000).toString();
       el("montage-keep").value="2";el("montage-chapter-time").value="0";el("montage-chapter-name").value="";
       refreshMontage();el("recordings-dialog").close();montageDialog.showModal();
     }catch(error){el("recordings-status").textContent=error.message;montageSource=null;}
     finally{importing=false;notifyWrites();updateEditControls();}
+  };
+  function refreshMontageVersions(){
+    const list=el("montage-versions");
+    list.replaceChildren(...montageVersions.map(v=>new Option(v.name+" · "+new Date(v.created).toLocaleString(),v.id)));
+    el("montage-version-load").disabled=!montageVersions.length;
+    el("montage-version-delete").disabled=!montageVersions.length;
+  }
+  async function changeMontageVersions(action){
+    if(!montageSource||pageBusy()||boardId||connection.wanted||recordingActive)return;
+    const source=montageSource;
+    importing=true;updateEditControls();
+    try{
+      await action(source.record.id);
+      if(source!==montageSource)return;
+      const refreshed=await loadRecording(db,source.record.id);
+      if(source!==montageSource)return;
+      montageVersions=(refreshed.record.montages??[]).slice();refreshMontageVersions();
+      el("montage-status").textContent="Версии сохранены";
+    }catch(error){if(source===montageSource)el("montage-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  }
+  el("montage-save").onclick=()=>void changeMontageVersions(id=>{
+    montageResult();return saveMontageVersion(db,id,{name:el("montage-name").value,cuts:montageCuts,chapters:montageChapters});
+  });
+  el("montage-version-load").onclick=()=>montageAction(()=>{
+    const version=montageVersions.find(v=>v.id===el("montage-versions").value);if(!version)return;
+    montageCuts=version.cuts.slice();montageChapters=version.chapters.slice();el("montage-name").value=version.name;
+  });
+  el("montage-version-delete").onclick=()=>{
+    const version=el("montage-versions").value;if(!version||!confirm("Удалить сохранённую версию монтажа?"))return;
+    void changeMontageVersions(id=>deleteMontageVersion(db,id,version));
   };
   el("montage-add").onclick=()=>montageAction(()=>{montageCuts.push({start:montageTime("montage-start"),end:montageTime("montage-end")});});
   el("montage-remove").onclick=()=>montageAction(()=>{const i=montageList.selectedIndex;if(i>=0)montageCuts.splice(i,1);});
@@ -819,6 +867,7 @@ try{
   el("montage-chapter-remove").onclick=()=>montageAction(()=>{const i=el("montage-chapters").selectedIndex;if(i>=0)montageChapters.splice(i,1);});
   el("montage-name").onchange=()=>montageAction(()=>{});
   el("montage-preview").onclick=()=>{
+    if(pageBusy())return;
     try{const result=montageResult();montageDialog.close();void openPlayback(null,null,result);}
     catch(error){el("montage-status").textContent=error.message;}
   };
@@ -827,7 +876,7 @@ try{
     catch(error){el("montage-status").textContent=error.message;}
   };
   el("montage-close").onclick=()=>montageDialog.close();
-  montageDialog.addEventListener("close",()=>{montageSource=null;montageCuts=[];montageChapters=[];});
+  montageDialog.addEventListener("close",()=>{montageSource=null;montageCuts=[];montageChapters=[];montageVersions=[];});
   function downloadDocument(blob,name){
     const url=URL.createObjectURL(blob),link=document.createElement("a");
     link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
