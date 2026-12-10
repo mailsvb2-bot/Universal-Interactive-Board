@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
-import {encodeDocument,decodeDocument,encodeRecording,decodeRecording} from "./storage.js";
+import {encodeDocument,decodeDocument,encodeRecording,decodeRecording,chapterPosition} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
   const {instance,module}=await WebAssembly.instantiate(binary,{});
@@ -366,4 +366,21 @@ test("portable lesson preserves baseline, timing, canonical edits and rejects da
   assert.throws(()=>encodeRecording({...lesson,record:{name:"Урок",duration:100}}));
   const empty={record:{name:"Пауза",duration:500},baseline:0,elapsed:[],packets:[]};
   assert.deepEqual(decodeRecording(encodeRecording(empty)),empty);
+});
+
+
+test("lesson chapters survive portable export and resolve canonical operation boundaries",()=>{
+  const packets=[new ArrayBuffer(34),new ArrayBuffer(34),new ArrayBuffer(34)];
+  const lesson={record:{name:"Урок",duration:3000,chapters:[{name:"Введение",time:0},{name:"Пример",time:1200},{name:"Итог",time:3000}]},baseline:1,elapsed:[0,500,1800],packets};
+  const archive=encodeRecording(lesson);
+  assert.equal(new Uint8Array(archive)[4],2);
+  assert.deepEqual(decodeRecording(archive),lesson);
+  assert.equal(chapterPosition(lesson,0),1);
+  assert.equal(chapterPosition(lesson,1200),2);
+  assert.equal(chapterPosition(lesson,1800),3);
+  assert.equal(chapterPosition(lesson,3000),3);
+  assert.throws(()=>chapterPosition(lesson,3001));
+  assert.throws(()=>encodeRecording({...lesson,record:{...lesson.record,chapters:[{name:"A",time:2000},{name:"B",time:1000}]}}));
+  assert.throws(()=>encodeRecording({...lesson,record:{...lesson.record,chapters:[{name:"A",time:3001}]}}));
+  assert.throws(()=>decodeRecording(archive.slice(0,-1)));
 });
