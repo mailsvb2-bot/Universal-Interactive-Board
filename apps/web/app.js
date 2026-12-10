@@ -367,6 +367,7 @@ try{
     el("recording-toggle").disabled=busy||Boolean(boardId)||connection.wanted;
     el("recording-toggle").textContent=recordingActive?"■ Завершить запись":"● Записать занятие";
     el("recording-indicator").hidden=!recordingActive;
+    el("pair-create").disabled=recordingActive||busy;
     el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
     el("playback-open").disabled=busy||Boolean(boardId)||connection.wanted;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
@@ -579,8 +580,8 @@ try{
     if(!validLocalId(id))throw new Error("Документ не найден");
     // Library navigation is restricted to local documents; shared session
     // ownership and recovery metadata must never be discarded by this path.
+    if(recordingActive||boardId||connection.wanted)throw new Error("Сначала завершите запись или общий сеанс");
     sessionStorage.setItem("uib-local-document",id);
-    if(boardId||connection.wanted)throw new Error("Сначала завершите общий сеанс");
     location.reload();
   }
   async function libraryAction(action){
@@ -617,7 +618,7 @@ try{
     const record=librarySelection();if(!record||(!boardId&&record.id===localId))return;
     await updateLocalDocument(record.id,{archived:!record.archived});await refreshLibrary();
   });
-  let playbackTiming=null,playbackDuration=0;
+  let playbackTiming=null,playbackDuration=0,playbackBaseline=0,playbackFinished=false;
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
   let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
   function stopPlayback(){
@@ -627,7 +628,7 @@ try{
   async function seekPlayback(position){
     const session=playback,request=++playbackRequest;
     if(!session)return false;
-    playbackSeeking=true;el("playback-play").disabled=true;
+    playbackSeeking=true;playbackFinished=false;el("playback-play").disabled=true;
     try{
       const replica=await session.seek(position,el("playback-page").value||"1");
       if(!replica||session!==playback||request!==playbackRequest)return false;
@@ -646,10 +647,11 @@ try{
     const session=playback;
     playbackTimer=setTimeout(async()=>{
       if(!playbackPlaying||session!==playback)return;
+      if(session.position===session.packets.length){playbackFinished=true;stopPlayback();return;}
       const next=Math.min(session.position+1,session.packets.length);
       const ok=await seekPlayback(next);
       if(!ok||session!==playback||!playbackPlaying)return;
-      if(next===session.packets.length){stopPlayback();return;}
+      if(next===session.packets.length&&!playbackTiming){playbackFinished=true;stopPlayback();return;}
       playbackStep();
     },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-(session.position?playbackTiming[session.position-1]:0)):500))/Number(el("playback-speed").value));
   }
@@ -659,13 +661,13 @@ try{
     try{
       const recording=recordingId?await loadRecording(db,recordingId):null;
       const packets=recording?recording.packets:await listPackets(db);
-      playbackTiming=recording?.elapsed??null;playbackDuration=recording?.record.duration??0;
+      playbackTiming=recording?.elapsed??null;playbackDuration=recording?.record.duration??0;playbackBaseline=recording?.baseline??0;playbackFinished=false;
       el("playback-description").textContent=recording?"Запись занятия: "+recording.record.name+" · "+Math.round(playbackDuration/1000)+" сек.":"История операций без исходных интервалов времени.";
       playback=new JournalPlayback(bridge,packets);
-      playbackRange.max=String(packets.length);playbackRange.value="0";
+      playbackRange.min=String(playbackBaseline);playbackRange.max=String(packets.length);playbackRange.value=String(playbackBaseline);
       playbackDialog.showModal();
       playbackRenderer=new Renderer(el("playback-canvas"),bridge);
-      await seekPlayback(0);
+      await seekPlayback(playbackBaseline);
     }catch(error){
       if(playbackDialog.open)playbackDialog.close();
       else{playback?.close();playback=null;importing=false;notifyWrites();updateEditControls();}
@@ -684,8 +686,8 @@ try{
     if(!playback||playbackSeeking)return;
     if(playbackPlaying){stopPlayback();return;}
     const session=playback;
-    if(session.position>=session.packets.length&&!await seekPlayback(0))return;
-    if(session!==playback||!session.packets.length)return;
+    if((playbackFinished||(!playbackTiming&&session.position>=session.packets.length))&&!await seekPlayback(playbackBaseline))return;
+    if(session!==playback||(!playbackTiming&&!session.packets.length))return;
     playbackPlaying=true;el("playback-play").textContent="Пауза";playbackStep();
   };
   el("recording-toggle").onclick=async()=>{
