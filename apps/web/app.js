@@ -1,5 +1,5 @@
 import {RoomConnection} from "./network.js";
-import {BoardBridge} from "./bridge.js";
+import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument} from "./storage.js";
 const el=id=>document.getElementById(id);
@@ -362,6 +362,7 @@ try{
     for(const id of ["document-export","page-export-svg","page-export-png","document-export-pdf"])el(id).disabled=busy;
     el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
     el("library-open").disabled=busy||Boolean(boardId)||connection.wanted;
+    el("playback-open").disabled=busy||Boolean(boardId)||connection.wanted;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
@@ -610,6 +611,70 @@ try{
     const record=librarySelection();if(!record||(!boardId&&record.id===localId))return;
     await updateLocalDocument(record.id,{archived:!record.archived});await refreshLibrary();
   });
+  const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
+  let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false;
+  function stopPlayback(){
+    playbackPlaying=false;clearTimeout(playbackTimer);playbackTimer=null;
+    el("playback-play").textContent="Воспроизвести";
+  }
+  async function seekPlayback(position){
+    const session=playback,request=++playbackRequest;
+    if(!session)return false;
+    try{
+      const replica=await session.seek(position,el("playback-page").value||"1");
+      if(!replica||session!==playback||request!==playbackRequest)return false;
+      const pages=replica.pages(),list=el("playback-page"),wanted=list.value;
+      list.replaceChildren(...pages.map(page=>{const option=document.createElement("option");option.value=page.id;option.textContent=page.name;return option;}));
+      list.value=pages.some(page=>page.id===wanted)?wanted:"1";
+      playbackRenderer.bridge=replica;playbackRenderer.invalidate();playbackRenderer.resize();
+      playbackRange.value=String(position);
+      el("playback-status").textContent=position+" / "+session.packets.length+" операций";
+      return true;
+    }catch(error){if(session===playback&&request===playbackRequest){stopPlayback();el("playback-status").textContent=error.message;}return false;}
+  }
+  function playbackStep(){
+    if(!playbackPlaying||!playback)return;
+    const session=playback;
+    playbackTimer=setTimeout(async()=>{
+      if(!playbackPlaying||session!==playback)return;
+      const next=Math.min(session.position+1,session.packets.length);
+      const ok=await seekPlayback(next);
+      if(!ok||session!==playback||!playbackPlaying)return;
+      if(next===session.packets.length){stopPlayback();return;}
+      playbackStep();
+    },500/Number(el("playback-speed").value));
+  }
+  el("playback-open").onclick=async()=>{
+    if(pageBusy()||boardId||connection.wanted)return;
+    importing=true;updateEditControls();
+    try{
+      const packets=await listPackets(db);
+      playback=new JournalPlayback(bridge,packets);
+      playbackRange.max=String(packets.length);playbackRange.value="0";
+      playbackDialog.showModal();
+      playbackRenderer=new Renderer(el("playback-canvas"),bridge);
+      await seekPlayback(0);
+    }catch(error){
+      if(playbackDialog.open)playbackDialog.close();
+      else{playback?.close();playback=null;importing=false;notifyWrites();updateEditControls();}
+      report("История: "+error.message);
+    }
+  };
+  playbackDialog.addEventListener("close",()=>{
+    stopPlayback();playbackRequest++;playback?.close();playback=null;playbackRenderer=null;
+    importing=false;notifyWrites();updateEditControls();
+  });
+  el("playback-close").onclick=()=>playbackDialog.close();
+  playbackRange.oninput=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
+  el("playback-page").onchange=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
+  el("playback-play").onclick=async()=>{
+    if(!playback)return;
+    if(playbackPlaying){stopPlayback();return;}
+    const session=playback;
+    if(session.position>=session.packets.length&&!await seekPlayback(0))return;
+    if(session!==playback||!session.packets.length)return;
+    playbackPlaying=true;el("playback-play").textContent="Пауза";playbackStep();
+  };
   function downloadDocument(blob,name){
     const url=URL.createObjectURL(blob),link=document.createElement("a");
     link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
