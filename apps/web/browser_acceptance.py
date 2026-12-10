@@ -59,6 +59,28 @@ def stroke(page, x1, y1, x2, y2, touch=False):
     else:
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(xx,yy,steps=8);page.mouse.up()
 
+def wait_voice_position(page, minimum, timeout=10):
+    # Playwright's string predicate uses eval in the page and is forbidden
+    # by the production CSP. Use a callable DOM probe, not a CSP bypass.
+    # Also require actual media advancement; a seek alone is not playback.
+    audio=page.locator("#playback-voice")
+    deadline=time.monotonic()+timeout
+    previous=None
+    last=None
+    while time.monotonic()<deadline:
+        last=audio.evaluate("""a=>({time:a.currentTime,paused:a.paused,seeking:a.seeking,
+          ready:a.readyState,error:a.error?.code??null,message:a.error?.message??null})""")
+        if last["error"] is not None:
+            raise AssertionError(f"Voice media error: {last}")
+        if not last["paused"] and not last["seeking"] and last["ready"]>=2:
+            if previous is not None and last["time"]>minimum and last["time"]-previous>0.015:
+                return last
+            previous=last["time"]
+        else:
+            previous=None
+        page.wait_for_timeout(40)
+    raise AssertionError(f"Voice did not advance beyond {minimum}: {last}; {page.locator('#playback-status').inner_text()}; {page.locator('#playback-voice-status').inner_text()}")
+
 def count_local(page, minimum):
     until = time.monotonic() + 15
     while time.monotonic() < until:
@@ -121,7 +143,7 @@ def run():
                         voice.locator("#recordings-play").click()
                         expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
                         voice.locator("#playback-play").click()
-                        voice.wait_for_function("document.getElementById('playback-voice').currentTime > 0.1")
+                        wait_voice_position(voice,0.1)
                         expect(voice.locator("#playback-status")).to_have_text("1 / 1 операций",timeout=10000)
                         voice.locator("#playback-close").click()
                         assert voice.locator("#playback-voice").evaluate("(a)=>a.paused")
@@ -137,7 +159,7 @@ def run():
                         voice.locator("#recording-import").set_input_files(voice_file)
                         expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
                         voice.locator("#playback-play").click()
-                        voice.wait_for_function("document.getElementById('playback-voice').currentTime > 0.1")
+                        wait_voice_position(voice,0.1)
                         voice.locator("#playback-close").click()
                         voice.locator("#recordings-open").click()
                         voice.locator("#recordings-list").select_option(index=0)
@@ -155,7 +177,7 @@ def run():
                         expect(voice.locator("#playback-description")).to_contain_text("Voice montage")
                         expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
                         voice.locator("#playback-play").click()
-                        voice.wait_for_function("document.getElementById('playback-voice').currentTime > 1.2")
+                        wait_voice_position(voice,1.2)
                         expect(voice.locator("#playback-status")).to_have_text("1 / 1 операций",timeout=10000)
                         voice.locator("#playback-close").click()
                         assert len(journal(voice))==1
