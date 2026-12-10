@@ -139,6 +139,26 @@ def run():
                         voice.locator("#playback-play").click()
                         voice.wait_for_function("document.getElementById('playback-voice').currentTime > 0.1")
                         voice.locator("#playback-close").click()
+                        voice.locator("#recordings-open").click()
+                        voice.locator("#recordings-list").select_option(index=0)
+                        voice.locator("#recordings-edit").click()
+                        voice.locator("#montage-name").fill("Voice montage")
+                        voice.locator("#montage-start").fill("0.5")
+                        voice.locator("#montage-end").fill("1.2")
+                        voice.locator("#montage-add").click()
+                        with voice.expect_download() as montage_download:
+                            voice.locator("#montage-export").click()
+                        montage_file=d/"voice-montage.uibr"
+                        montage_download.value.save_as(montage_file)
+                        voice.locator("#montage-close").click()
+                        voice.locator("#recording-import").set_input_files(montage_file)
+                        expect(voice.locator("#playback-description")).to_contain_text("Voice montage")
+                        expect(voice.locator("#playback-voice-status")).to_have_text("Голос преподавателя")
+                        voice.locator("#playback-play").click()
+                        voice.wait_for_function("document.getElementById('playback-voice').currentTime > 1.2")
+                        expect(voice.locator("#playback-status")).to_have_text("1 / 1 операций",timeout=10000)
+                        voice.locator("#playback-close").click()
+                        assert len(journal(voice))==1
                         voice_ctx.close()
                         # Build history longer than one replay batch, before the room exists.
                         pc.locator("#pen-tool").click()

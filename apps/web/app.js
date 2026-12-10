@@ -627,14 +627,16 @@ try{
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
   let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
   const voiceAudio=el("playback-voice");
-  let voiceUrl=null,voiceTrack=null,clockStart=0,clockBase=0,clockRate=1;
+  let voiceUrl=null,voiceTrack=null,voiceSegment=null,clockStart=0,clockBase=0,clockRate=1;
   const timelineNow=()=>Math.min(playbackDuration,clockBase+(performance.now()-clockStart)*clockRate);
   function syncVoice(time,playing){
     if(!voiceTrack)return;
     const offset=voicePosition(voiceTrack.segments,time);
-    if(offset===null){voiceAudio.pause();return;}
+    if(offset===null){voiceSegment=null;voiceAudio.pause();return;}
+    const segment=voiceTrack.segments.find(s=>time>=s.start&&time<s.end);
     const seconds=offset/1000;
-    if(Math.abs(voiceAudio.currentTime-seconds)>.20||!playing)try{voiceAudio.currentTime=seconds;}catch{}
+    if(segment!==voiceSegment||Math.abs(voiceAudio.currentTime-seconds)>.20||!playing)try{voiceAudio.currentTime=seconds;}catch{}
+    voiceSegment=segment;
     voiceAudio.playbackRate=clockRate;
     if(playing&&voiceAudio.paused)voiceAudio.play().catch(()=>{if(playbackPlaying){stopPlayback();el("playback-status").textContent="Звук недоступен. Повторите запуск.";}});
   }
@@ -720,7 +722,7 @@ try{
   }
   el("playback-open").onclick=()=>void openPlayback();
   playbackDialog.addEventListener("close",()=>{
-    stopPlayback();voiceAudio.onerror=null;voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
+    stopPlayback();voiceAudio.onerror=null;voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;voiceSegment=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
   });
   el("playback-close").onclick=()=>playbackDialog.close();
@@ -917,7 +919,7 @@ try{
   };
   el("montage-add").onclick=()=>montageAction(()=>{montageCuts.push({start:montageTime("montage-start"),end:montageTime("montage-end")});});
   el("montage-remove").onclick=()=>montageAction(()=>{const i=montageList.selectedIndex;if(i>=0)montageCuts.splice(i,1);});
-  el("montage-auto").onclick=()=>montageAction(()=>{montageCuts=suggestRecordingCuts(montageSource,montageTime("montage-keep"));});
+  el("montage-auto").onclick=()=>{if(montageSource?.record.voice?.blob&&!confirm("Автоматическое сжатие ориентируется на действия доски, а не тишину микрофона. Речь в этих интервалах будет пропущена. Продолжить?"))return;montageAction(()=>{montageCuts=suggestRecordingCuts(montageSource,montageTime("montage-keep"));});};
   el("montage-reset").onclick=()=>montageAction(()=>{montageCuts=[];montageChapters=(montageSource.record.chapters??[]).slice();el("montage-name").value=montageSource.record.name;});
   el("montage-chapter-add").onclick=()=>montageAction(()=>{
     montageChapters.push({time:montageTime("montage-chapter-time"),name:el("montage-chapter-name").value});
