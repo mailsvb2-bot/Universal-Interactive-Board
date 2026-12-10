@@ -214,6 +214,20 @@ def run():
                         expect(recording_page.locator("#playback-status")).to_have_text("23 / 23 операций")
                         recording_page.locator("#playback-close").click()
                         assert journal(recording_page)==recorded
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        with recording_page.expect_download() as downloaded:
+                            recording_page.locator("#recordings-export").click()
+                        lesson_file=d/"lesson.uibr"
+                        downloaded.value.save_as(lesson_file)
+                        assert lesson_file.stat().st_size>40
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#recording-import").set_input_files(lesson_file)
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 23 операций")
+                        pc.locator("#playback-position").fill("23")
+                        expect(pc.locator("#playback-status")).to_have_text("23 / 23 операций")
+                        pc.locator("#playback-close").click()
+                        pc.locator(".advanced > summary").click()
                         recording_page.close()
                         assert journal(pc)==original
                         # Hold the owner's transport until the phone has joined.
