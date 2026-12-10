@@ -117,3 +117,12 @@ body.touch-board #board{border-radius:0}
 #library-dialog label{display:block;margin:.6rem 0;}
 #library-list{display:block;width:100%;margin-top:.4rem;}
 .library-actions{display:flex;flex-wrap:wrap;gap:.5rem;}
+
+#playback-dialog{width:min(60rem,90vw);max-height:90vh;overflow:auto;}
+#playback-viewport{width:100%;height:min(50vh,32rem);padding:0;overflow:hidden;background:#e2e8f0;}
+#playback-canvas{display:block;touch-action:none;}
+#playback-position{width:100%;}
+
+#recording-indicator{color:#b91c1c;font-weight:700;}
+#recordings-dialog{width:min(36rem,90vw);max-height:85vh;overflow:auto;}
+#recordings-list{display:block;width:100%;margin:.5rem 0;}

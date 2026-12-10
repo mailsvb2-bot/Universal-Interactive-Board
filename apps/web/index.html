@@ -17,7 +17,7 @@
 <link rel="modulepreload" href="./storage.js">
 </head>
 <body>
-<header><strong>Universal Interactive Board</strong><span id="status" role="status">Загрузка…</span></header>
+<header><strong>Universal Interactive Board</strong><span id="recording-indicator" role="status" hidden>● Идёт запись</span><span id="status" role="status">Загрузка…</span></header>
 <section class="tools" aria-label="Инструменты">
 <div class="quick-tools"><button id="pen-tool" type="button" aria-label="Перо" title="Перо">✎</button><button id="marker-tool" type="button" aria-label="Маркер" title="Маркер">▰</button><button id="segment-mode" aria-pressed="false" title="Стирать движением пальца или мыши">Ластик</button><button id="select-mode">Выделить</button><button id="clear-board" type="button" title="Очистить текущий лист">Очистить доску</button><label class="shape-picker">Инструмент <select id="tool"><option value="0">Перо</option><option value="1">Маркер</option><option value="2">Линия</option><option value="3">Прямоугольник</option><option value="4">Эллипс</option><option value="5">Треугольник</option><option value="6">Ромб</option><option value="7">Круг</option><option value="8">Квадрат</option></select></label><label>Цвет <input type="color" id="color" value="#172554"></label><button id="pan-mode" type="button" aria-pressed="false" title="Перемещать рабочую область">Рука</button><button id="landscape" type="button" title="Горизонтальный полноэкранный режим">⛶ Экран</button><button id="fit-board" type="button" title="Показать всю доску">Вся доска</button><button id="draw-mode" aria-pressed="true">Рисование</button><button id="undo-edit" class="history-arrow" type="button" aria-label="Отменить последнее действие" title="Отменить последнее действие">↶</button><button id="redo-edit" class="history-arrow" type="button" aria-label="Повторить действие" title="Повторить действие">↷</button><button id="pair-create" type="button" class="primary">Подключить устройство · QR</button><span id="network-status" role="status">Локально</span><button id="reconnect-now" type="button" hidden>Повторить связь</button></div>
 <details class="advanced"><summary title="Настройки и дополнительные инструменты">⚙ Настройки</summary><div class="advanced-tools">
@@ -33,11 +33,25 @@
 <label>Масштаб <select id="zoom"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="5">5×</option><option value="10">10×</option></select></label>
 <label><input type="checkbox" id="low"> Экономия энергии</label>
 <button id="delete-selected" type="button" disabled>Удалить выделенное</button><button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button>
-<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export-pdf" type="button">Все страницы PDF</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
+<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export-pdf" type="button">Все страницы PDF</button><button id="recording-toggle" type="button">● Записать занятие</button><button id="recordings-open" type="button">Записи занятий</button><button id="playback-open" type="button">История доски</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
 
 <label id="pair-manual">Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><details id="device-management" hidden><summary>Устройства</summary><p id="participant-count"></p><ul id="participants"></ul><button id="refresh-participants">Обновить список</button></details></div></details></section>
+<dialog id="recordings-dialog" aria-labelledby="recordings-title">
+<h2 id="recordings-title">Записи занятий</h2>
+<p>Записи операций этой локальной доски. Камера и микрофон не используются.</p>
+<label>Занятие <select id="recordings-list" size="5"></select></label>
+<div class="library-actions"><button id="recordings-play" type="button">Воспроизвести</button><button id="recordings-close" type="button">Закрыть</button></div>
+</dialog>
+<dialog id="playback-dialog" aria-labelledby="playback-title">
+<h2 id="playback-title">История доски</h2>
+<p id="playback-description">Воспроизведение сохранённых операций, без исходных интервалов времени.</p>
+<div id="playback-viewport"><canvas id="playback-canvas" aria-label="Историческое состояние доски"></canvas></div>
+<label>Позиция <input id="playback-position" type="range" min="0" max="0" value="0" step="1"></label>
+<p id="playback-status" role="status"></p>
+<div class="library-actions"><label>Страница <select id="playback-page"></select></label><label>Скорость <select id="playback-speed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><button id="playback-play" type="button">Воспроизвести</button><button id="playback-close" type="button">Закрыть</button></div>
+</dialog>
 <dialog id="library-dialog" aria-labelledby="library-title">
 <h2 id="library-title">Мои доски</h2>
 <p id="library-status" role="status"></p>

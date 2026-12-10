@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {BoardBridge} from "./bridge.js";
+import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
 import {encodeDocument,decodeDocument} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
@@ -309,4 +309,34 @@ test("multi-page PDF uses committed canonical geometry and leaves live page inta
   for(const match of pdf.matchAll(/\/Length (\d+) >>\nstream\n([\s\S]*?)endstream/g)){
     assert.equal(new TextEncoder().encode(match[2]).length,Number(match[1]));
   }
+});
+
+
+test("journal playback seeks canonical edits without mutating live document",async()=>{
+  const b=await board(),packets=[];
+  const page=b.preparePage("2",1,"Second",true);b.restore(page);packets.push(page);
+  assert(b.selectPage("2"));
+  assert(b.begin(1,10,20,1,0x112233ff,2,1));b.append(1,[{x:30,y:20,time:2}]);
+  const stroke=b.prepare(1,0);b.confirm();packets.push(stroke);
+  const target=b.selectObject(20,20,2);assert(target);
+  const edit=b.prepareEdit(target,true,5,7);b.confirmEdit();packets.push(edit);
+  const before=[...b.displayPackets()];
+  const playback=new JournalPlayback(b,packets);
+  const empty=await playback.seek(0,"2");assert.equal(empty.displayCount(),0);assert.equal(empty.pages().length,1);
+  const original=await playback.seek(2,"2");assert.match(exportPageSvg(original),/M10 20 L30 20/);
+  const moved=await playback.seek(3,"2");assert.equal(moved,original);
+  assert.deepEqual([...moved.displayPackets()],before);
+  const reversed=await playback.seek(2,"2");assert.notEqual(reversed,moved);
+  assert.match(exportPageSvg(reversed),/M10 20 L30 20/);
+  assert.deepEqual([...b.displayPackets()],before);
+  await assert.rejects(playback.seek(4));
+  playback.close();await assert.rejects(playback.seek(0));
+});
+
+test("obsolete journal seeks and closed projections cannot publish",async()=>{
+  const b=await board(),playback=new JournalPlayback(b,[]);
+  const old=playback.seek(0),latest=playback.seek(0);
+  assert.equal(await old,null);assert(await latest);
+  const pending=new JournalPlayback(b,[]);
+  const seek=pending.seek(0);pending.close();assert.equal(await seek,null);
 });

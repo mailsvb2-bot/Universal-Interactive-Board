@@ -132,6 +132,90 @@ def run():
                             pc.locator("#library-select").click()
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
                         assert journal(pc)==original
+                        # Replay is a separate read-only projection of the durable journal.
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#playback-open").click()
+                        expect(pc.locator("#playback-status")).to_have_text("0 / 21 операций")
+                        pc.locator("#playback-position").fill("21")
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 21 операций")
+                        pc.locator("#playback-position").fill("0")
+                        expect(pc.locator("#playback-status")).to_have_text("0 / 21 операций")
+                        pc.locator("#playback-speed").select_option("4")
+                        pc.locator("#playback-play").click()
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 21 операций",timeout=15000)
+                        pc.locator("#playback-close").click()
+                        expect(pc.locator("#playback-dialog")).not_to_be_visible()
+                        expect(pc.locator("#pen-tool")).to_be_enabled()
+                        assert journal(pc)==original
+                        pc.locator(".advanced > summary").click()
+                        # A migrated v2 document preserves its journal and supports durable recording.
+                        recording_page=pcctx.new_page()
+                        recording_page.on("pageerror",lambda error: errors.append(str(error)))
+                        recording_page.goto(ORIGIN)
+                        expect(recording_page.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        recording_page.evaluate("""async () => {
+                          const id='1234567890abcdef1234567890abcdef';
+                          const source=await new Promise((ok,fail)=>{
+                            const r=indexedDB.open('uib-local-v1');r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);
+                          });
+                          const packets=await new Promise((ok,fail)=>{
+                            const r=source.transaction('strokes').objectStore('strokes').getAll();
+                            r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);
+                          });source.close();
+                          const db=await new Promise((ok,fail)=>{
+                            const r=indexedDB.open('uib-local-v1-document-'+id,2);
+                            r.onupgradeneeded=()=>{r.result.createObjectStore('strokes',{autoIncrement:true});r.result.createObjectStore('localHistory');};
+                            r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);
+                          });
+                          await new Promise((ok,fail)=>{
+                            const tx=db.transaction(['strokes','localHistory'],'readwrite');
+                            for(const p of packets)tx.objectStore('strokes').add(p);
+                            tx.objectStore('localHistory').put({undo:[],redo:[]},'current');
+                            tx.oncomplete=ok;tx.onabort=()=>fail(tx.error);
+                          });db.close();sessionStorage.setItem('uib-local-document',id);
+                        }""")
+                        recording_page.reload()
+                        expect(recording_page.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        assert journal(recording_page)==original
+                        recording_page.locator(".advanced > summary").click()
+                        recording_page.once("dialog",lambda dialog: dialog.accept("Recorded lesson"))
+                        recording_page.locator("#recording-toggle").click()
+                        expect(recording_page.locator("#recording-indicator")).to_be_visible()
+                        expect(recording_page.locator("#library-open")).to_be_disabled()
+                        expect(recording_page.locator("#pair-create")).to_be_disabled()
+                        recording_page.wait_for_timeout(300)
+                        stroke(recording_page,.4,.4,.6,.45);count_local(recording_page,22)
+                        recording_page.reload()
+                        expect(recording_page.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        expect(recording_page.locator("#recording-indicator")).to_be_visible()
+                        recording_page.wait_for_timeout(300)
+                        stroke(recording_page,.4,.5,.6,.55);count_local(recording_page,23)
+                        recording_page.locator(".advanced > summary").click()
+                        recording_page.locator("#recording-toggle").click()
+                        expect(recording_page.locator("#recording-indicator")).not_to_be_visible()
+                        recorded=journal(recording_page)
+                        result=recording_page.evaluate("""async () => {
+                          const s=await import('./storage.js');
+                          const db=await s.openStorage(null,sessionStorage.getItem('uib-local-document'));
+                          try{
+                            const list=await s.listRecordings(db);
+                            const r=await s.loadRecording(db,list.recordings[0].id);
+                            return {active:list.active,baseline:r.baseline,count:r.packets.length,elapsed:r.elapsed,duration:r.record.duration};
+                          }finally{db.close();}
+                        }""")
+                        assert result["active"] is None
+                        assert result["baseline"]==21 and result["count"]==23
+                        assert 0<result["elapsed"][21]<result["elapsed"][22]<=result["duration"]
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        recording_page.locator("#recordings-play").click()
+                        expect(recording_page.locator("#playback-status")).to_have_text("21 / 23 операций")
+                        recording_page.locator("#playback-position").fill("23")
+                        expect(recording_page.locator("#playback-status")).to_have_text("23 / 23 операций")
+                        recording_page.locator("#playback-close").click()
+                        assert journal(recording_page)==recorded
+                        recording_page.close()
+                        assert journal(pc)==original
                         # Hold the owner's transport until the phone has joined.
                         # This must not delay QR display or expose an empty journal.
                         pc.evaluate("""() => {
