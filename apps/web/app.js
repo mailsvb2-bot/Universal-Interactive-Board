@@ -1,7 +1,8 @@
+import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -24,7 +25,7 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  let recordingActive=false;
+  let recordingActive=false,voiceCapture=null,voiceRecord=null;
   let localId="default";
   try{const saved=sessionStorage.getItem("uib-local-document");if(validLocalId(saved))localId=saved;}catch{}
   let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId,localId)]);
@@ -367,6 +368,8 @@ try{
     el("recording-toggle").disabled=busy||Boolean(boardId)||connection.wanted;
     el("recording-toggle").textContent=recordingActive?"■ Завершить запись":"● Записать занятие";
     el("recording-indicator").hidden=!recordingActive;
+    el("recording-voice").disabled=busy||recordingActive||Boolean(boardId)||connection.wanted;
+    el("voice-indicator").hidden=!voiceCapture;
     el("recording-chapter").disabled=busy||!recordingActive||Boolean(boardId)||connection.wanted;
     el("pair-create").disabled=recordingActive||busy;
     el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
@@ -623,7 +626,21 @@ try{
   let playbackTiming=null,playbackDuration=0,playbackBaseline=0,playbackFinished=false,playbackRecording=null,playbackElapsed=0;
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
   let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
+  const voiceAudio=el("playback-voice");
+  let voiceUrl=null,voiceTrack=null,clockStart=0,clockBase=0,clockRate=1;
+  const timelineNow=()=>Math.min(playbackDuration,clockBase+(performance.now()-clockStart)*clockRate);
+  function syncVoice(time,playing){
+    if(!voiceTrack)return;
+    const offset=time-voiceTrack.offset;
+    if(offset<0||time>=voiceTrack.ended){voiceAudio.pause();return;}
+    const seconds=offset/1000;
+    if(Math.abs(voiceAudio.currentTime-seconds)>.20||!playing)try{voiceAudio.currentTime=seconds;}catch{}
+    voiceAudio.playbackRate=clockRate;
+    if(playing&&voiceAudio.paused)voiceAudio.play().catch(()=>{if(playbackPlaying){stopPlayback();el("playback-status").textContent="Звук недоступен. Повторите запуск.";}});
+  }
   function stopPlayback(){
+    if(playbackPlaying&&playbackTiming)playbackElapsed=timelineNow();
+    voiceAudio.pause();
     playbackPlaying=false;clearTimeout(playbackTimer);playbackTimer=null;
     el("playback-play").textContent="Воспроизвести";
   }
@@ -640,6 +657,7 @@ try{
       playbackRenderer.bridge=replica;playbackRenderer.invalidate();playbackRenderer.resize();
       playbackRange.value=String(position);
       playbackElapsed=time??(position>playbackBaseline?playbackTiming?.[position-1]??0:0);
+      if(!playbackPlaying)syncVoice(playbackElapsed,false);
       el("playback-status").textContent=position+" / "+session.packets.length+" операций";
       return true;
     }catch(error){if(session===playback&&request===playbackRequest){stopPlayback();el("playback-status").textContent=error.message;}return false;}
@@ -648,15 +666,23 @@ try{
   function playbackStep(){
     if(!playbackPlaying||!playback)return;
     const session=playback;
+    if(playbackTiming){
+      const time=timelineNow();syncVoice(time,true);
+      const next=Math.max(session.position,chapterPosition(playbackRecording,Math.floor(time)));
+      const advance=async()=>{
+        if(next>session.position&&!await seekPlayback(next,time))return;
+        if(!playbackPlaying||session!==playback)return;
+        if(time>=playbackDuration&&session.position===session.packets.length){playbackFinished=true;stopPlayback();return;}
+        playbackTimer=setTimeout(playbackStep,50);
+      };void advance();return;
+    }
     playbackTimer=setTimeout(async()=>{
       if(!playbackPlaying||session!==playback)return;
-      if(session.position===session.packets.length){playbackFinished=true;stopPlayback();return;}
       const next=Math.min(session.position+1,session.packets.length);
-      const ok=await seekPlayback(next);
-      if(!ok||session!==playback||!playbackPlaying)return;
-      if(next===session.packets.length&&!playbackTiming){playbackFinished=true;stopPlayback();return;}
+      if(!await seekPlayback(next)||session!==playback||!playbackPlaying)return;
+      if(next===session.packets.length){playbackFinished=true;stopPlayback();return;}
       playbackStep();
-    },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-playbackElapsed):500))/Number(el("playback-speed").value));
+    },500/Number(el("playback-speed").value));
   }
   async function openPlayback(recordingId=null,file=null,edited=null){
     if(pageBusy()||boardId||connection.wanted)return;
@@ -672,6 +698,9 @@ try{
       }
       const packets=recording?recording.packets:await listPackets(db);
       playbackRecording=recording;playbackElapsed=0;
+      voiceTrack=recording?.record.voice?.state==="complete"?recording.record.voice:null;
+      if(voiceTrack){voiceUrl=URL.createObjectURL(voiceTrack.blob);voiceAudio.src=voiceUrl;}
+      el("playback-voice-status").textContent=voiceTrack?"Голос преподавателя":recording?.record.voice?.state==="interrupted"?"Голосовая запись прервана":"Без звука";
       const chapters=el("playback-chapters");
       chapters.replaceChildren(new Option("Перейти к главе",""),...(recording?.record.chapters??[]).map((chapter,index)=>new Option(Math.floor(chapter.time/60000)+":"+String(Math.floor(chapter.time/1000)%60).padStart(2,"0")+" · "+chapter.name,String(index))));
       chapters.hidden=chapters.options.length===1;
@@ -690,7 +719,7 @@ try{
   }
   el("playback-open").onclick=()=>void openPlayback();
   playbackDialog.addEventListener("close",()=>{
-    stopPlayback();playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
+    stopPlayback();voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
   });
   el("playback-close").onclick=()=>playbackDialog.close();
@@ -707,8 +736,13 @@ try{
     const session=playback;
     if((playbackFinished||(!playbackTiming&&session.position>=session.packets.length))&&!await seekPlayback(playbackBaseline))return;
     if(session!==playback||(!playbackTiming&&!session.packets.length))return;
+    clockBase=playbackElapsed;clockStart=performance.now();clockRate=Number(el("playback-speed").value);
     playbackPlaying=true;el("playback-play").textContent="Пауза";playbackStep();
   };
+  el("playback-speed").onchange=()=>{
+    if(playbackPlaying&&playbackTiming){clockBase=timelineNow();clockStart=performance.now();clockRate=Number(el("playback-speed").value);syncVoice(clockBase,true);}
+  };
+  window.addEventListener("pagehide",()=>{voiceCapture?.release();});
   el("recording-chapter").onclick=async()=>{
     if(pageBusy()||!recordingActive||boardId||connection.wanted)return;
     const name=prompt("Название главы","Новая глава");if(name===null)return;
@@ -723,8 +757,32 @@ try{
     if(!recordingActive&&name===null)return;
     importing=true;updateEditControls();
     try{
-      if(recordingActive){await stopRecording(db);recordingActive=false;report("Запись занятия сохранена");}
-      else{await startRecording(db,name);recordingActive=true;report("Запись занятия начата");}
+      if(recordingActive){
+        let warning="";
+        if(voiceCapture){
+          const capture=voiceCapture,record=voiceRecord;
+          const ended=Math.max(0,Date.now()-record.started);
+          try{const blob=await capture.stop();if(!blob)throw capture.failure??new Error("Звук прерван");await finishVoiceTrack(db,record.id,blob,ended);}
+          catch(error){warning=" · голос не сохранён: "+error.message;await interruptVoiceTrack(db,record.id);}
+          finally{capture.release();voiceCapture=null;voiceRecord=null;}
+        }
+        await stopRecording(db);recordingActive=false;report("Запись занятия сохранена"+warning);
+      }else{
+        let capture=null;
+        if(el("recording-voice").checked){
+          if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==="undefined")throw new Error("Запись микрофона недоступна");
+          const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+          capture=new LessonVoiceCapture(stream,{onFailure:error=>report("Голос: "+error.message)});
+        }
+        try{
+          const record=await startRecording(db,name);recordingActive=true;
+          if(capture){
+            await beginVoiceTrack(db,record.id,Math.max(0,Date.now()-record.started));
+            capture.start();voiceCapture=capture;voiceRecord=record;
+          }
+          report("Запись занятия начата");
+        }catch(error){capture?.release();throw error;}
+      }
     }catch(error){report("Запись: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
   };

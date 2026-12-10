@@ -230,7 +230,8 @@ export function stopRecording(db){
       record.onsuccess=()=>{
         result=record.result;
         if(!result){failure=new Error("Запись повреждена");tx.abort();return;}
-        result.duration=Math.max(active.elapsed,Date.now()-active.started,0);
+        if(result.voice?.state==="capturing")result.voice={state:"interrupted",offset:result.voice.offset};
+        result.duration=Math.max(active.elapsed,Date.now()-active.started,result.voice?.ended??0,0);
         result.ended=active.started+result.duration;
         records.put(result);records.delete("active");
       };
@@ -349,6 +350,7 @@ function lessonMetadata(recording){
   return {name,duration,baseline,chapters:validatedChapters(recording.record.chapters??[],duration)};
 }
 export function encodeRecording(recording){
+  if(recording.record.voice?.state==="complete")throw new Error("Экспорт занятия со звуком пока недоступен");
   const metadata=lessonMetadata(recording);
   const name=new TextEncoder().encode(metadata.name),document=encodeDocument(recording.packets);
   const chapters=metadata.chapters.length?new TextEncoder().encode(JSON.stringify(metadata.chapters)):null;
@@ -396,6 +398,7 @@ export async function readRecording(file){
 // Endpoints are integer milliseconds on the source timeline.
 export function editRecording(recording,{name=recording.record.name,cuts=[],chapters=recording.record.chapters??[]}={}){
   const source=lessonMetadata(recording);
+  if(recording.record.voice?.state==="complete")throw new Error("Монтаж занятия со звуком пока недоступен");
   if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много фрагментов монтажа");
   const ordered=cuts.map(cut=>{
     const start=cut?.start,end=cut?.end;
@@ -515,4 +518,39 @@ export function purgeExpiredRecordings(db,now=Date.now()){
     };
     tx.oncomplete=()=>resolve(count);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Очистка записей не завершена"));
   });
+}
+
+
+const MAX_VOICE_BYTES=32*1024*1024;
+const VOICE_TYPES=/^audio\/(webm|ogg|mp4)(;codecs=[a-zA-Z0-9., -]+)?$/;
+export function beginVoiceTrack(db,id,offset){
+  return voiceMutation(db,id,record=>{
+    if(record.voice)throw new Error("Голосовая дорожка уже существует");
+    if(!Number.isSafeInteger(offset)||offset<0)throw new Error("Некорректное начало звука");
+    record.voice={state:"capturing",offset};
+  });
+}
+function voiceMutation(db,id,action){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("recordings","readwrite",{durability:"strict"}),store=tx.objectStore("recordings");
+    let failure;
+    const guard=fn=>()=>{try{fn();}catch(e){failure=e;tx.abort();}};
+    tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Звук не сохранён"));
+    const active=store.get("active");
+    active.onsuccess=guard(()=>{
+      if(active.result?.recording!==id)throw new Error("Запись занятия завершена");
+      const req=store.get(id);
+      req.onsuccess=guard(()=>{const record=req.result;if(!record||record.ended!==null)throw new Error("Запись недоступна");action(record);store.put(record);});
+    });
+  });
+}
+export function finishVoiceTrack(db,id,blob,ended){
+  return voiceMutation(db,id,record=>{
+    if(record.voice?.state!=="capturing")throw new Error("Нет активного захвата голоса");
+    if(!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||!blob.size||blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(ended)||ended<record.voice.offset)throw new Error("Некорректная голосовая дорожка");
+    record.voice={state:"complete",offset:record.voice.offset,ended,blob};
+  });
+}
+export function interruptVoiceTrack(db,id){
+  return voiceMutation(db,id,record=>{if(record.voice?.state==="capturing")record.voice={state:"interrupted",offset:record.voice.offset};});
 }
