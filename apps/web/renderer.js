@@ -124,3 +124,82 @@ export async function exportPagePng(bridge){
   for(const packet of bridge.displayPackets())drawPacket(ctx,packet,1);
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error("PNG не создан")),"image/png"));
 }
+
+
+// PDF 1.4 vector sink for the existing display decoder. No new document model.
+// Coordinates stay in canonical page units; the PDF CTM converts the y axis.
+export async function exportDocumentPdf(bridge,packets){
+  const replica=await bridge.emptyReplica();
+  for(const packet of packets)replica.restore(packet);
+  const pages=replica.pages(),encoder=new TextEncoder(),chunks=[],offsets=[0];
+  const MAX_BYTES=64*1024*1024;
+  let length=0;
+  const append=text=>{
+    const bytes=encoder.encode(text);
+    if(length+bytes.length>MAX_BYTES)throw new Error("PDF превышает 64 МиБ");
+    chunks.push(bytes);length+=bytes.length;
+  };
+  const object=(id,body)=>{offsets[id]=length;append(id+" 0 obj\n"+body+"\nendobj\n");};
+  const num=n=>{if(!Number.isFinite(n))throw new Error("Некорректная геометрия");return Number(n.toFixed(5)).toFixed(5);};
+  const alphas=new Set();
+  append("%PDF-1.4\n");
+  object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  object(2,"<< /Type /Pages /Count "+pages.length+" /Kids ["+pages.map((_,i)=>(3+i*2)+" 0 R").join(" ")+"] >>");
+  for(let i=0;i<pages.length;i++){
+    if(!replica.selectPage(pages[i].id))throw new Error("Страница недоступна");
+    const pageId=3+i*2,contentId=pageId+1;
+    const commands=["q 1 0 0 -1 0 "+PAGE_HEIGHT+" cm 0 0 "+PAGE_WIDTH+" "+PAGE_HEIGHT+" re W n 1 1 1 rg 0 0 "+PAGE_WIDTH+" "+PAGE_HEIGHT+" re f"];
+    let commandBytes=commands[0].length, path=[],pathBytes=0;
+    const used=new Set();
+    const emit=command=>{commandBytes+=command.length+1;if(commandBytes+length>MAX_BYTES)throw new Error("PDF превышает 64 МиБ");commands.push(command);};
+    const point=command=>{pathBytes+=command.length+1;if(pathBytes+commandBytes+length>MAX_BYTES)throw new Error("PDF превышает 64 МиБ");path.push(command);};
+    const paint=(style,fill)=>{
+      const color=style.slice(5,-1).split(",").map(Number);
+      if(color.length!==4||color.some(n=>!Number.isFinite(n)))throw new Error("Некорректный цвет");
+      const alpha=Math.round(color[3]*255);used.add(alpha);alphas.add(alpha);
+      return "/A"+alpha+" gs "+color.slice(0,3).map(n=>num(n/255)).join(" ")+(fill?" rg":" RG");
+    };
+    const sink={
+      beginPath(){path=[];pathBytes=0;},
+      moveTo(x,y){point(num(x)+" "+num(y)+" m");},
+      lineTo(x,y){point(num(x)+" "+num(y)+" l");},
+      arc(x,y,r){
+        const k=r*0.5522847498307936;
+        this.moveTo(x+r,y);
+        const curve=(a,b,c,d,e,f)=>point([a,b,c,d,e,f].map(num).join(" ")+" c");
+        curve(x+r,y+k,x+k,y+r,x,y+r);curve(x-k,y+r,x-r,y+k,x-r,y);
+        curve(x-r,y-k,x-k,y-r,x,y-r);curve(x+k,y-r,x+r,y-k,x+r,y);
+        point("h");
+      },
+      stroke(){emit(paint(this.strokeStyle,false)+" "+num(this.lineWidth)+" w 1 J 1 j "+path.join(" ")+" S");},
+      fill(){emit(paint(this.fillStyle,true)+" "+path.join(" ")+" f");}
+    };
+    for(const packet of replica.displayPackets())drawPacket(sink,packet,1);
+    emit("Q");
+    const content=commands.join("\n")+"\n";
+    const alphaBase=3+pages.length*2;
+    const resources=[...used].map(a=>"/A"+a+" "+(alphaBase+a)+" 0 R").join(" ");
+    object(pageId,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+PAGE_WIDTH+" "+PAGE_HEIGHT+"] /Resources << /ExtGState << "+resources+" >> >> /Contents "+contentId+" 0 R >>");
+    object(contentId,"<< /Length "+encoder.encode(content).length+" >>\nstream\n"+content+"endstream");
+    // Yield to the browser between pages without touching the live board.
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  const alphaBase=3+pages.length*2;
+  for(const alpha of [...alphas].sort((a,b)=>a-b))object(alphaBase+alpha,"<< /Type /ExtGState /CA "+num(alpha/255)+" /ca "+num(alpha/255)+" >>");
+  const xref=length,count=offsets.length;
+  append("xref\n0 "+count+"\n0000000000 65535 f \n");
+  // Link unused object numbers into the PDF free-object chain.
+  const free=[];for(let i=1;i<count;i++)if(offsets[i]===undefined)free.push(i);
+  if(free.length){
+    // Replace object zero's entry before calculating the final trailer.
+    const last=chunks.pop();length-=last.length;
+    append("xref\n0 "+count+"\n"+String(free[0]).padStart(10,"0")+" 65535 f \n");
+  }
+  let freeIndex=0;
+  for(let i=1;i<count;i++){
+    if(offsets[i]!==undefined)append(String(offsets[i]).padStart(10,"0")+" 00000 n \n");
+    else{freeIndex++;append(String(free[freeIndex]??0).padStart(10,"0")+" 00000 f \n");}
+  }
+  append("trailer\n<< /Size "+count+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n");
+  return new Blob(chunks,{type:"application/pdf"});
+}

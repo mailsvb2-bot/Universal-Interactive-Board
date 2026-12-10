@@ -1,6 +1,6 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
-import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng} from "./renderer.js";
+import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
@@ -356,7 +356,7 @@ try{
   function pageBusy(){return initialSync||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
     const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
-    for(const id of ["document-export","page-export-svg","page-export-png"])el(id).disabled=busy;
+    for(const id of ["document-export","page-export-svg","page-export-png","document-export-pdf"])el(id).disabled=busy;
     el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
@@ -555,6 +555,16 @@ try{
       const blob=extension==="svg"?new Blob([exportPageSvg(bridge)],{type:"image/svg+xml"}):await exportPagePng(bridge);
       downloadDocument(blob,"page-"+page+"."+extension);report("Страница экспортирована");
     }catch(error){report("Экспорт: "+error.message);}
+  };
+  el("document-export-pdf").onclick=async()=>{
+    if(pageBusy())return;
+    importing=true;updateEditControls();
+    try{
+      const blob=await exportDocumentPdf(bridge,await listPackets(db));
+      downloadDocument(blob,"board-"+new Date().toISOString().slice(0,10)+".pdf");
+      report("PDF экспортирован");
+    }catch(error){report("Экспорт PDF: "+error.message);}
+    finally{importing=false;notifyWrites();updateEditControls();}
   };
   el("document-export").onclick=async()=>{
     if(pageBusy())return;

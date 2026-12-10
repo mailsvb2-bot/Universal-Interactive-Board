@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge} from "./bridge.js";
-import {drawPacket,exportPageSvg} from "./renderer.js";
+import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
 import {encodeDocument,decodeDocument} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
@@ -279,4 +279,34 @@ test("portable document preserves canonical geometry, page directory and transfo
   assert(restored.selectPage("1"));assert.doesNotMatch(exportPageSvg(restored),/<path /);
   assert.throws(()=>decodeDocument(archive.slice(0,-1)));
   const invalid=archive.slice(0);new Uint8Array(invalid)[4]=2;assert.throws(()=>decodeDocument(invalid));
+});
+
+
+test("multi-page PDF uses committed canonical geometry and leaves live page intact",async()=>{
+  const b=await board(),packets=[];
+  const page=b.preparePage("2",1,"Second",true);b.restore(page);packets.push(page);
+  assert(b.selectPage("2"));
+  assert(b.begin(1,10,20,1,0x112233ff,2,1));b.append(1,[{x:30,y:20,time:2}]);
+  const stroke=b.prepare(1,0);b.confirm();packets.push(stroke);
+  const target=b.selectObject(20,20,2);assert(target);
+  const edit=b.prepareEdit(target,true,5,7);b.confirmEdit();packets.push(edit);
+  const before=[...b.displayPackets()];
+  const blob=await exportDocumentPdf(b,packets);
+  assert.equal(blob.type,"application/pdf");
+  const pdf=await blob.text();
+  assert.match(pdf,/^%PDF-1\.4/);
+  assert.match(pdf,/\/Count 2\b/);
+  assert.match(pdf,/15\.00000 27\.00000 m 35\.00000 27\.00000 l/);
+  assert.deepEqual([...b.displayPackets()],before);
+  const start=Number(/startxref\n(\d+)/.exec(pdf)[1]);
+  assert.equal(pdf.slice(start,start+4),"xref");
+  const entries=pdf.slice(start).split("\n");
+  const count=Number(entries[1].split(" ")[1]);
+  for(let i=1;i<count;i++){
+    const [offset,,kind]=entries[i+2].split(" ");
+    if(kind==="n")assert(pdf.startsWith(i+" 0 obj",Number(offset)));
+  }
+  for(const match of pdf.matchAll(/\/Length (\d+) >>\nstream\n([\s\S]*?)endstream/g)){
+    assert.equal(new TextEncoder().encode(match[2]).length,Number(match[1]));
+  }
 });
