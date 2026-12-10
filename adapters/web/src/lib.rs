@@ -201,12 +201,7 @@ pub extern "C" fn data_ptr() -> u32 {
 /// Propose a canonical replacement for a freshly committed original stroke.
 /// This does not mutate the board or reserve a new state owner.
 #[no_mangle]
-pub extern "C" fn recognize_stroke(
-    target_hi: u64,
-    target_lo: u64,
-    id_hi: u64,
-    id_lo: u64,
-) -> i32 {
+pub extern "C" fn recognize_stroke(target_hi: u64, target_lo: u64, id_hi: u64, id_lo: u64) -> i32 {
     STATE.with_borrow_mut(|state| {
         if state.staged.is_some()
             || state.staged_edit.is_some()
