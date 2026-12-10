@@ -6,12 +6,14 @@ export function openStorage(board=null,localId="default") {
   if(!validLocalId(localId))throw new Error("Некорректный локальный документ");
   const name=board?DB+"-"+board:localId==="default"?DB:DB+"-document-"+localId;
   return new Promise((resolve,reject)=>{
-    const req=indexedDB.open(name,2);
+    const req=indexedDB.open(name,3);
     req.onupgradeneeded=()=>{
       if(!req.result.objectStoreNames.contains("strokes"))req.result.createObjectStore("strokes",{autoIncrement:true});
       if(!req.result.objectStoreNames.contains("localHistory"))req.result.createObjectStore("localHistory");
+      if(!req.result.objectStoreNames.contains("recordings"))req.result.createObjectStore("recordings",{keyPath:"id"});
+      if(!req.result.objectStoreNames.contains("recordingTimes"))req.result.createObjectStore("recordingTimes",{keyPath:["recording","key"]});
     };
-    req.onsuccess=()=>resolve(req.result);
+    req.onsuccess=()=>{req.result.onversionchange=()=>req.result.close();resolve(req.result);};
     req.onerror=()=>reject(req.error);
     req.onblocked=()=>reject(new Error("Хранилище заблокировано"));
   });
@@ -33,8 +35,18 @@ export function persist(db,packet,history=null) {return persistBatch(db,[packet]
 export function persistBatch(db,packets,history=null) {
   return new Promise((resolve,reject)=>{
     // Strict durability where supported; transaction completion is required.
-    const tx=db.transaction(history?["strokes","localHistory"]:["strokes"],"readwrite",{durability:"strict"});
-    for(const packet of packets)tx.objectStore("strokes").add(packet);
+    const tx=db.transaction(["strokes","localHistory","recordings","recordingTimes"],"readwrite",{durability:"strict"});
+    const records=tx.objectStore("recordings"),times=tx.objectStore("recordingTimes"),journal=tx.objectStore("strokes");
+    const request=records.get("active");
+    request.onsuccess=()=>{
+      const active=request.result;
+      const elapsed=active?Math.max(active.elapsed,Date.now()-active.started,0):0;
+      for(const packet of packets){
+        const added=journal.add(packet);
+        if(active)added.onsuccess=()=>times.add({recording:active.recording,key:added.result,elapsed});
+      }
+      if(active){active.elapsed=elapsed;records.put(active);}
+    };
     if(history)tx.objectStore("localHistory").put(history,"current");
     tx.oncomplete=()=>resolve();
     tx.onerror=()=>reject(tx.error);
@@ -182,5 +194,78 @@ export async function updateLocalDocument(id,patch){
       if(typeof patch.archived==="boolean")record.archived=patch.archived;
       store.put(record);done(record);
     };
+  });
+}
+
+
+// A recording references journal keys, never duplicates canonical operations.
+// The active marker and timestamp rows commit in the same transaction as ink.
+export function startRecording(db,name){
+  name=documentName(name);
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["strokes","recordings"],"readwrite",{durability:"strict"});
+    const records=tx.objectStore("recordings"),request=records.get("active");
+    let result,failure;
+    request.onsuccess=()=>{
+      if(request.result){failure=new Error("Запись уже идёт");tx.abort();return;}
+      const last=tx.objectStore("strokes").openKeyCursor(null,"prev");
+      last.onsuccess=()=>{
+        const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+        const started=Date.now(),base=last.result?.key??0;
+        result={id,name,started,base,ended:null,duration:null};
+        records.add(result);records.add({id:"active",recording:id,started,elapsed:0});
+      };
+    };
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Запись не начата"));
+  });
+}
+export function stopRecording(db){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["recordings"],"readwrite",{durability:"strict"}),records=tx.objectStore("recordings");
+    let result,failure;const req=records.get("active");
+    req.onsuccess=()=>{
+      const active=req.result;
+      if(!active){failure=new Error("Нет активной записи");tx.abort();return;}
+      const record=records.get(active.recording);
+      record.onsuccess=()=>{
+        result=record.result;
+        if(!result){failure=new Error("Запись повреждена");tx.abort();return;}
+        result.duration=Math.max(active.elapsed,Date.now()-active.started,0);
+        result.ended=active.started+result.duration;
+        records.put(result);records.delete("active");
+      };
+    };
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Запись не завершена"));
+  });
+}
+export function listRecordings(db){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("recordings","readonly"),req=tx.objectStore("recordings").getAll();
+    let result;req.onsuccess=()=>{const rows=req.result;result={active:rows.find(r=>r.id==="active")??null,recordings:rows.filter(r=>r.id!=="active").sort((a,b)=>b.started-a.started)};};
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(tx.error??new Error("Записи недоступны"));
+  });
+}
+export function loadRecording(db,id){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["recordings","recordingTimes","strokes"],"readonly");
+    const req=tx.objectStore("recordings").get(id);let result,failure;
+    req.onsuccess=()=>{
+      const record=req.result;
+      if(!record||record.ended===null){failure=new Error("Сначала завершите запись");tx.abort();return;}
+      const stamps=tx.objectStore("recordingTimes").getAll(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+      stamps.onsuccess=()=>{
+        const rows=stamps.result,byKey=new Map(rows.map(row=>[row.key,row.elapsed]));
+        const last=rows.at(-1)?.key??record.base;
+        const packets=[],elapsed=[];result={record,packets,elapsed};
+        if(!last)return;
+        const cursor=tx.objectStore("strokes").openCursor(IDBKeyRange.upperBound(last));
+        cursor.onsuccess=()=>{
+          const c=cursor.result;if(!c)return;
+          if(c.key<=record.base||byKey.has(c.key)){packets.push(c.value);elapsed.push(c.key<=record.base?0:byKey.get(c.key));}
+          cursor.continue();
+        };
+      };
+    };
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Запись недоступна"));
   });
 }
