@@ -246,26 +246,47 @@ export function listRecordings(db){
   });
 }
 export function loadRecording(db,id){
+  if(typeof id!=="string"||!LOCAL_ID.test(id))return Promise.reject(new Error("Некорректный идентификатор записи"));
   return new Promise((resolve,reject)=>{
     const tx=db.transaction(["recordings","recordingTimes","strokes"],"readonly");
-    const req=tx.objectStore("recordings").get(id);let result,failure;
-    req.onsuccess=()=>{
+    let result,failure;
+    const guarded=action=>()=>{try{action();}catch(error){failure=error;try{tx.abort();}catch{reject(error);}}};
+    tx.oncomplete=()=>{if(result)resolve(result);else reject(new Error("Запись не прочитана"));};
+    tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Запись недоступна"));
+    const req=tx.objectStore("recordings").get(id);
+    req.onsuccess=guarded(()=>{
       const record=req.result;
-      if(!record||record.ended===null){failure=new Error("Сначала завершите запись");tx.abort();return;}
-      const stamps=tx.objectStore("recordingTimes").getAll(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
-      stamps.onsuccess=()=>{
-        const rows=stamps.result,byKey=new Map(rows.map(row=>[row.key,row.elapsed]));
-        const last=rows.at(-1)?.key??record.base;
-        const packets=[],elapsed=[];let baseline=0,matched=0;result={record,packets,elapsed,baseline:0};
-        if(!last)return;
+      if(!record||record.ended===null)throw new Error("Сначала завершите запись");
+      if(!Number.isSafeInteger(record.base)||record.base<0||!Number.isFinite(record.duration)||record.duration<0)throw new Error("Некорректные метаданные записи");
+      const stamps=tx.objectStore("recordingTimes").openCursor(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+      const byKey=new Map();
+      let last=record.base,previous=0;
+      stamps.onsuccess=guarded(()=>{
+        const row=stamps.result;
+        if(row){
+          const value=row.value;
+          if(value.recording!==id||!Number.isSafeInteger(value.key)||value.key<=last||!Number.isFinite(value.elapsed)||value.elapsed<previous||value.elapsed>record.duration)throw new Error("Некорректная временная метка записи");
+          byKey.set(value.key,value.elapsed);last=value.key;previous=value.elapsed;
+          row.continue();return;
+        }
+        const packets=[],elapsed=[];
+        result={record,packets,elapsed,baseline:0};
+        if(last===0)return;
         const cursor=tx.objectStore("strokes").openCursor(IDBKeyRange.upperBound(last));
-        cursor.onsuccess=()=>{
-          const c=cursor.result;if(!c){if(matched!==rows.length){failure=new Error("Журнал записи неполон");tx.abort();}return;}
-          if(c.key<=record.base||byKey.has(c.key)){packets.push(c.value);elapsed.push(c.key<=record.base?0:byKey.get(c.key));if(c.key<=record.base)result.baseline=++baseline;else matched++;}
-          cursor.continue();
-        };
-      };
-    };
-    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Запись недоступна"));
+        cursor.onsuccess=guarded(()=>{
+          const entry=cursor.result;
+          if(!entry){
+            if(byKey.size!==0)throw new Error("Журнал записи неполон");
+            return;
+          }
+          if(entry.key<=record.base){
+            packets.push(entry.value);elapsed.push(0);result.baseline++;
+          }else if(byKey.has(entry.key)){
+            packets.push(entry.value);elapsed.push(byKey.get(entry.key));byKey.delete(entry.key);
+          }
+          entry.continue();
+        });
+      });
+    });
   });
 }
