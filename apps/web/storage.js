@@ -256,12 +256,12 @@ export function loadRecording(db,id){
       stamps.onsuccess=()=>{
         const rows=stamps.result,byKey=new Map(rows.map(row=>[row.key,row.elapsed]));
         const last=rows.at(-1)?.key??record.base;
-        const packets=[],elapsed=[];result={record,packets,elapsed};
+        const packets=[],elapsed=[];let baseline=0,matched=0;result={record,packets,elapsed,baseline:0};
         if(!last)return;
         const cursor=tx.objectStore("strokes").openCursor(IDBKeyRange.upperBound(last));
         cursor.onsuccess=()=>{
-          const c=cursor.result;if(!c)return;
-          if(c.key<=record.base||byKey.has(c.key)){packets.push(c.value);elapsed.push(c.key<=record.base?0:byKey.get(c.key));}
+          const c=cursor.result;if(!c){if(matched!==rows.length){failure=new Error("Журнал записи неполон");tx.abort();}return;}
+          if(c.key<=record.base||byKey.has(c.key)){packets.push(c.value);elapsed.push(c.key<=record.base?0:byKey.get(c.key));if(c.key<=record.base)result.baseline=++baseline;else matched++;}
           cursor.continue();
         };
       };
