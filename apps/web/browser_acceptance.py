@@ -132,6 +132,22 @@ def run():
                             pc.locator("#library-select").click()
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
                         assert journal(pc)==original
+                        # Replay is a separate read-only projection of the durable journal.
+                        pc.locator(".advanced > summary").click()
+                        pc.locator("#playback-open").click()
+                        expect(pc.locator("#playback-status")).to_have_text("0 / 21 операций")
+                        pc.locator("#playback-position").fill("21")
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 21 операций")
+                        pc.locator("#playback-position").fill("0")
+                        expect(pc.locator("#playback-status")).to_have_text("0 / 21 операций")
+                        pc.locator("#playback-speed").select_option("4")
+                        pc.locator("#playback-play").click()
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 21 операций",timeout=15000)
+                        pc.locator("#playback-close").click()
+                        expect(pc.locator("#playback-dialog")).not_to_be_visible()
+                        expect(pc.locator("#pen-tool")).to_be_enabled()
+                        assert journal(pc)==original
+                        pc.locator(".advanced > summary").click()
                         # Hold the owner's transport until the phone has joined.
                         # This must not delay QR display or expose an empty journal.
                         pc.evaluate("""() => {
