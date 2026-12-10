@@ -113,6 +113,30 @@ def run():
                                 if host.poll() is not None:raise
                                 time.sleep(.1)
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        # Adaptive input uses the existing persistent operation and history path.
+                        ink_ctx=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+                        ink=ink_ctx.new_page()
+                        ink.on("pageerror",lambda error: errors.append(str(error)))
+                        ink.goto(ORIGIN)
+                        expect(ink.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        ink.locator(".advanced > summary").click()
+                        ink.locator("#adaptive-geometry").check()
+                        ink.locator(".advanced > summary").click()
+                        stroke(ink,.3,.4,.7,.4)
+                        count_local(ink,3)
+                        expect(ink.locator("#status")).to_contain_text("Фигура распознана")
+                        initial=journal(ink)
+                        assert len(initial)==3
+                        assert sorted(packet[1] for packet in initial)==[1,1,6]
+                        ink.locator("#undo-edit").click()
+                        count_local(ink,5)
+                        ink.locator("#redo-edit").click()
+                        count_local(ink,7)
+                        ink.reload()
+                        expect(ink.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        assert len(journal(ink))==7
+                        assert all(packet in journal(ink) for packet in initial)
+                        ink_ctx.close()
                         # Real native MediaRecorder on Chromium's synthetic microphone.
                         voice_ctx=browser.new_context(ignore_https_errors=True,permissions=["microphone"],viewport={"width":1440,"height":900})
                         voice=voice_ctx.new_page()
