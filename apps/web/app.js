@@ -1,7 +1,8 @@
+import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -24,7 +25,7 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  let recordingActive=false;
+  let recordingActive=false,voiceCapture=null,voiceRecord=null;
   let localId="default";
   try{const saved=sessionStorage.getItem("uib-local-document");if(validLocalId(saved))localId=saved;}catch{}
   let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId,localId)]);
@@ -367,6 +368,8 @@ try{
     el("recording-toggle").disabled=busy||Boolean(boardId)||connection.wanted;
     el("recording-toggle").textContent=recordingActive?"■ Завершить запись":"● Записать занятие";
     el("recording-indicator").hidden=!recordingActive;
+    el("recording-voice").disabled=busy||recordingActive||Boolean(boardId)||connection.wanted;
+    el("voice-indicator").hidden=!voiceCapture||Boolean(voiceCapture.failure)||voiceCapture.finished;
     el("recording-chapter").disabled=busy||!recordingActive||Boolean(boardId)||connection.wanted;
     el("pair-create").disabled=recordingActive||busy;
     el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
@@ -623,7 +626,23 @@ try{
   let playbackTiming=null,playbackDuration=0,playbackBaseline=0,playbackFinished=false,playbackRecording=null,playbackElapsed=0;
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
   let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
+  const voiceAudio=el("playback-voice");
+  let voiceUrl=null,voiceTrack=null,voiceSegment=null,clockStart=0,clockBase=0,clockRate=1;
+  const timelineNow=()=>Math.min(playbackDuration,clockBase+(performance.now()-clockStart)*clockRate);
+  function syncVoice(time,playing){
+    if(!voiceTrack)return;
+    const offset=voicePosition(voiceTrack.segments,time);
+    if(offset===null){voiceSegment=null;voiceAudio.pause();return;}
+    const segment=voiceTrack.segments.find(s=>time>=s.start&&time<s.end);
+    const seconds=offset/1000;
+    if(segment!==voiceSegment||Math.abs(voiceAudio.currentTime-seconds)>.20||!playing)try{voiceAudio.currentTime=seconds;}catch{}
+    voiceSegment=segment;
+    voiceAudio.playbackRate=clockRate;
+    if(playing&&voiceAudio.paused){const session=playback;voiceAudio.play().then(()=>{if(session===playback&&(!playbackPlaying||!playbackDialog.open))voiceAudio.pause();}).catch(()=>{if(session===playback&&playbackPlaying){stopPlayback();el("playback-status").textContent="Звук недоступен. Повторите запуск.";}});}
+  }
   function stopPlayback(){
+    if(playbackPlaying&&playbackTiming)playbackElapsed=timelineNow();
+    voiceAudio.pause();
     playbackPlaying=false;clearTimeout(playbackTimer);playbackTimer=null;
     el("playback-play").textContent="Воспроизвести";
   }
@@ -640,29 +659,38 @@ try{
       playbackRenderer.bridge=replica;playbackRenderer.invalidate();playbackRenderer.resize();
       playbackRange.value=String(position);
       playbackElapsed=time??(position>playbackBaseline?playbackTiming?.[position-1]??0:0);
+      if(!playbackPlaying)syncVoice(playbackElapsed,false);
       el("playback-status").textContent=position+" / "+session.packets.length+" операций";
       return true;
     }catch(error){if(session===playback&&request===playbackRequest){stopPlayback();el("playback-status").textContent=error.message;}return false;}
     finally{if(session===playback&&request===playbackRequest){playbackSeeking=false;el("playback-play").disabled=false;}}
   }
   function playbackStep(){
-    if(!playbackPlaying||!playback)return;
+    if(!playbackPlaying||!playback||!playbackDialog.open){stopPlayback();return;}
     const session=playback;
+    if(playbackTiming){
+      const time=timelineNow();syncVoice(time,true);
+      const next=Math.max(session.position,chapterPosition(playbackRecording,Math.floor(time)));
+      const advance=async()=>{
+        if(next>session.position&&!await seekPlayback(next,time))return;
+        if(!playbackPlaying||session!==playback)return;
+        if(time>=playbackDuration&&session.position===session.packets.length){playbackFinished=true;stopPlayback();return;}
+        playbackTimer=setTimeout(playbackStep,50);
+      };void advance();return;
+    }
     playbackTimer=setTimeout(async()=>{
       if(!playbackPlaying||session!==playback)return;
-      if(session.position===session.packets.length){playbackFinished=true;stopPlayback();return;}
       const next=Math.min(session.position+1,session.packets.length);
-      const ok=await seekPlayback(next);
-      if(!ok||session!==playback||!playbackPlaying)return;
-      if(next===session.packets.length&&!playbackTiming){playbackFinished=true;stopPlayback();return;}
+      if(!await seekPlayback(next)||session!==playback||!playbackPlaying)return;
+      if(next===session.packets.length){playbackFinished=true;stopPlayback();return;}
       playbackStep();
-    },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-playbackElapsed):500))/Number(el("playback-speed").value));
+    },500/Number(el("playback-speed").value));
   }
-  async function openPlayback(recordingId=null,file=null){
+  async function openPlayback(recordingId=null,file=null,edited=null){
     if(pageBusy()||boardId||connection.wanted)return;
     importing=true;updateEditControls();
     try{
-      const recording=file?await readRecording(file):recordingId?await loadRecording(db,recordingId):null;
+      const recording=edited??(file?await readRecording(file):recordingId?await loadRecording(db,recordingId):null);
       if(file){
         const check=await bridge.emptyReplica();
         for(let i=0;i<recording.packets.length;i++){
@@ -672,6 +700,10 @@ try{
       }
       const packets=recording?recording.packets:await listPackets(db);
       playbackRecording=recording;playbackElapsed=0;
+      voiceTrack=recording?.record.voice?.blob?recording.record.voice:null;
+      if(voiceTrack){voiceTrack={...voiceTrack,segments:voiceSegments(voiceTrack,recording.record.duration)};voiceUrl=URL.createObjectURL(voiceTrack.blob);voiceAudio.src=voiceUrl;}
+      voiceAudio.onerror=()=>{if(voiceTrack){stopPlayback();el("playback-voice-status").textContent="Голосовая дорожка не декодируется";}};
+      el("playback-voice-status").textContent=voiceTrack?(voiceTrack.state==="interrupted"?"Сохранённая часть голоса (запись прервана)":"Голос преподавателя"):recording?.record.voice?.state==="interrupted"?"Голосовая запись прервана":"Без звука";
       const chapters=el("playback-chapters");
       chapters.replaceChildren(new Option("Перейти к главе",""),...(recording?.record.chapters??[]).map((chapter,index)=>new Option(Math.floor(chapter.time/60000)+":"+String(Math.floor(chapter.time/1000)%60).padStart(2,"0")+" · "+chapter.name,String(index))));
       chapters.hidden=chapters.options.length===1;
@@ -683,17 +715,21 @@ try{
       playbackRenderer=new Renderer(el("playback-canvas"),bridge);
       await seekPlayback(playbackBaseline);
     }catch(error){
-      if(playbackDialog.open)playbackDialog.close();
-      else{playback?.close();playback=null;importing=false;notifyWrites();updateEditControls();}
+      closePlayback();
       report("История: "+error.message);
     }
   }
   el("playback-open").onclick=()=>void openPlayback();
-  playbackDialog.addEventListener("close",()=>{
-    stopPlayback();playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
+  function disposePlayback(){
+    stopPlayback();voiceAudio.onerror=null;voiceAudio.removeAttribute("src");voiceAudio.load();if(voiceUrl)URL.revokeObjectURL(voiceUrl);voiceUrl=null;voiceTrack=null;voiceSegment=null;playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
-  });
-  el("playback-close").onclick=()=>playbackDialog.close();
+  }
+  function closePlayback(){
+    disposePlayback();if(playbackDialog.open)playbackDialog.close();
+  }
+  playbackDialog.addEventListener("cancel",event=>{event.preventDefault();closePlayback();});
+  playbackDialog.addEventListener("close",()=>{if(!playbackDialog.open&&playback)disposePlayback();});
+  el("playback-close").onclick=closePlayback;
   playbackRange.oninput=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
   el("playback-page").onchange=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value),playbackElapsed);};
   el("playback-chapters").onchange=()=>{
@@ -707,8 +743,13 @@ try{
     const session=playback;
     if((playbackFinished||(!playbackTiming&&session.position>=session.packets.length))&&!await seekPlayback(playbackBaseline))return;
     if(session!==playback||(!playbackTiming&&!session.packets.length))return;
+    clockBase=playbackElapsed;clockStart=performance.now();clockRate=Number(el("playback-speed").value);
     playbackPlaying=true;el("playback-play").textContent="Пауза";playbackStep();
   };
+  el("playback-speed").onchange=()=>{
+    if(playbackPlaying&&playbackTiming){clockBase=timelineNow();clockStart=performance.now();clockRate=Number(el("playback-speed").value);syncVoice(clockBase,true);}
+  };
+  window.addEventListener("pagehide",()=>{voiceCapture?.release();});
   el("recording-chapter").onclick=async()=>{
     if(pageBusy()||!recordingActive||boardId||connection.wanted)return;
     const name=prompt("Название главы","Новая глава");if(name===null)return;
@@ -723,22 +764,64 @@ try{
     if(!recordingActive&&name===null)return;
     importing=true;updateEditControls();
     try{
-      if(recordingActive){await stopRecording(db);recordingActive=false;report("Запись занятия сохранена");}
-      else{await startRecording(db,name);recordingActive=true;report("Запись занятия начата");}
+      if(recordingActive){
+        let warning="";
+        if(voiceCapture){
+          const capture=voiceCapture,record=voiceRecord;
+          const ended=Math.max(0,Date.now()-record.started);
+          try{const complete=await capture.stop();if(!complete)throw capture.failure??new Error("Звук прерван");await finishVoiceTrack(db,record.id,ended);}
+          catch(error){warning=" · голос не сохранён: "+error.message;await interruptVoiceTrack(db,record.id);}
+          finally{capture.release();voiceCapture=null;voiceRecord=null;}
+        }
+        await stopRecording(db);recordingActive=false;report("Запись занятия сохранена"+warning);
+      }else{
+        let capture=null;
+        if(el("recording-voice").checked){
+          if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==="undefined")throw new Error("Запись микрофона недоступна");
+          const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+          capture=new LessonVoiceCapture(stream,{onFailure:error=>{el("voice-indicator").hidden=true;report("Голос: "+error.message);},onChunk:(sequence,blob,at)=>appendVoiceChunk(db,voiceRecord.id,sequence,blob,Math.max(0,at-voiceRecord.started))});
+        }
+        try{
+          const record=await startRecording(db,name);recordingActive=true;
+          if(capture){
+            await beginVoiceTrack(db,record.id,Math.max(0,Date.now()-record.started));
+            voiceRecord=record;capture.start();voiceCapture=capture;
+          }
+          report("Запись занятия начата");
+        }catch(error){capture?.release();throw error;}
+      }
     }catch(error){report("Запись: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
   };
+  async function refreshRecordings(){
+    await purgeExpiredRecordings(db);
+    const data=await listRecordings(db),list=el("recordings-list"),selected=list.value;
+    list.replaceChildren(...data.recordings.filter(r=>r.ended!==null).map(record=>{
+      const option=document.createElement("option");option.value=record.id;option.textContent=record.name+" · "+Math.round(record.duration/1000)+" сек."+(record.expiresAt?" · до "+new Date(record.expiresAt).toLocaleDateString():"");return option;
+    }));
+    if([...list.options].some(o=>o.value===selected))list.value=selected;
+    for(const id of ["recordings-play","recordings-export","recordings-edit","recordings-delete","recordings-retention"])el(id).disabled=!list.options.length;
+    return data;
+  }
+  async function recordingsMutation(action){
+    if(pageBusy()||boardId||connection.wanted||recordingActive)return;
+    const id=el("recordings-list").value;if(!id)return;
+    importing=true;updateEditControls();
+    try{await action(id);await refreshRecordings();el("recordings-status").textContent="Изменения сохранены";}
+    catch(error){el("recordings-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  }
+  el("recordings-delete").onclick=()=>{
+    if(!confirm("Удалить запись занятия, её главы и версии монтажа? Сама доска и скачанные файлы сохранятся."))return;
+    void recordingsMutation(id=>deleteRecording(db,id));
+  };
+  el("recordings-retention").onclick=()=>void recordingsMutation(id=>setRecordingRetention(db,id,Number(el("recordings-days").value)));
   el("recordings-open").onclick=async()=>{
     if(pageBusy()||boardId||connection.wanted||recordingActive)return;
     importing=true;updateEditControls();
     try{
-      const data=await listRecordings(db),list=el("recordings-list");
       el("recordings-status").textContent="";
-      list.replaceChildren(...data.recordings.filter(r=>r.ended!==null).map(record=>{
-        const option=document.createElement("option");option.value=record.id;option.textContent=record.name+" · "+Math.round(record.duration/1000)+" сек.";return option;
-      }));
-      el("recordings-play").disabled=!list.options.length;
-      el("recordings-export").disabled=!list.options.length;
+      await refreshRecordings();
       el("recordings-dialog").showModal();
     }catch(error){report("Записи: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
@@ -753,7 +836,7 @@ try{
     importing=true;updateEditControls();
     el("recordings-export").disabled=true;el("recordings-play").disabled=true;
     try{
-      const data=encodeRecording(await loadRecording(db,id));
+      const data=await encodeLesson(await loadRecording(db,id));
       downloadDocument(new Blob([data],{type:"application/octet-stream"}),"lesson-"+id+".uibr");
       el("recordings-dialog").close();report("Запись занятия экспортирована");
     }catch(error){report("Экспорт записи: "+error.message);el("recordings-status").textContent=error.message;}
@@ -764,6 +847,104 @@ try{
     if(!file||recordingActive||pageBusy()||boardId||connection.wanted)return;
     void openPlayback(null,file);
   };
+  // Draft state is ephemeral until explicitly saved as immutable montage metadata.
+  const montageDialog=el("montage-dialog"),montageList=el("montage-cuts");
+  let montageSource=null,montageCuts=[],montageChapters=[],montageVersions=[];
+  function montageTime(id){
+    const raw=el(id).value;
+    if(raw.trim()==="")throw new Error("Укажите время в секундах");
+    const time=Math.round(Number(raw)*1000);
+    if(!Number.isSafeInteger(time)||time<0)throw new Error("Некорректное время");
+    return time;
+  }
+  function montageResult(){
+    if(!montageSource)throw new Error("Запись не открыта");
+    return editRecording(montageSource,{name:el("montage-name").value,cuts:montageCuts,chapters:montageChapters});
+  }
+  function refreshMontage(){
+    montageList.replaceChildren(...montageCuts.map((cut,i)=>new Option((cut.start/1000).toFixed(3)+"–"+(cut.end/1000).toFixed(3)+" сек.",String(i))));
+    el("montage-remove").disabled=!montageCuts.length;
+    const chapters=el("montage-chapters");
+    chapters.replaceChildren(...montageChapters.map((chapter,i)=>new Option((chapter.time/1000).toFixed(3)+" сек. · "+chapter.name,String(i))));
+    el("montage-chapter-remove").disabled=!montageChapters.length;
+    const result=montageResult();
+    el("montage-status").textContent="Исходная длительность: "+(montageSource.record.duration/1000).toFixed(3)+" сек. · После монтажа: "+(result.record.duration/1000).toFixed(3)+" сек.";
+    return result;
+  }
+  function montageAction(action){
+    if(!montageSource)return;
+    const oldCuts=montageCuts.slice(),oldChapters=montageChapters.slice();
+    try{action();refreshMontage();}
+    catch(error){montageCuts=oldCuts;montageChapters=oldChapters;try{refreshMontage();}catch{}el("montage-status").textContent=error.message;}
+  }
+  el("recordings-edit").onclick=async()=>{
+    const id=el("recordings-list").value;if(!id||pageBusy()||boardId||connection.wanted||recordingActive)return;
+    importing=true;updateEditControls();
+    try{
+      const source=await loadRecording(db,id);
+      montageSource=source;montageCuts=[];montageChapters=(source.record.chapters??[]).slice();montageVersions=(source.record.montages??[]).slice();refreshMontageVersions();
+      el("montage-name").value=source.record.name;
+      el("montage-start").value="0";el("montage-end").value=(source.record.duration/1000).toString();
+      el("montage-keep").value="2";el("montage-chapter-time").value="0";el("montage-chapter-name").value="";
+      refreshMontage();el("recordings-dialog").close();montageDialog.showModal();
+    }catch(error){el("recordings-status").textContent=error.message;montageSource=null;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  };
+  function refreshMontageVersions(){
+    const list=el("montage-versions");
+    list.replaceChildren(...montageVersions.map(v=>new Option(v.name+" · "+new Date(v.created).toLocaleString(),v.id)));
+    el("montage-version-load").disabled=!montageVersions.length;
+    el("montage-version-delete").disabled=!montageVersions.length;
+  }
+  async function changeMontageVersions(action){
+    if(!montageSource||pageBusy()||boardId||connection.wanted||recordingActive)return;
+    const source=montageSource;
+    importing=true;updateEditControls();
+    try{
+      await action(source.record.id);
+      if(source!==montageSource)return;
+      const refreshed=await loadRecording(db,source.record.id);
+      if(source!==montageSource)return;
+      montageVersions=(refreshed.record.montages??[]).slice();refreshMontageVersions();
+      el("montage-status").textContent="Версии сохранены";
+    }catch(error){if(source===montageSource)el("montage-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  }
+  el("montage-save").onclick=()=>void changeMontageVersions(id=>{
+    montageResult();return saveMontageVersion(db,id,{name:el("montage-name").value,cuts:montageCuts,chapters:montageChapters});
+  });
+  el("montage-version-load").onclick=()=>montageAction(()=>{
+    const version=montageVersions.find(v=>v.id===el("montage-versions").value);if(!version)return;
+    montageCuts=version.cuts.slice();montageChapters=version.chapters.slice();el("montage-name").value=version.name;
+  });
+  el("montage-version-delete").onclick=()=>{
+    const version=el("montage-versions").value;if(!version||!confirm("Удалить сохранённую версию монтажа?"))return;
+    void changeMontageVersions(id=>deleteMontageVersion(db,id,version));
+  };
+  el("montage-add").onclick=()=>montageAction(()=>{montageCuts.push({start:montageTime("montage-start"),end:montageTime("montage-end")});});
+  el("montage-remove").onclick=()=>montageAction(()=>{const i=montageList.selectedIndex;if(i>=0)montageCuts.splice(i,1);});
+  el("montage-auto").onclick=()=>{if(montageSource?.record.voice?.blob&&!confirm("Автоматическое сжатие ориентируется на действия доски, а не тишину микрофона. Речь в этих интервалах будет пропущена. Продолжить?"))return;montageAction(()=>{montageCuts=suggestRecordingCuts(montageSource,montageTime("montage-keep"));});};
+  el("montage-reset").onclick=()=>montageAction(()=>{montageCuts=[];montageChapters=(montageSource.record.chapters??[]).slice();el("montage-name").value=montageSource.record.name;});
+  el("montage-chapter-add").onclick=()=>montageAction(()=>{
+    montageChapters.push({time:montageTime("montage-chapter-time"),name:el("montage-chapter-name").value});
+    montageChapters.sort((a,b)=>a.time-b.time);
+  });
+  el("montage-chapter-remove").onclick=()=>montageAction(()=>{const i=el("montage-chapters").selectedIndex;if(i>=0)montageChapters.splice(i,1);});
+  el("montage-name").onchange=()=>montageAction(()=>{});
+  el("montage-preview").onclick=()=>{
+    if(pageBusy())return;
+    try{const result=montageResult();montageDialog.close();void openPlayback(null,null,result);}
+    catch(error){el("montage-status").textContent=error.message;}
+  };
+  el("montage-export").onclick=async()=>{
+    if(pageBusy())return;
+    importing=true;updateEditControls();
+    try{const data=await encodeLesson(montageResult());downloadDocument(new Blob([data],{type:"application/octet-stream"}),"lesson-edited.uibr");el("montage-status").textContent="Копия сохранена в файле. Исходная запись не изменена.";}
+    catch(error){el("montage-status").textContent=error.message;}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  };
+  el("montage-close").onclick=()=>montageDialog.close();
+  montageDialog.addEventListener("close",()=>{montageSource=null;montageCuts=[];montageChapters=[];montageVersions=[];});
   function downloadDocument(blob,name){
     const url=URL.createObjectURL(blob),link=document.createElement("a");
     link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);

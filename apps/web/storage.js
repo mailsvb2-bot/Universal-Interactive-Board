@@ -6,11 +6,12 @@ export function openStorage(board=null,localId="default") {
   if(!validLocalId(localId))throw new Error("Некорректный локальный документ");
   const name=board?DB+"-"+board:localId==="default"?DB:DB+"-document-"+localId;
   return new Promise((resolve,reject)=>{
-    const req=indexedDB.open(name,3);
+    const req=indexedDB.open(name,4);
     req.onupgradeneeded=()=>{
       if(!req.result.objectStoreNames.contains("strokes"))req.result.createObjectStore("strokes",{autoIncrement:true});
       if(!req.result.objectStoreNames.contains("localHistory"))req.result.createObjectStore("localHistory");
       if(!req.result.objectStoreNames.contains("recordings"))req.result.createObjectStore("recordings",{keyPath:"id"});
+      if(!req.result.objectStoreNames.contains("voiceChunks"))req.result.createObjectStore("voiceChunks",{keyPath:["recording","sequence"]});
       if(!req.result.objectStoreNames.contains("recordingTimes"))req.result.createObjectStore("recordingTimes",{keyPath:["recording","key"]});
     };
     req.onsuccess=()=>{req.result.onversionchange=()=>req.result.close();resolve(req.result);};
@@ -230,7 +231,8 @@ export function stopRecording(db){
       record.onsuccess=()=>{
         result=record.result;
         if(!result){failure=new Error("Запись повреждена");tx.abort();return;}
-        result.duration=Math.max(active.elapsed,Date.now()-active.started,0);
+        if(result.voice?.state==="capturing")result.voice={...result.voice,state:"interrupted"};
+        result.duration=Math.max(active.elapsed,Date.now()-active.started,result.voice?.ended??0,0);
         result.ended=active.started+result.duration;
         records.put(result);records.delete("active");
       };
@@ -248,7 +250,7 @@ export function listRecordings(db){
 export function loadRecording(db,id){
   if(typeof id!=="string"||!LOCAL_ID.test(id))return Promise.reject(new Error("Некорректный идентификатор записи"));
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(["recordings","recordingTimes","strokes"],"readonly");
+    const tx=db.transaction(["recordings","recordingTimes","strokes","voiceChunks"],"readonly");
     let result,failure;
     const guarded=action=>()=>{try{action();}catch(error){failure=error;try{tx.abort();}catch{reject(error);}}};
     tx.oncomplete=()=>{if(result)resolve(result);else reject(new Error("Запись не прочитана"));};
@@ -258,6 +260,16 @@ export function loadRecording(db,id){
       const record=req.result;
       if(!record||record.ended===null)throw new Error("Сначала завершите запись");
       if(!Number.isSafeInteger(record.base)||record.base<0||!Number.isFinite(record.duration)||record.duration<0)throw new Error("Некорректные метаданные записи");
+      if(record.voice?.count){
+        const chunks=tx.objectStore("voiceChunks").getAll(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+        chunks.onsuccess=guarded(()=>{
+          const rows=chunks.result;
+          if(rows.length!==record.voice.count||rows.some((row,i)=>row.sequence!==i||!(row.blob instanceof Blob)))throw new Error("Голосовая дорожка неполна");
+          const blob=new Blob(rows.map(row=>row.blob),{type:record.voice.mime});
+          if(blob.size!==record.voice.bytes||blob.size>MAX_VOICE_BYTES)throw new Error("Размер голосовой дорожки неверен");
+          record.voice={...record.voice,blob};
+        });
+      }
       const stamps=tx.objectStore("recordingTimes").openCursor(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
       const byKey=new Map();
       let last=record.base,previous=0;
@@ -349,6 +361,7 @@ function lessonMetadata(recording){
   return {name,duration,baseline,chapters:validatedChapters(recording.record.chapters??[],duration)};
 }
 export function encodeRecording(recording){
+  if(recording.record.voice?.count||recording.record.voice?.blob)throw new Error("Экспорт занятия со звуком пока недоступен");
   const metadata=lessonMetadata(recording);
   const name=new TextEncoder().encode(metadata.name),document=encodeDocument(recording.packets);
   const chapters=metadata.chapters.length?new TextEncoder().encode(JSON.stringify(metadata.chapters)):null;
@@ -368,6 +381,7 @@ export function decodeRecording(buffer){
   if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<40||buffer.byteLength>MAX_ARCHIVE)throw new Error("Недопустимый размер записи");
   const bytes=new Uint8Array(buffer),view=new DataView(buffer);
   const version=bytes[4];
+  if(version===3)return decodeVoiceRecording(buffer);
   if(![1,2].includes(version)||!LESSON_MAGIC.every((byte,i)=>i===4||bytes[i]===byte))throw new Error("Неизвестный формат или версия записи");
   const nameSize=view.getUint32(8,true),duration=view.getUint32(12,true),baseline=view.getUint32(16,true);
   const count=view.getUint32(20,true),docSize=view.getUint32(24,true),offset=28+nameSize+count*4;
@@ -387,4 +401,259 @@ export function decodeRecording(buffer){
 export async function readRecording(file){
   if(file.size>MAX_ARCHIVE)throw new Error("Запись превышает 64 МиБ");
   return decodeRecording(await file.arrayBuffer());
+}
+
+
+// Montage is a projection of the source timeline. No operation bytes are removed,
+// reordered, rewritten, or copied into a second persistent journal. A cut collapses
+// a time interval to a single instant, retaining all causal dependencies.
+// Endpoints are integer milliseconds on the source timeline.
+export function editRecording(recording,{name=recording.record.name,cuts=[],chapters=recording.record.chapters??[]}={}){
+  const source=lessonMetadata(recording);
+  if(recording.record.voice?.count&&!recording.record.voice.blob)throw new Error("Голосовая дорожка не загружена");
+  if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много фрагментов монтажа");
+  const ordered=cuts.map(cut=>{
+    const start=cut?.start,end=cut?.end;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>source.duration)throw new Error("Некорректный диапазон монтажа");
+    return {start,end};
+  }).sort((a,b)=>a.start-b.start||a.end-b.end);
+  const merged=[];
+  for(const cut of ordered){
+    const last=merged[merged.length-1];
+    if(last&&cut.start<=last.end)last.end=Math.max(last.end,cut.end);else merged.push(cut);
+  }
+  // Prefix lengths permit a bounded binary search per operation/chapter.
+  const ends=merged.map(c=>c.end),prefix=[0];
+  for(const cut of merged)prefix.push(prefix[prefix.length-1]+cut.end-cut.start);
+  function project(time){
+    let lo=0,hi=ends.length;
+    while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(ends[mid]<=time)lo=mid+1;else hi=mid;}
+    const partial=lo<merged.length?Math.max(0,time-merged[lo].start):0;
+    return time-prefix[lo]-partial;
+  }
+  const duration=project(source.duration);
+  const record={name:documentName(name),duration,chapters:validatedChapters(chapters,source.duration).map(c=>({...c,time:project(c.time)}))};
+  const result={record,baseline:recording.baseline,elapsed:recording.elapsed.map(project),packets:recording.packets.slice()};
+  if(recording.record.voice?.blob){
+    const voice=recording.record.voice;
+    const segments=voiceSegments(voice,source.duration),kept=[];
+    for(const segment of segments){
+      let start=segment.start;
+      for(const cut of merged){
+        if(cut.end<=start)continue;if(cut.start>=segment.end)break;
+        if(cut.start>start)kept.push({start:project(start),end:project(cut.start),media:segment.media+start-segment.start});
+        start=Math.max(start,cut.end);if(start>=segment.end)break;
+      }
+      if(start<segment.end)kept.push({start:project(start),end:project(segment.end),media:segment.media+start-segment.start});
+    }
+    if(kept.length)record.voice={state:voice.state,offset:kept[0].start,ended:kept[kept.length-1].end,blob:voice.blob,segments:kept};
+    // No retained audio intervals means a deliberately silent derivative.
+    if(record.voice)voiceSegments(record.voice,duration);
+  }
+  lessonMetadata(result);return result;
+}
+// Suggest only empty gaps, retaining a user-selected amount of reading time.
+export function suggestRecordingCuts(recording,keepMs){
+  const source=lessonMetadata(recording);
+  if(!Number.isSafeInteger(keepMs)||keepMs<0||keepMs>source.duration)throw new Error("Некорректная длительность паузы");
+  const cuts=[];let previous=0;
+  for(let i=recording.baseline;i<=recording.elapsed.length;i++){
+    const next=i===recording.elapsed.length?source.duration:recording.elapsed[i];
+    if(next-previous>keepMs){cuts.push({start:previous+keepMs,end:next});if(cuts.length===256)break;}
+    previous=next;
+  }
+  return cuts;
+}
+
+
+// Montage versions are metadata attached to the original recording. They
+// reference its immutable operation range; no second document or journal.
+const MAX_MONTAGE_VERSIONS=32;
+function recordingMutation(db,id,action,withTimes=false){
+  if(typeof id!=="string"||!LOCAL_ID.test(id))return Promise.reject(new Error("Некорректный идентификатор записи"));
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(withTimes?["recordings","recordingTimes","voiceChunks"]:["recordings"],"readwrite",{durability:"strict"});
+    const store=tx.objectStore("recordings");
+    let result,failure;
+    const guarded=fn=>()=>{try{fn();}catch(error){failure=error;tx.abort();}};
+    tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Изменение не сохранено"));
+    const active=store.get("active");
+    active.onsuccess=guarded(()=>{
+      if(active.result)throw new Error("Сначала завершите текущую запись");
+      const req=store.get(id);
+      req.onsuccess=guarded(()=>{
+        const record=req.result;
+        if(!record||record.ended===null)throw new Error("Запись недоступна");
+        result=action(record,store,tx);
+      });
+    });
+  });
+}
+export function saveMontageVersion(db,id,draft){
+  // The persisted source duration is authoritative even in another tab.
+  return recordingMutation(db,id,(record,store)=>{
+    const name=documentName(draft.name);
+    const chapters=validatedChapters(draft.chapters,record.duration);
+    const cuts=draft.cuts;
+    if(!Array.isArray(cuts)||cuts.length>256)throw new Error("Слишком много интервалов");
+    const validated=cuts.map(c=>{
+      if(!Number.isSafeInteger(c?.start)||!Number.isSafeInteger(c?.end)||c.start<0||c.end<=c.start||c.end>record.duration)throw new Error("Некорректный диапазон монтажа");
+      return {start:c.start,end:c.end};
+    });
+    const versions=record.montages??[];
+    if(versions.length>=MAX_MONTAGE_VERSIONS)throw new Error("Лимит версий: удалите ненужную версию");
+    const version={id:crypto.randomUUID(),created:Date.now(),name,cuts:validated,chapters};
+    record.montages=[...versions,version];store.put(record);return version;
+  });
+}
+export function deleteMontageVersion(db,id,versionId){
+  return recordingMutation(db,id,(record,store)=>{
+    const versions=record.montages??[];
+    if(!versions.some(v=>v.id===versionId))throw new Error("Версия не найдена");
+    record.montages=versions.filter(v=>v.id!==versionId);store.put(record);
+  });
+}
+export function deleteRecording(db,id){
+  return recordingMutation(db,id,(record,store,tx)=>{
+    // Atomic deletion of the recording and its derived metadata only.
+    // The canonical strokes store is intentionally outside this transaction.
+    tx.objectStore("recordingTimes").delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+    tx.objectStore("voiceChunks").delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+    store.delete(id);
+  },true);
+}
+export function setRecordingRetention(db,id,days){
+  if(![0,7,30,90,365].includes(days))return Promise.reject(new Error("Недопустимый срок хранения"));
+  return recordingMutation(db,id,(record,store)=>{
+    record.expiresAt=days===0?null:Date.now()+days*86400000;
+    store.put(record);return record.expiresAt;
+  });
+}
+export function purgeExpiredRecordings(db,now=Date.now()){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["recordings","recordingTimes","voiceChunks"],"readwrite",{durability:"strict"});
+    const store=tx.objectStore("recordings"),times=tx.objectStore("recordingTimes");
+    let count=0,failure;
+    const req=store.openCursor();
+    req.onsuccess=()=>{
+      try{
+        const cursor=req.result;if(!cursor)return;
+        const record=cursor.value;
+        if(record.id!=="active"&&record.ended!==null&&Number.isSafeInteger(record.expiresAt)&&record.expiresAt<=now){
+          times.delete(IDBKeyRange.bound([record.id,0],[record.id,Number.MAX_SAFE_INTEGER]));tx.objectStore("voiceChunks").delete(IDBKeyRange.bound([record.id,0],[record.id,Number.MAX_SAFE_INTEGER]));cursor.delete();count++;
+        }
+        cursor.continue();
+      }catch(error){failure=error;tx.abort();}
+    };
+    tx.oncomplete=()=>resolve(count);tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Очистка записей не завершена"));
+  });
+}
+
+
+
+const MAX_VOICE_BYTES=32*1024*1024;
+const VOICE_TYPES=/^audio\/(webm|ogg|mp4)(;codecs=[a-zA-Z0-9., -]+)?$/;
+function voiceMutation(db,id,action){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["recordings","voiceChunks"],"readwrite",{durability:"strict"}),store=tx.objectStore("recordings");
+    let failure;
+    const guard=fn=>()=>{try{fn();}catch(e){failure=e;tx.abort();}};
+    tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Звук не сохранён"));
+    const active=store.get("active");
+    active.onsuccess=guard(()=>{
+      if(active.result?.recording!==id)throw new Error("Запись занятия завершена");
+      const req=store.get(id);
+      req.onsuccess=guard(()=>{const record=req.result;if(!record||record.ended!==null)throw new Error("Запись недоступна");action(record,tx);store.put(record);});
+    });
+  });
+}
+export function beginVoiceTrack(db,id,offset){
+  return voiceMutation(db,id,record=>{
+    if(record.voice)throw new Error("Голосовая дорожка уже существует");
+    if(!Number.isSafeInteger(offset)||offset<0)throw new Error("Некорректное начало звука");
+    record.voice={state:"capturing",offset,ended:offset,bytes:0,count:0,mime:""};
+  });
+}
+export function appendVoiceChunk(db,id,sequence,blob,ended){
+  return voiceMutation(db,id,(record,tx)=>{
+    const voice=record.voice;
+    if(voice?.state!=="capturing"||sequence!==voice.count)throw new Error("Нарушена последовательность звука");
+    if(!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||!blob.size||voice.bytes+blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(ended)||ended<voice.ended||(voice.mime&&voice.mime!==blob.type))throw new Error("Некорректный фрагмент звука");
+    tx.objectStore("voiceChunks").add({recording:id,sequence,blob});
+    voice.mime=blob.type;voice.bytes+=blob.size;voice.count++;voice.ended=ended;
+  });
+}
+export function finishVoiceTrack(db,id,ended){
+  return voiceMutation(db,id,record=>{
+    const voice=record.voice;
+    if(voice?.state!=="capturing"||!voice.count||!Number.isSafeInteger(ended)||ended<voice.offset)throw new Error("Нет полной голосовой дорожки");
+    voice.state="complete";voice.ended=Math.max(voice.ended,ended);
+  });
+}
+export function interruptVoiceTrack(db,id){
+  return voiceMutation(db,id,record=>{if(record.voice?.state==="capturing")record.voice.state="interrupted";});
+}
+
+
+// UIBR v3 wraps an unchanged v1/v2 archive with local encoded media.
+export async function encodeLesson(recording){
+  const voice=recording.record.voice;
+  if(!voice?.blob){
+    if(voice?.count)throw new Error("Голосовая дорожка не загружена");
+    return encodeRecording(recording);
+  }
+  const metadata=validateVoice(voice,recording.record.duration);
+  const {voice:ignored,...record}=recording.record;
+  const archive=encodeRecording({...recording,record});
+  const header=new TextEncoder().encode(JSON.stringify(metadata));
+  const size=20+header.length+archive.byteLength+voice.blob.size;
+  if(size>MAX_ARCHIVE)throw new Error("Запись со звуком превышает 64 МиБ");
+  const buffer=new ArrayBuffer(size),view=new DataView(buffer),bytes=new Uint8Array(buffer);
+  bytes.set(LESSON_MAGIC);bytes[4]=3;
+  view.setUint32(8,header.length,true);view.setUint32(12,archive.byteLength,true);view.setUint32(16,voice.blob.size,true);
+  bytes.set(header,20);bytes.set(new Uint8Array(archive),20+header.length);
+  bytes.set(new Uint8Array(await voice.blob.arrayBuffer()),20+header.length+archive.byteLength);
+  return buffer;
+}
+function validateVoice(voice,duration){
+  const {state,offset,ended,blob}=voice;
+  if(!["complete","interrupted"].includes(state)||!(blob instanceof Blob)||!VOICE_TYPES.test(blob.type)||
+    !blob.size||blob.size>MAX_VOICE_BYTES||!Number.isSafeInteger(offset)||!Number.isSafeInteger(ended)||offset<0||ended<offset||ended>duration)
+    throw new Error("Некорректная голосовая дорожка");
+  const segments=voiceSegments(voice,duration);
+  return {state,offset,ended,mime:blob.type,...(voice.segments?{segments}: {})};
+}
+function decodeVoiceRecording(buffer){
+  const bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  if(!LESSON_MAGIC.every((byte,i)=>i===4||bytes[i]===byte)||buffer.byteLength<20)throw new Error("Запись повреждена");
+  const header=view.getUint32(8,true),length=view.getUint32(12,true),audio=view.getUint32(16,true);
+  const start=20+header,end=start+length;
+  if(!header||header>65536||length<40||!audio||audio>MAX_VOICE_BYTES||end+audio!==buffer.byteLength||![1,2].includes(bytes[start+4]))throw new Error("Запись со звуком повреждена");
+  const meta=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(20,start)));
+  if(typeof meta?.mime!=="string"||!VOICE_TYPES.test(meta.mime))throw new Error("Неподдерживаемый тип звука");
+  const recording=decodeRecording(buffer.slice(start,end));
+  const voice={state:meta.state,offset:meta.offset,ended:meta.ended,blob:new Blob([buffer.slice(end)],{type:meta.mime}),...(meta.segments!==undefined?{segments:meta.segments}:{})};
+  validateVoice(voice,recording.record.duration);recording.record.voice=voice;return recording;
+}
+
+
+// Single presentation mapping shared by montage, archive validation and player.
+// Media remains immutable; cuts are edit decisions, NOT privacy redaction.
+export function voiceSegments(voice,duration){
+  const segments=voice.segments??(voice.ended>voice.offset?[{start:voice.offset,end:voice.ended,media:0}]:[]);
+  if(!Array.isArray(segments)||segments.length>512)throw new Error("Слишком много звуковых фрагментов");
+  let previous=0,mediaEnd=0;
+  for(const segment of segments){
+    const {start,end,media}=segment;
+    if(![start,end,media].every(Number.isSafeInteger)||start<previous||end<=start||end>duration||media<mediaEnd||media+end-start>MAX_LESSON_DURATION)throw new Error("Некорректная шкала звука");
+    previous=end;mediaEnd=media+end-start;
+  }
+  if(segments.length&&(segments[0].start!==voice.offset||previous!==voice.ended))throw new Error("Границы звука не совпадают");
+  return segments;
+}
+export function voicePosition(segments,time){
+  let lo=0,hi=segments.length;
+  while(lo<hi){const mid=(lo+hi)>>1;if(segments[mid].end<=time)lo=mid+1;else hi=mid;}
+  const segment=segments[lo];
+  return segment&&time>=segment.start?segment.media+time-segment.start:null;
 }
