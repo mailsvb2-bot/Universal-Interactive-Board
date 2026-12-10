@@ -111,7 +111,7 @@ impl State {
                     seen.remove(&stroke.id);
                     true
                 }
-                Message::Page { .. } | Message::Edit { .. } => true,
+                Message::Text { .. } | Message::Page { .. } | Message::Edit { .. } => true,
                 _ => false,
             };
             if !deliver {
@@ -125,6 +125,7 @@ impl State {
                 Message::Stroke { .. }
                     | Message::Edit { .. }
                     | Message::Page { .. }
+                    | Message::Text { .. }
                     | Message::PageStroke { .. }
             );
             match sender.try_send(if durable { Vec::new() } else { packet.to_vec() }) {
@@ -464,7 +465,8 @@ impl Gateway {
                                 Message::Stroke { .. }
                                 | Message::Edit { .. }
                                 | Message::Page { .. }
-                                | Message::PageStroke { .. } => {
+                                | Message::Text { .. }
+                    | Message::PageStroke { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }
                                 Message::DurableAck { .. } => {}

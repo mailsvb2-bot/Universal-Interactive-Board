@@ -306,6 +306,9 @@ pub extern "C" fn restore() -> i32 {
             return -1;
         }
         let message = Message::decode(&state.buffer);
+        if let Ok(Message::Text { room: 1, edit }) = message {
+            return if state.board.apply_text(edit).is_ok() { 0 } else { -1 };
+        }
         if let Ok(Message::Page { room: 1, edit }) = message {
             return if state.board.apply_page(edit).is_ok() {
                 0
@@ -382,6 +385,9 @@ pub extern "C" fn render_stroke(index: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn validate_packet() -> i32 {
     STATE.with_borrow(|state| {
+        if let Ok(Message::Text { room: 1, edit }) = Message::decode(&state.buffer) {
+            return if state.board.validate_text(&edit).is_ok() { 0 } else { -1 };
+        }
         if let Ok(Message::Page { room: 1, edit }) = Message::decode(&state.buffer) {
             return if state.board.validate_page(&edit).is_ok() {
                 0
