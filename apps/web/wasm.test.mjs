@@ -1,8 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {BoardBridge,JournalPlayback} from "./bridge.js";
-import {drawPacket,exportPageSvg,exportDocumentPdf} from "./renderer.js";
+import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
+import {drawPacket,exportPageSvg,exportDocumentPdf,layoutText} from "./renderer.js";
 import {encodeDocument,decodeDocument,encodeRecording,encodeLesson,voicePosition,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
@@ -451,4 +451,28 @@ test("adaptive geometry preserves original journal and canonical replay",async()
   assert.deepEqual(b.render(0),original);
   remote.restore(remove);remote.restore(show);
   assert.deepEqual(remote.render(0),original);
+});
+
+test("Unicode text is a durable canonical operation with tombstone and replay",async()=>{
+  const b=await board(),remote=await board(),page=new ArrayBuffer(16);
+  new DataView(page).setBigUint64(0,1n,true);
+  const object=crypto.getRandomValues(new Uint8Array(16)).buffer;
+  const value={object,page,visible:true,x:40,y:40,size:24,text:"Привет\n你好\nمرحبا"};
+  const first=b.prepareText(value);assert.equal([...b.textPackets()].length,0);
+  b.validate(first);b.restore(first);remote.restore(first);
+  assert.equal(decodeText([...remote.textPackets()][0]).text,value.text);
+  const changed=b.prepareText({...value,text:"новый текст"});b.restore(changed);
+  const deleted=b.prepareText({...value,visible:false});b.restore(deleted);
+  assert.equal([...b.textPackets()].length,0);
+  remote.restore(deleted);remote.restore(changed);assert.equal([...remote.textPackets()].length,0);
+  const restored=b.prepareText(value);b.restore(restored);remote.restore(restored);
+  assert.equal(remote.textWinner(object).text,value.text);
+  const archive=decodeDocument(encodeDocument([first,changed,deleted,restored]));
+  const playback=new JournalPlayback(b,archive);const replica=await playback.seek(4);
+  assert.equal(replica.textWinner(object).text,value.text);
+});
+test("text layout wraps graphemes and preserves explicit paragraphs",()=>{
+  const rows=layoutText({text:"ab😀cd\n你好",x:1540,y:20,size:24},s=>Array.from(s).length*12);
+  assert.equal(rows.map(r=>r.line).join(""),"ab😀cd你好");
+  assert(rows.length>=3);assert.equal(rows[1].y,20+24*1.35);
 });

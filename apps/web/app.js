@@ -346,7 +346,7 @@ try{
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
-    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
+    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board","text-new","text-edit"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
@@ -587,8 +587,10 @@ try{
     if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
     saving=true;updateEditControls();
     try{
+      const texts=[...bridge.textPackets()].map(decodeText);
+      const textPackets=texts.map(t=>bridge.prepareText({...t,visible:false}));
       const packets=bridge.prepareClear();
-      if(!packets.length)return;
+      if(!packets.length&&!textPackets.length)return;
       const group=crypto.randomUUID();
       const entries=packets.map(packet=>{
         const target=packet.slice(34,50),before=bridge.objectState(target),operation=opId(packet);
@@ -596,18 +598,21 @@ try{
         const predecessors=[];
         for(let i=history.undo.length-1;i>=0;i--){
           const prev=history.undo[i];
-          if(!(prev.mask&1)||!new Uint8Array(prev.target).every((v,j)=>v===new Uint8Array(target)[j]))continue;
+          if(prev.kind==="text"||!(prev.mask&1)||!new Uint8Array(prev.target).every((v,j)=>v===new Uint8Array(target)[j]))continue;
           if(bridge.ownedFields(target,prev.operation,1,0)){predecessors.push({operation:prev.operation,mask:1});break;}
         }
         return {target,before,after:{...before,visible:false},mask:1,segment:0,operation,predecessors,group,page:currentPage};
       });
+      entries.push(...textPackets.map((packet,i)=>({kind:"text",before:texts[i],after:decodeText(packet),operation:opId(packet),predecessor:texts[i].operation,group,page:currentPage})));
       // Keep the entire clear action undoable, even on a large page.
       const nextHistory={undo:[...history.undo.slice(-Math.max(1,historyLimit-entries.length)),...entries],redo:[]};
       const merged=mergeHistory(nextHistory);
       renderer.invalidate();
-      await persistBatch(db,packets,merged);
-      bridge.confirmEraser();acceptHistory(nextHistory,merged);
-      for(const packet of packets)recordPacket(packet);
+      await persistBatch(db,[...packets,...textPackets],merged);
+      if(packets.length)bridge.confirmEraser();
+      for(const packet of textPackets)bridge.restore(packet);
+      acceptHistory(nextHistory,merged);
+      for(const packet of [...packets,...textPackets])recordPacket(packet);
       selected=null;renderer.selection=null;renderer.invalidate();
       void connection.pump().catch(()=>connection.interrupt());
       report("Лист очищен");

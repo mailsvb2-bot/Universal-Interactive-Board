@@ -62,3 +62,5 @@ CI 48635324727 progressed through real audio advancement but failed immediate pa
 Unicode text foundation: canonical bounded UTF-8 text edits with deterministic (clock,id) conflict ordering, journal persistence, room authorization and replay, browser packet validation. UI, selection, layout, history and export are not yet integrated. CI pending; no device acceptance or deployment claimed.
 
 Unicode text UI increment: explicit multiline textarea, editable position and size, canonical winner projection, Canvas/SVG/PNG output and UIB/UIBR replay; text history integrated with existing local history transaction. PDF fails explicitly for text until Unicode font embedding is available. Automatic wrapping, mixed object clear/selection, full conflict and browser acceptance remain open. CI pending.
+
+Text layout now uses shared grapheme-aware wrapping for Canvas, PNG, SVG and PDF; PDF preserves visible text as raster-derived rectangles, not searchable text. Mixed clear persists ink and text tombstones in one IndexedDB batch with grouped history. WASM replay and layout regression tests added; actual CI results pending.

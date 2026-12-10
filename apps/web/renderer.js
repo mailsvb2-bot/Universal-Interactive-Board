@@ -1,8 +1,32 @@
 import {decodeText} from "./bridge.js";
+// A single layout projection is shared by Canvas, PNG, SVG and PDF.
+export function layoutText(t,measure){
+  const maxWidth=Math.max(t.size,PAGE_WIDTH-t.x-24),rows=[];
+  const segmenter=new Intl.Segmenter(undefined,{granularity:"grapheme"});
+  for(const paragraph of t.text.split("\n")){
+    let line="";
+    for(const {segment} of segmenter.segment(paragraph)){
+      if(line&&measure(line+segment)>maxWidth){
+        const split=line.lastIndexOf(" ");
+        if(split>0){rows.push(line.slice(0,split));line=line.slice(split+1);}
+        else{rows.push(line);line="";}
+        if(line&&measure(line+segment)>maxWidth){rows.push(line);line="";}
+      }
+      line+=segment;
+    }
+    rows.push(line);
+  }
+  return rows.map((line,i)=>({line,x:t.x,y:t.y+i*t.size*1.35,direction:/^[\s\p{P}\p{N}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(line)?"rtl":"ltr"}));
+}
+function textRows(ctx,t){
+  ctx.font=t.size+"px sans-serif";
+  return layoutText(t,line=>ctx.measureText(line).width);
+}
 // Layout uses the browser's Unicode shaping and bidirectional text engine.
 export function drawText(ctx,packet,scale){
-  const t=decodeText(packet);ctx.save();ctx.fillStyle="#172554";ctx.font=(t.size*scale)+"px sans-serif";ctx.textBaseline="top";ctx.textAlign="left";
-  t.text.split("\n").forEach((line,i)=>{ctx.direction=/^[\s\p{P}\p{N}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(line)?"rtl":"ltr";ctx.fillText(line,t.x*scale,(t.y+i*t.size*1.35)*scale);});
+  const t=decodeText(packet);ctx.save();ctx.fillStyle="#172554";ctx.textBaseline="top";ctx.textAlign="left";
+  const rows=textRows(ctx,t);ctx.font=(t.size*scale)+"px sans-serif";
+  for(const row of rows){ctx.direction=row.direction;ctx.fillText(row.line,row.x*scale,row.y*scale);}
   ctx.restore();
 }
 // Display-only decoding of the canonical stroke wire format. No document mutation.
@@ -124,7 +148,7 @@ export function exportPageSvg(bridge){
   };
   for(const packet of bridge.displayPackets())drawPacket(sink,packet,1);
   const escape=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
-  for(const packet of bridge.textPackets()){const t=decodeText(packet);t.text.split("\n").forEach((line,i)=>add('<text x="'+number(t.x)+'" y="'+number(t.y+t.size*(i*1.35+0.9))+'" font-size="'+number(t.size)+'" font-family="sans-serif" fill="#172554" xml:space="preserve">'+escape(line)+'</text>'));}
+  for(const packet of bridge.textPackets()){const t=decodeText(packet),ctx=document.createElement("canvas").getContext("2d");for(const row of textRows(ctx,t))add('<text x="'+number(row.x)+'" y="'+number(row.y+t.size*.9)+'" font-size="'+number(t.size)+'" font-family="sans-serif" fill="#172554" direction="'+row.direction+'" unicode-bidi="embed" text-anchor="'+(row.direction==="rtl"?"end":"start")+'" xml:space="preserve">'+escape(row.line)+'</text>');}
   return '<svg xmlns="http://www.w3.org/2000/svg" width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'" viewBox="0 0 '+PAGE_WIDTH+' '+PAGE_HEIGHT+'"><defs><clipPath id="page"><rect width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'"/></clipPath></defs><rect width="100%" height="100%" fill="white"/><g clip-path="url(#page)">'+elements.join("")+'</g></svg>';
 }
 export async function exportPagePng(bridge){
@@ -186,8 +210,27 @@ export async function exportDocumentPdf(bridge,packets){
       fill(){emit(paint(this.fillStyle,true)+" "+path.join(" ")+" f");}
     };
     for(const packet of replica.displayPackets())drawPacket(sink,packet,1);
-    // Do not silently omit Unicode text from PDF until font embedding is implemented.
-    if(!replica.textPackets().next().done)throw new Error("PDF с текстом пока недоступен; используйте SVG, PNG или UIB");
+    // Preserve vector ink. Render Unicode text with the same browser shaping into a
+    // transparent page layer and serializes its nontransparent runs.
+    // UIB/SVG retain editable text semantics.
+    if(!replica.textPackets().next().done){
+      const canvas=document.createElement("canvas");canvas.width=PAGE_WIDTH;canvas.height=PAGE_HEIGHT;
+      const ctx=canvas.getContext("2d");
+      for(const packet of replica.textPackets())drawText(ctx,packet,1);
+      const rgba=ctx.getImageData(0,0,PAGE_WIDTH,PAGE_HEIGHT).data;
+      // Emit horizontal runs of nontransparent pixels as vector rectangles.
+      // Alpha is represented by existing PDF ExtGState resources.
+      for(let y=0;y<PAGE_HEIGHT;y++){
+        for(let x=0;x<PAGE_WIDTH;){
+          let p=(y*PAGE_WIDTH+x)*4;
+          if(!rgba[p+3]){x++;continue;}
+          const start=x,r=rgba[p],g=rgba[p+1],b=rgba[p+2],a=rgba[p+3];x++;
+          while(x<PAGE_WIDTH){p=(y*PAGE_WIDTH+x)*4;if(rgba[p]!==r||rgba[p+1]!==g||rgba[p+2]!==b||rgba[p+3]!==a)break;x++;}
+          used.add(a);alphas.add(a);
+          emit("/A"+a+" gs "+[r,g,b].map(n=>num(n/255)).join(" ")+" rg "+start+" "+y+" "+(x-start)+" 1 re f");
+        }
+      }
+    }
     emit("Q");
     const content=commands.join("\n")+"\n";
     const alphaBase=3+pages.length*2;
