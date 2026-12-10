@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge} from "./bridge.js";
-import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory} from "./storage.js";
+import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng} from "./renderer.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -14,10 +14,9 @@ try{
   let previous=null;
   try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
   let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
-  let boardOwner=false,autoReconnect=false,previousRole=null;
+  let boardOwner=false,autoReconnect=false;
   if(!fragment&&previous&&validSecret(previous.board)){
     boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
-    previousRole=previous.role==="editor"?"editor":"viewer";
   }
   // Keep the board identity across a reload even if the join request is interrupted.
   // Never persist the bearer invitation itself.
@@ -25,7 +24,7 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
-  const [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
+  let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId)]);
   let db=openedDb;
   const packetCache=await listPackets(db);
   for(const packet of packetCache)bridge.restore(packet);
@@ -50,6 +49,9 @@ try{
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Set();
   let syncFailure=false;
+  // The creator owns the local document independently of the transport grant.
+  // Guests must not acquire offline authority from cached role metadata.
+  const editingBlocked=()=>initialSync||Boolean(boardId&&!boardOwner&&(syncFailure||!connection.paired||!connection.editor));
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
   for(const p of packetCache)known.add(key(p));
   function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
@@ -83,7 +85,7 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
-    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;},
+    onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
       if(!pending){
@@ -96,7 +98,7 @@ try{
     },
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
-    report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report("Связь потеряна · локальная копия может быть неполной");}},
+    report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report(boardOwner?"Нет связи · изменения сохраняются локально":"Связь потеряна · локальная копия может быть неполной");}},
     receiveBatch:async (packets,isCurrent)=>{
       await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory);
       if(!isCurrent())throw new Error("Сеанс завершён");
@@ -128,7 +130,7 @@ try{
     if(!boardId&&!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
     connection.connect(token);el("pair").value="";return true;
   }
-  if(boardId&&!boardOwner)connection.role=previousRole??"viewer";
+  if(boardId&&!boardOwner)connection.role="viewer";
   if(fragment&&!boardId)el("pair").value=fragment;
   function updateConnectionControls(){
     el("pair-manual").hidden=Boolean(boardId);
@@ -282,13 +284,13 @@ try{
   }
   const tools=()=>{el("retry").disabled=!failed||saving||invalidStroke;el("cancel").disabled=active===null||saving;el("zoom").disabled=active!==null;};
   const settings=["tool","device","sensitivity","offset-x","offset-y","smooth","width","color"];
-  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=active!==null||initialSync||syncFailure||connection.role==="viewer";el("reset-calibration").disabled=active!==null;};
+  const lockedTools=()=>{for(const id of settings)if(id!=="tool")el(id).disabled=active!==null;el("tool").disabled=active!==null||editingBlocked();el("reset-calibration").disabled=active!==null;};
   const saveSettings=()=>{try{localStorage.setItem("uib-input-settings",JSON.stringify(Object.fromEntries(settings.map(id=>[id,el(id).value]))));}catch{}};
   try{const saved=JSON.parse(localStorage.getItem("uib-input-settings")??"null");if(saved)for(const id of settings)if(typeof saved[id]==="string")el(id).value=saved[id];}catch{}
   for(const id of settings)el(id).addEventListener("change",saveSettings);
   const updatePenButtons=()=>{for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]]){el(id).setAttribute("aria-pressed",String(editMode===null&&el("tool").value===value));}};
   el("tool").addEventListener("change",()=>{setMode(null);updatePenButtons();});
-  for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]])el(id).onclick=()=>{if(active!==null||saving||importing||erasing||drag||initialSync||syncFailure||connection.role==="viewer")return;el("tool").value=value;setMode(null);saveSettings();updatePenButtons();};
+  for(const [id,value] of [["pen-tool","0"],["marker-tool","1"]])el(id).onclick=()=>{if(active!==null||saving||importing||erasing||drag||editingBlocked())return;el("tool").value=value;setMode(null);saveSettings();updatePenButtons();};
   el("reset-calibration").onclick=()=>{el("offset-x").value="0";el("offset-y").value="0";el("sensitivity").value="1";saveSettings();report("Калибровка сброшена");};
   const screenPoint=e=>canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),document.body.classList.contains("forced-landscape"));
   const pos=e=>{const p=screenPoint(e);return {x:p.x-renderer.originX,y:p.y-renderer.originY,time:e.timeStamp};};
@@ -337,7 +339,7 @@ try{
   const historyLimit=4096;
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
-    const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=initialSync||syncFailure||connection.role==="viewer";
+    const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
     for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
@@ -351,9 +353,11 @@ try{
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
     el("select-mode").setAttribute("aria-pressed",String(editMode==="select"));
   };
-  function pageBusy(){return initialSync||syncFailure||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
+  function pageBusy(){return initialSync||active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory||Boolean(panPointer);}
   function updatePageControls(){
-    const busy=pageBusy(),readonly=connection.role==="viewer",list=el("page-list");
+    const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
+    for(const id of ["document-export","page-export-svg","page-export-png"])el(id).disabled=busy;
+    el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
     el("page-add").disabled=busy||readonly;
@@ -379,7 +383,7 @@ try{
     list.value=currentPage;updatePageControls();
   }
   async function changePage(page,name,visible=true){
-    if(pageBusy()||connection.role==="viewer")return false;
+    if(pageBusy()||editingBlocked())return false;
     saving=true;updateEditControls();
     try{
       const packet=bridge.preparePage(page.id,page.order,name,visible);
@@ -391,7 +395,7 @@ try{
   el("page-list").onchange=()=>{if(!showPage(el("page-list").value))refreshPages();};
   for(const [id,delta] of [["page-prev",-1],["page-next",1]])el(id).onclick=()=>{const list=el("page-list"),option=list.options[list.selectedIndex+delta];if(option)showPage(option.value);};
   el("page-add").onclick=async()=>{
-    if(pageBusy())return;
+    if(pageBusy()||editingBlocked())return;
     const pages=bridge.pages(),name=prompt("Название страницы","Страница "+(pages.length+1));if(!name?.trim())return;
     const bytes=crypto.getRandomValues(new BigUint64Array(2)),id=((bytes[0]<<64n)|bytes[1]).toString(16);
     const order=Math.min(2147483647,Math.max(0,...pages.map(p=>p.order))+1);
@@ -400,7 +404,7 @@ try{
   el("page-rename").onclick=async()=>{const page=bridge.pages().find(p=>p.id===currentPage);if(!page)return;const name=prompt("Название страницы",page.name);if(name?.trim())await changePage(page,name.trim());};
   el("page-delete").onclick=async()=>{const page=bridge.pages().find(p=>p.id===currentPage);if(page&&page.id!=="1"&&confirm("Удалить страницу? Рисунки сохранятся в журнале."))await changePage(page,page.name,false);};
   async function edit(target,next,record=true,mask=0,segment=0,transition=null){
-    if(!target||saving||importing||active!==null||erasing||drag||connection.role==="viewer"||(replayingHistory&&!transition))return false;
+    if(!target||saving||importing||active!==null||erasing||drag||editingBlocked()||(replayingHistory&&!transition))return false;
     const before=bridge.objectState(target);if(!before)return false;
     if(mask===32)before.visible=bridge.segmentVisible(target,segment);
     const after={...before,...next};
@@ -450,7 +454,7 @@ try{
     finally{saving=false;updateEditControls();notifyWrites();}
   }
   function setMode(mode){
-    if(active!==null||erasing||drag||replayingHistory||panPointer||(connection.role==="viewer"&&mode!=="pan"))return;
+    if(active!==null||erasing||drag||replayingHistory||panPointer||(editingBlocked()&&mode!==null&&mode!=="pan"))return;
     editMode=mode;selected=null;renderer.selection=null;renderer.dragOffset=null;renderer.request();updateEditControls();
     report(mode==="segment"?"Ластик включён":mode==="select"?"Коснитесь объекта для выделения":"Рисование · "+el("tool").selectedOptions[0].textContent);
   }
@@ -480,7 +484,7 @@ try{
   canvas.addEventListener("pointercancel",e=>{if(drag?.pointer!==e.pointerId)return;drag=null;renderer.dragOffset=null;if(renderer.resizePending)resizeBoard();renderer.request();notifyWrites();updateEditControls();});
   canvas.addEventListener("lostpointercapture",e=>{if(drag?.pointer!==e.pointerId)return;drag=null;renderer.dragOffset=null;if(renderer.resizePending)resizeBoard();renderer.request();notifyWrites();updateEditControls();});
   async function replayHistory(direction){
-    if(initialSync||replayingHistory||saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
+    if(editingBlocked()||replayingHistory||saving||importing||active!==null||erasing||drag)return;
     replayingHistory=true;
     try{
       const latest=history[direction].at(-1);if(!latest||(latest.page??"1")!==currentPage)return;
@@ -494,7 +498,7 @@ try{
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
   }
   async function replayHistoryItem(direction){
-    if(saving||importing||active!==null||erasing||drag||connection.role==="viewer")return;
+    if(saving||importing||active!==null||erasing||drag||editingBlocked())return;
     const item=history[direction].at(-1);if(!item)return;
     const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
     if(!mask){
@@ -507,7 +511,7 @@ try{
     await edit(item.target,direction==="undo"?item.before:item.after,false,mask,item.segment,{direction,item});
   }
   el("clear-board").onclick=async()=>{
-    if(pageBusy()||connection.role==="viewer")return;
+    if(pageBusy()||editingBlocked())return;
     if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
     saving=true;updateEditControls();
     try{
@@ -540,6 +544,48 @@ try{
   };
   el("undo-edit").onclick=()=>void replayHistory("undo");
   el("redo-edit").onclick=()=>void replayHistory("redo");
+  function downloadDocument(blob,name){
+    const url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  for(const [id,extension] of [["page-export-svg","svg"],["page-export-png","png"]])el(id).onclick=async()=>{
+    if(pageBusy())return;
+    try{
+      const page=currentPage;
+      const blob=extension==="svg"?new Blob([exportPageSvg(bridge)],{type:"image/svg+xml"}):await exportPagePng(bridge);
+      downloadDocument(blob,"page-"+page+"."+extension);report("Страница экспортирована");
+    }catch(error){report("Экспорт: "+error.message);}
+  };
+  el("document-export").onclick=async()=>{
+    if(pageBusy())return;
+    try{
+      const data=encodeDocument(await listPackets(db));
+      downloadDocument(new Blob([data],{type:"application/octet-stream"}),"board-"+new Date().toISOString().slice(0,10)+".uib");report("Документ экспортирован");
+    }catch(error){report("Экспорт: "+error.message);}
+  };
+  el("document-import").onchange=async()=>{
+    const input=el("document-import"),file=input.files?.[0];input.value="";
+    if(!file)return;
+    if(boardId||connection.wanted||packetCache.length||pageBusy()){report("Импорт доступен только в пустую локальную доску");return;}
+    importing=true;updateEditControls();
+    try{
+      const packets=await readDocument(file),replica=await bridge.emptyReplica(),ids=new Set();
+      for(const packet of packets){
+        const id=key(packet);if(ids.has(id))throw new Error("Повтор идентификатора операции");
+        ids.add(id);replica.validate(packet);replica.restore(packet);
+      }
+      const budget=replica.configureResources(el("low").checked);
+      if(!replica.selectPage("1"))throw new Error("Первая страница недоступна");
+      await importEmptyDocument(db,packets);
+      bridge=replica;renderer.bridge=replica;
+      for(const packet of packets)recordPacket(packet);
+      allHistory={undo:[],redo:[]};history=historyForPage(allHistory,"1");
+      currentPage="1";desiredPage="1";selected=null;renderer.selection=null;renderer.dragOffset=null;
+      renderer.renderFps=budget.renderFps;connection.setResourceBudget(budget);
+      renderer.invalidate();renderer.fit();report("Документ импортирован");
+    }catch(error){report("Импорт: "+error.message);}
+    finally{importing=false;notifyWrites();refreshPages();updateEditControls();}
+  };
   refreshPages();
   if(desiredPage)showPage(desiredPage);
   updateEditControls();
@@ -573,6 +619,7 @@ try{
   async function flushEraser(){
     const gesture=erasing;
     if(!gesture||gesture.running)return;
+    if(editingBlocked()){abortEraser("Редактирование приостановлено");return;}
     if(gesture.frame!==null){cancelAnimationFrame(gesture.frame);gesture.frame=null;}
     if(!gesture.points.length&&(!gesture.ending||!gesture.last))return;
     const points=gesture.points.splice(0,128);
@@ -600,7 +647,7 @@ try{
         // The frame callback already bounds sweep frequency. Yield only once
         // before a durable batch, and discard uncommitted work on cancellation.
         await new Promise(resolve=>setTimeout(resolve,0));
-        if(gesture.cancelled){bridge.cancelEraser();return;}
+        if(gesture.cancelled||editingBlocked()){gesture.cancelled=true;bridge.cancelEraser();return;}
         const packets=bridge.prepareEraser(hits.length);
         const entries=packets.map((packet,index)=>{
           const {target,segment}=hits[index];
@@ -643,10 +690,10 @@ try{
     if(erasing?.pointer===e.pointerId&&!erasing.ending)abortEraser("Стирание остановлено; сохранённые изменения можно отменить");
   });
   canvas.addEventListener("pointerdown",e=>{
-    if(initialSync||syncFailure){el("network-status").textContent="Дождитесь актуальной доски";return;}
     if(editMode==="pan"){if(!panPointer&&e.isPrimary&&e.button===0){e.preventDefault();const p=screenPoint(e);panPointer={id:e.pointerId,x:renderer.panX,y:renderer.panY,startX:p.x,startY:p.y};canvas.setPointerCapture(e.pointerId);updatePageControls();}return;}
-    if(replayingHistory||initialSync)return;
-    if(active!==null||erasing||drag||saving||importing||connection.role==="viewer"||e.button!==0)return;
+    if(editingBlocked()){el("network-status").textContent="Редактирование недоступно · проверьте подключение";return;}
+    if(replayingHistory)return;
+    if(active!==null||erasing||drag||saving||importing||e.button!==0)return;
     e.preventDefault();const p=pos(e);
     if(!insidePage(p))return;
     if(editMode==="segment"){
@@ -679,6 +726,7 @@ try{
     finishingStroke=true;
     try{await waitForWrite(()=>!importing);}finally{finishingStroke=false;}
     if(active===null||saving||invalidStroke)return;
+    if(editingBlocked()){cancel();return;}
     if(!flush())return;
     saving=true;failed=false;tools();report("Сохранение…");
     try{
@@ -716,5 +764,12 @@ try{
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
+  // Only an explicitly connected room may wake; a local board or manual pause stays offline.
+  const refreshNetwork=()=>connection.setOnline(navigator.onLine!==false);
+  window.addEventListener("online",refreshNetwork);
+  window.addEventListener("offline",refreshNetwork);
+  window.addEventListener("pageshow",()=>{refreshNetwork();connection.wake();});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshNetwork();connection.wake();}});
+  refreshNetwork();
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}

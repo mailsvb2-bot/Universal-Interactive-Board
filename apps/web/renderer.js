@@ -99,3 +99,28 @@ export class Renderer {
     ctx.restore();
   }
 }
+
+// Export uses the same display decoder and canonical visible fragments as Canvas.
+// The SVG sink serializes only numeric geometry and generated colors, never markup from documents.
+export function exportPageSvg(bridge){
+  const elements=[];let path=[],length=0;
+  const number=n=>{if(!Number.isFinite(n))throw new Error("Некорректная геометрия");return String(n);};
+  const add=element=>{length+=element.length;if(length>64*1024*1024)throw new Error("SVG превышает 64 МиБ");elements.push(element);};
+  const sink={
+    beginPath(){path=[];},
+    moveTo(x,y){path.push("M"+number(x)+" "+number(y));},
+    lineTo(x,y){path.push("L"+number(x)+" "+number(y));},
+    arc(x,y,r){path=[number(x),number(y),number(r)];},
+    stroke(){add('<path d="'+path.join(" ")+'" fill="none" stroke="'+this.strokeStyle+'" stroke-width="'+number(this.lineWidth)+'" stroke-linecap="round" stroke-linejoin="round"/>');},
+    fill(){add('<circle cx="'+path[0]+'" cy="'+path[1]+'" r="'+path[2]+'" fill="'+this.fillStyle+'"/>');}
+  };
+  for(const packet of bridge.displayPackets())drawPacket(sink,packet,1);
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'" viewBox="0 0 '+PAGE_WIDTH+' '+PAGE_HEIGHT+'"><defs><clipPath id="page"><rect width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'"/></clipPath></defs><rect width="100%" height="100%" fill="white"/><g clip-path="url(#page)">'+elements.join("")+'</g></svg>';
+}
+export async function exportPagePng(bridge){
+  const canvas=document.createElement("canvas");canvas.width=PAGE_WIDTH;canvas.height=PAGE_HEIGHT;
+  const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Canvas недоступен");
+  ctx.fillStyle="#fff";ctx.fillRect(0,0,PAGE_WIDTH,PAGE_HEIGHT);
+  for(const packet of bridge.displayPackets())drawPacket(ctx,packet,1);
+  return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error("PNG не создан")),"image/png"));
+}

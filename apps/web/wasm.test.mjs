@@ -2,11 +2,12 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge} from "./bridge.js";
-import {drawPacket} from "./renderer.js";
+import {drawPacket,exportPageSvg} from "./renderer.js";
+import {encodeDocument,decodeDocument} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
-  const {instance}=await WebAssembly.instantiate(binary,{});
-  return new BoardBridge(instance.exports);
+  const {instance,module}=await WebAssembly.instantiate(binary,{});
+  return new BoardBridge(instance.exports,module);
 }
 test("canonical input, preview, storage transaction and restore via actual WASM",async()=>{
   const b=await board();
@@ -258,4 +259,24 @@ test("overflow of accumulated eraser hits preserves the previous transaction and
   const c=b.prepareEraser(remaining.length);b.confirmEraser();
   for(const p of [...a,...c])peer.restore(p);
   assert.equal(b.count(),0);assert.equal(peer.count(),0);
+});
+
+test("portable document preserves canonical geometry, page directory and transformed objects",async()=>{
+  const b=await board(),packets=[];
+  const page=b.preparePage("2",1,"Second",true);b.restore(page);packets.push(page);
+  assert(b.selectPage("2"));
+  assert(b.begin(1,10,20,1,0x112233ff,2,1));b.append(1,[{x:30,y:20,time:2}]);
+  const stroke=b.prepare(1,0);b.confirm();packets.push(stroke);
+  const target=b.selectObject(20,20,2);assert(target);
+  const edit=b.prepareEdit(target,true,5,7);b.confirmEdit();packets.push(edit);
+  const archive=encodeDocument(packets);
+  assert.deepEqual(decodeDocument(archive),packets);
+  const restored=await b.emptyReplica();
+  for(const p of decodeDocument(archive)){restored.validate(p);restored.restore(p);}
+  assert.deepEqual(restored.pages(),b.pages());assert(restored.selectPage("2"));
+  assert.deepEqual([...restored.displayPackets()],[...b.displayPackets()]);
+  const svg=exportPageSvg(restored);assert.match(svg,/viewBox="0 0 1600 900"/);assert.match(svg,/M15 27 L35 27/);
+  assert(restored.selectPage("1"));assert.doesNotMatch(exportPageSvg(restored),/<path /);
+  assert.throws(()=>decodeDocument(archive.slice(0,-1)));
+  const invalid=archive.slice(0);new Uint8Array(invalid)[4]=2;assert.throws(()=>decodeDocument(invalid));
 });

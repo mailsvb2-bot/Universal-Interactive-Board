@@ -1,13 +1,14 @@
 export class BoardBridge {
-  constructor(wasm){this.w=wasm;}
+  constructor(wasm,module=null){this.w=wasm;this.module=module;}
+  async emptyReplica(){if(!this.module)throw new Error("WASM module unavailable");return new BoardBridge((await WebAssembly.instantiate(this.module,{})).exports,this.module);}
   configureResources(low){if(this.w.configure_resources(low?1:0)!==0)throw new Error("Resource profile rejected");return {renderFps:this.w.resource_render_fps(),replayPackets:this.w.resource_replay_packets()};}
   static async load(){
     const response=await fetch("./uib_web.wasm");
     if(!response.ok)throw new Error("WASM unavailable");
-    const {instance}=WebAssembly.instantiateStreaming&&response.headers.get("content-type")?.split(";")[0]==="application/wasm"
+    const {instance,module}=WebAssembly.instantiateStreaming&&response.headers.get("content-type")?.split(";")[0]==="application/wasm"
       ?await WebAssembly.instantiateStreaming(response,{})
       :await WebAssembly.instantiate(await response.arrayBuffer(),{});
-    return new BoardBridge(instance.exports);
+    return new BoardBridge(instance.exports,module);
   }
   write(bytes){
     const ptr=this.w.buffer(bytes.byteLength);

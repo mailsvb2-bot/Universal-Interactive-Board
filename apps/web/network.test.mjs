@@ -147,3 +147,33 @@ test("empty replay is not proof of readiness when host still has unconfirmed ope
   timer();assert.equal(sent.at(-1),"replay");
   await c.message(socket,"replay-end",c.generation);await c.message(socket,"ready",c.generation);assert.deepEqual(transitions,[true,false]);c.close();
 });
+
+test("offline invalidates in-flight recovery and manual pause prevents resurrection",async()=>{
+  let next=0,resolveToken;
+  const timers=new Map(),sockets=[];
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",
+    recover:()=>new Promise(resolve=>{resolveToken=resolve;}),
+    socketFactory:()=>{const ws={readyState:1,bufferedAmount:0,send(){},close(){this.readyState=3;this.onclose?.();}};sockets.push(ws);return ws;},
+    schedule:fn=>{timers.set(++next,fn);return next;},unschedule:id=>timers.delete(id)});
+  c.recoverConnection();
+  const old=timers.get(c.retryTimer)();
+  c.setOnline(false);c.setOnline(true);
+  const retry=c.retryTimer;
+  resolveToken("a".repeat(64));await old;
+  assert.equal(sockets.length,0);assert.equal(c.retryTimer,retry);
+  c.pause();c.setOnline(false);c.setOnline(true);c.wake();
+  assert.equal(c.retryTimer,null);assert.equal(sockets.length,0);
+});
+test("foreground recovery fences a cancelled timer and revocation prevents automatic retry",async()=>{
+  let next=0,calls=0;
+  const timers=new Map();
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",
+    recover:async()=>{calls++;throw Object.assign(new Error("revoked"),{status:403});},
+    schedule:fn=>{timers.set(++next,fn);return next;},unschedule:id=>timers.delete(id)});
+  c.recoverConnection();const stale=timers.get(c.retryTimer);
+  c.wake();const current=c.retryTimer;await stale();
+  assert.equal(c.retryTimer,current);assert.equal(calls,0);
+  await timers.get(current)();assert.equal(calls,1);
+  c.setOnline(false);c.setOnline(true);c.wake();
+  assert.equal(c.retryTimer,null);assert.equal(c.wanted,false);
+});
