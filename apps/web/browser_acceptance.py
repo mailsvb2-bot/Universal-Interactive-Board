@@ -101,7 +101,7 @@ def run():
                         stroke(pc,.42,.3,.58,.52);count_local(pc,21)
                         # Library documents keep separate canonical journals and reload identity.
                         original=journal(pc)
-                        pc.locator(".advanced summary").click()
+                        pc.locator(".advanced > summary").click()
                         pc.locator("#library-open").click()
                         pc.once("dialog",lambda dialog: dialog.accept("Library copy"))
                         with pc.expect_navigation():
@@ -110,14 +110,14 @@ def run():
                         assert journal(pc)==original
                         copy_id=pc.evaluate("sessionStorage.getItem('uib-local-document')")
                         assert copy_id and copy_id!="default"
-                        pc.locator(".advanced summary").click()
+                        pc.locator(".advanced > summary").click()
                         pc.locator("#library-open").click()
                         pc.once("dialog",lambda dialog: dialog.accept("Independent board"))
                         with pc.expect_navigation():
                             pc.locator("#library-new").click()
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
                         assert journal(pc)==[]
-                        pc.locator(".advanced summary").click()
+                        pc.locator(".advanced > summary").click()
                         pc.locator("#library-open").click()
                         pc.locator("#library-list").select_option(copy_id)
                         pc.locator("#library-archive").click()
