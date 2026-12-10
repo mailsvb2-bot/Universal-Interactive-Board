@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -24,11 +24,13 @@ try{
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
+  let recordingActive=false;
   let localId="default";
   try{const saved=sessionStorage.getItem("uib-local-document");if(validLocalId(saved))localId=saved;}catch{}
   let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId,localId)]);
   let db=openedDb;
   const packetCache=await listPackets(db);
+  recordingActive=Boolean((await listRecordings(db)).active);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
   const touchBoard=matchMedia("(pointer: coarse)");
@@ -128,7 +130,7 @@ try{
     }
   });
   function joinRoom(token){
-    if(active!==null||saving||importing||erasing)throw new Error("Сначала завершите редактирование");
+    if(recordingActive||active!==null||saving||importing||erasing)throw new Error("Сначала завершите запись и редактирование");
     if(!boardId&&!confirm("Подключиться к этой доске? В режиме редактора локальные штрихи будут переданы владельцу комнаты."))return false;
     connection.connect(token);el("pair").value="";return true;
   }
@@ -165,7 +167,7 @@ try{
   }
   let creating=null;
   async function createBoard(onInvitation){
-    if(active!==null||saving||importing||erasing||drag||replayingHistory)throw new Error("Сначала завершите редактирование");
+    if(recordingActive||active!==null||saving||importing||erasing||drag||replayingHistory)throw new Error("Сначала завершите запись и редактирование");
     if(!connection.stopped)throw new Error("Сначала отключитесь от текущей доски");
     importing=true;updateEditControls();
     let nextDb=null;
@@ -360,8 +362,12 @@ try{
   function updatePageControls(){
     const busy=pageBusy(),readonly=editingBlocked(),list=el("page-list");
     for(const id of ["document-export","page-export-svg","page-export-png","document-export-pdf"])el(id).disabled=busy;
-    el("document-import").disabled=busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
-    el("library-open").disabled=busy||Boolean(boardId)||connection.wanted;
+    el("document-import").disabled=recordingActive||busy||Boolean(boardId)||connection.wanted||packetCache.length!==0;
+    el("library-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
+    el("recording-toggle").disabled=busy||Boolean(boardId)||connection.wanted;
+    el("recording-toggle").textContent=recordingActive?"■ Завершить запись":"● Записать занятие";
+    el("recording-indicator").hidden=!recordingActive;
+    el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
     el("playback-open").disabled=busy||Boolean(boardId)||connection.wanted;
     if(!busy&&!bridge.pages().some(page=>page.id===currentPage)){showPage("1");return;}
     list.disabled=busy;
@@ -551,7 +557,7 @@ try{
   el("redo-edit").onclick=()=>void replayHistory("redo");
   const library=el("library-dialog"),libraryList=el("library-list");
   let libraryRecords=[];
-  function libraryAllowed(){return !pageBusy()&&!boardId&&!connection.wanted;}
+  function libraryAllowed(){return !pageBusy()&&!boardId&&!connection.wanted&&!recordingActive;}
   function librarySelection(){return libraryRecords.find(record=>record.id===libraryList.value);}
   async function refreshLibrary(){
     libraryRecords=await listDocuments();
@@ -611,6 +617,7 @@ try{
     const record=librarySelection();if(!record||(!boardId&&record.id===localId))return;
     await updateLocalDocument(record.id,{archived:!record.archived});await refreshLibrary();
   });
+  let playbackTiming=null,playbackDuration=0;
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
   let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
   function stopPlayback(){
@@ -644,13 +651,16 @@ try{
       if(!ok||session!==playback||!playbackPlaying)return;
       if(next===session.packets.length){stopPlayback();return;}
       playbackStep();
-    },500/Number(el("playback-speed").value));
+    },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-(session.position?playbackTiming[session.position-1]:0)):500))/Number(el("playback-speed").value));
   }
-  el("playback-open").onclick=async()=>{
+  async function openPlayback(recordingId=null){
     if(pageBusy()||boardId||connection.wanted)return;
     importing=true;updateEditControls();
     try{
-      const packets=await listPackets(db);
+      const recording=recordingId?await loadRecording(db,recordingId):null;
+      const packets=recording?recording.packets:await listPackets(db);
+      playbackTiming=recording?.elapsed??null;playbackDuration=recording?.record.duration??0;
+      el("playback-description").textContent=recording?"Запись занятия: "+recording.record.name+" · "+Math.round(playbackDuration/1000)+" сек.":"История операций без исходных интервалов времени.";
       playback=new JournalPlayback(bridge,packets);
       playbackRange.max=String(packets.length);playbackRange.value="0";
       playbackDialog.showModal();
@@ -661,7 +671,8 @@ try{
       else{playback?.close();playback=null;importing=false;notifyWrites();updateEditControls();}
       report("История: "+error.message);
     }
-  };
+  }
+  el("playback-open").onclick=()=>void openPlayback();
   playbackDialog.addEventListener("close",()=>{
     stopPlayback();playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
@@ -676,6 +687,35 @@ try{
     if(session.position>=session.packets.length&&!await seekPlayback(0))return;
     if(session!==playback||!session.packets.length)return;
     playbackPlaying=true;el("playback-play").textContent="Пауза";playbackStep();
+  };
+  el("recording-toggle").onclick=async()=>{
+    if(pageBusy()||boardId||connection.wanted)return;
+    const name=recordingActive?null:prompt("Название занятия","Занятие");
+    if(!recordingActive&&name===null)return;
+    importing=true;updateEditControls();
+    try{
+      if(recordingActive){await stopRecording(db);recordingActive=false;report("Запись занятия сохранена");}
+      else{await startRecording(db,name);recordingActive=true;report("Запись занятия начата");}
+    }catch(error){report("Запись: "+error.message);}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  };
+  el("recordings-open").onclick=async()=>{
+    if(pageBusy()||boardId||connection.wanted||recordingActive)return;
+    importing=true;updateEditControls();
+    try{
+      const data=await listRecordings(db),list=el("recordings-list");
+      list.replaceChildren(...data.recordings.filter(r=>r.ended!==null).map(record=>{
+        const option=document.createElement("option");option.value=record.id;option.textContent=record.name+" · "+Math.round(record.duration/1000)+" сек.";return option;
+      }));
+      el("recordings-play").disabled=!list.options.length;
+      el("recordings-dialog").showModal();
+    }catch(error){report("Записи: "+error.message);}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  };
+  el("recordings-close").onclick=()=>el("recordings-dialog").close();
+  el("recordings-play").onclick=()=>{
+    const id=el("recordings-list").value;if(!id)return;
+    el("recordings-dialog").close();void openPlayback(id);
   };
   function downloadDocument(blob,name){
     const url=URL.createObjectURL(blob),link=document.createElement("a");
@@ -709,7 +749,7 @@ try{
   el("document-import").onchange=async()=>{
     const input=el("document-import"),file=input.files?.[0];input.value="";
     if(!file)return;
-    if(boardId||connection.wanted||packetCache.length||pageBusy()){report("Импорт доступен только в пустую локальную доску");return;}
+    if(recordingActive||boardId||connection.wanted||packetCache.length||pageBusy()){report("Импорт доступен только в пустую локальную доску");return;}
     importing=true;updateEditControls();
     try{
       const packets=await readDocument(file),replica=await bridge.emptyReplica(),ids=new Set();
