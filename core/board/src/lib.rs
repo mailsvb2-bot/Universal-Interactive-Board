@@ -13,6 +13,7 @@ pub mod journal;
 pub mod pages;
 pub mod preview;
 pub mod protocol;
+pub mod recognition;
 #[cfg(not(target_arch = "wasm32"))]
 mod reconcile;
 pub mod resource;

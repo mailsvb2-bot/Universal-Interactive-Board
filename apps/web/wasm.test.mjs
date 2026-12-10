@@ -430,3 +430,25 @@ test("voice envelope preserves the canonical archive, audio bytes and original t
   assert.equal(source.record.duration,3000);
   assert.equal(editRecording(source,{cuts:[{start:0,end:3000}]}).record.voice,undefined);
 });
+
+test("adaptive geometry preserves original journal and canonical replay",async()=>{
+  const b=await board(),remote=await board();
+  assert(b.configureInput(2,0,0,0,1));
+  assert(b.begin(1,100,100,1,0x112233ff,3,1));
+  assert.equal(b.append(1,Array.from({length:20},(_,i)=>({x:105+i*5,y:100+i%2,time:i+2}))),20);
+  const original=b.prepare(1,0);b.confirm();
+  const target=original.slice(18,34),replacement=b.recognize(target);
+  assert(replacement);assert.equal(new DataView(replacement).getUint32(46,true),2);
+  assert.deepEqual(b.render(0),original);
+  const hidden=b.prepareMasked(target,{...b.objectState(target),visible:false},1);
+  b.confirmEdit();b.restore(replacement);
+  assert.equal(b.count(),1);assert.deepEqual(b.render(0),replacement);
+  for(const packet of [original,hidden,replacement]){remote.validate(packet);remote.restore(packet);}
+  assert.deepEqual(remote.render(0),replacement);
+  assert.equal(b.recognize(target),null);
+  const remove=b.prepareMasked(replacement.slice(18,34),{...b.objectState(replacement.slice(18,34)),visible:false},1);b.confirmEdit();
+  const show=b.prepareMasked(target,{...b.objectState(target),visible:true},1);b.confirmEdit();
+  assert.deepEqual(b.render(0),original);
+  remote.restore(remove);remote.restore(show);
+  assert.deepEqual(remote.render(0),original);
+});
