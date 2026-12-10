@@ -1,7 +1,7 @@
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,readRecording,addRecordingChapter,chapterPosition} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -367,6 +367,7 @@ try{
     el("recording-toggle").disabled=busy||Boolean(boardId)||connection.wanted;
     el("recording-toggle").textContent=recordingActive?"■ Завершить запись":"● Записать занятие";
     el("recording-indicator").hidden=!recordingActive;
+    el("recording-chapter").disabled=busy||!recordingActive||Boolean(boardId)||connection.wanted;
     el("pair-create").disabled=recordingActive||busy;
     el("recordings-open").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
     el("recording-import").disabled=busy||Boolean(boardId)||connection.wanted||recordingActive;
@@ -619,14 +620,14 @@ try{
     const record=librarySelection();if(!record||(!boardId&&record.id===localId))return;
     await updateLocalDocument(record.id,{archived:!record.archived});await refreshLibrary();
   });
-  let playbackTiming=null,playbackDuration=0,playbackBaseline=0,playbackFinished=false;
+  let playbackTiming=null,playbackDuration=0,playbackBaseline=0,playbackFinished=false,playbackRecording=null,playbackElapsed=0;
   const playbackDialog=el("playback-dialog"),playbackRange=el("playback-position");
   let playback=null,playbackRenderer=null,playbackTimer=null,playbackRequest=0,playbackPlaying=false,playbackSeeking=false;
   function stopPlayback(){
     playbackPlaying=false;clearTimeout(playbackTimer);playbackTimer=null;
     el("playback-play").textContent="Воспроизвести";
   }
-  async function seekPlayback(position){
+  async function seekPlayback(position,time=null){
     const session=playback,request=++playbackRequest;
     if(!session)return false;
     playbackSeeking=true;playbackFinished=false;el("playback-play").disabled=true;
@@ -638,6 +639,7 @@ try{
       list.value=pages.some(page=>page.id===wanted)?wanted:"1";
       playbackRenderer.bridge=replica;playbackRenderer.invalidate();playbackRenderer.resize();
       playbackRange.value=String(position);
+      playbackElapsed=time??(position>playbackBaseline?playbackTiming?.[position-1]??0:0);
       el("playback-status").textContent=position+" / "+session.packets.length+" операций";
       return true;
     }catch(error){if(session===playback&&request===playbackRequest){stopPlayback();el("playback-status").textContent=error.message;}return false;}
@@ -654,7 +656,7 @@ try{
       if(!ok||session!==playback||!playbackPlaying)return;
       if(next===session.packets.length&&!playbackTiming){playbackFinished=true;stopPlayback();return;}
       playbackStep();
-    },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-(session.position?playbackTiming[session.position-1]:0)):500))/Number(el("playback-speed").value));
+    },Math.min(2147483647,Math.max(0,playbackTiming?((playbackTiming[session.position]??playbackDuration)-playbackElapsed):500))/Number(el("playback-speed").value));
   }
   async function openPlayback(recordingId=null,file=null){
     if(pageBusy()||boardId||connection.wanted)return;
@@ -669,6 +671,10 @@ try{
         }
       }
       const packets=recording?recording.packets:await listPackets(db);
+      playbackRecording=recording;playbackElapsed=0;
+      const chapters=el("playback-chapters");
+      chapters.replaceChildren(new Option("Перейти к главе",""),...(recording?.record.chapters??[]).map((chapter,index)=>new Option(Math.floor(chapter.time/60000)+":"+String(Math.floor(chapter.time/1000)%60).padStart(2,"0")+" · "+chapter.name,String(index))));
+      chapters.hidden=chapters.options.length===1;
       playbackTiming=recording?.elapsed??null;playbackDuration=recording?.record.duration??0;playbackBaseline=recording?.baseline??0;playbackFinished=false;
       el("playback-description").textContent=recording?"Запись занятия: "+recording.record.name+" · "+Math.round(playbackDuration/1000)+" сек.":"История операций без исходных интервалов времени.";
       playback=new JournalPlayback(bridge,packets);
@@ -684,12 +690,17 @@ try{
   }
   el("playback-open").onclick=()=>void openPlayback();
   playbackDialog.addEventListener("close",()=>{
-    stopPlayback();playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
+    stopPlayback();playbackRecording=null;playbackRequest++;playbackSeeking=false;playback?.close();playback=null;playbackRenderer=null;
     importing=false;notifyWrites();updateEditControls();
   });
   el("playback-close").onclick=()=>playbackDialog.close();
   playbackRange.oninput=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
-  el("playback-page").onchange=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value));};
+  el("playback-page").onchange=()=>{stopPlayback();void seekPlayback(Number(playbackRange.value),playbackElapsed);};
+  el("playback-chapters").onchange=()=>{
+    const value=el("playback-chapters").value;if(value===""||!playbackRecording)return;
+    const chapter=playbackRecording.record.chapters[Number(value)];if(!chapter)return;
+    stopPlayback();void seekPlayback(chapterPosition(playbackRecording,chapter.time),chapter.time);el("playback-chapters").value="";
+  };
   el("playback-play").onclick=async()=>{
     if(!playback||playbackSeeking)return;
     if(playbackPlaying){stopPlayback();return;}
@@ -697,6 +708,14 @@ try{
     if((playbackFinished||(!playbackTiming&&session.position>=session.packets.length))&&!await seekPlayback(playbackBaseline))return;
     if(session!==playback||(!playbackTiming&&!session.packets.length))return;
     playbackPlaying=true;el("playback-play").textContent="Пауза";playbackStep();
+  };
+  el("recording-chapter").onclick=async()=>{
+    if(pageBusy()||!recordingActive||boardId||connection.wanted)return;
+    const name=prompt("Название главы","Новая глава");if(name===null)return;
+    importing=true;updateEditControls();
+    try{await addRecordingChapter(db,name);report("Глава сохранена");}
+    catch(error){report("Глава: "+error.message);}
+    finally{importing=false;notifyWrites();updateEditControls();}
   };
   el("recording-toggle").onclick=async()=>{
     if(pageBusy()||boardId||connection.wanted)return;
