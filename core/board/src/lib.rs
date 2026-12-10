@@ -17,13 +17,13 @@ pub mod recognition;
 #[cfg(not(target_arch = "wasm32"))]
 mod reconcile;
 pub mod resource;
-pub mod text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sync;
+pub mod text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
 
@@ -83,24 +83,34 @@ impl Board {
     }
 
     pub fn text_winner(&self, object: u128) -> Option<&text::TextEdit> {
-        self.text_winners.get(&object).and_then(|id| self.text_operations.get(id))
+        self.text_winners
+            .get(&object)
+            .and_then(|id| self.text_operations.get(id))
     }
 
     pub fn visible_text(&self) -> impl Iterator<Item = &text::TextEdit> {
-        self.text_winners.values().filter_map(|id| self.text_operations.get(id)).filter(|edit| {
-            edit.visible && self.active_page.is_none_or(|page| page == edit.page)
-        })
+        self.text_winners
+            .values()
+            .filter_map(|id| self.text_operations.get(id))
+            .filter(|edit| edit.visible && self.active_page.is_none_or(|page| page == edit.page))
     }
 
     pub fn validate_text(&self, edit: &text::TextEdit) -> Result<Outcome, ApplyError> {
         if !edit.valid() {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.strokes.contains_key(&edit.id) || self.edits.contains_key(&edit.id) || self.pages.operation(edit.id).is_some() {
+        if self.strokes.contains_key(&edit.id)
+            || self.edits.contains_key(&edit.id)
+            || self.pages.operation(edit.id).is_some()
+        {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(old) = self.text_operations.get(&edit.id) {
-            return if old == edit { Ok(Outcome::Duplicate) } else { Err(ApplyError::ConflictingId) };
+            return if old == edit {
+                Ok(Outcome::Duplicate)
+            } else {
+                Err(ApplyError::ConflictingId)
+            };
         }
         if self.text_operations.len() >= text::MAX_TEXT_OPERATIONS {
             return Err(ApplyError::Capacity);
@@ -111,7 +121,11 @@ impl Board {
     pub fn apply_text(&mut self, edit: text::TextEdit) -> Result<Outcome, ApplyError> {
         let outcome = self.validate_text(&edit)?;
         if outcome == Outcome::Applied {
-            let replace = self.text_winners.get(&edit.object).and_then(|id| self.text_operations.get(id)).is_none_or(|old| (old.clock, old.id) < (edit.clock, edit.id));
+            let replace = self
+                .text_winners
+                .get(&edit.object)
+                .and_then(|id| self.text_operations.get(id))
+                .is_none_or(|old| (old.clock, old.id) < (edit.clock, edit.id));
             if replace {
                 self.text_winners.insert(edit.object, edit.id);
             }
@@ -126,7 +140,10 @@ impl Board {
     }
 
     pub fn validate_page(&self, edit: &pages::PageEdit) -> Result<Outcome, ApplyError> {
-        if self.text_operations.contains_key(&edit.id) || self.strokes.contains_key(&edit.id) || self.edits.contains_key(&edit.id) {
+        if self.text_operations.contains_key(&edit.id)
+            || self.strokes.contains_key(&edit.id)
+            || self.edits.contains_key(&edit.id)
+        {
             return Err(ApplyError::ConflictingId);
         }
         self.pages.validate(edit)
@@ -196,7 +213,10 @@ impl Board {
         {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.text_operations.contains_key(&stroke.id) || self.edits.contains_key(&stroke.id) || self.pages.operation(stroke.id).is_some() {
+        if self.text_operations.contains_key(&stroke.id)
+            || self.edits.contains_key(&stroke.id)
+            || self.pages.operation(stroke.id).is_some()
+        {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.strokes.get(&stroke.id) {
@@ -267,7 +287,10 @@ impl Board {
         if !op.valid() {
             return Err(ApplyError::InvalidStroke);
         }
-        if self.text_operations.contains_key(&op.id) || self.strokes.contains_key(&op.id) || self.pages.operation(op.id).is_some() {
+        if self.text_operations.contains_key(&op.id)
+            || self.strokes.contains_key(&op.id)
+            || self.pages.operation(op.id).is_some()
+        {
             return Err(ApplyError::ConflictingId);
         }
         if let Some(previous) = self.edits.get(&op.id) {

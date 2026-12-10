@@ -43,7 +43,10 @@ impl SyncSession {
             return Err(SyncError::Backpressure);
         }
         let message = if let Some(edit) = board.board().text_operation(id) {
-            Message::Text { room: self.room, edit: edit.clone() }
+            Message::Text {
+                room: self.room,
+                edit: edit.clone(),
+            }
         } else if let Some(edit) = board.board().pages().operation(id) {
             Message::Page {
                 room: self.room,
@@ -106,11 +109,19 @@ impl SyncSession {
     ) -> Result<Option<Vec<u8>>, SyncError> {
         match message {
             Message::Text { room, edit } => {
-                if room != self.room { return Err(SyncError::WrongRoom); }
-                if !self.peer_can_write { return Err(SyncError::ReadOnly); }
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.peer_can_write {
+                    return Err(SyncError::ReadOnly);
+                }
                 let stroke_id = edit.id;
                 board.commit_text(edit).map_err(SyncError::Journal)?;
-                Ok(Some(Message::DurableAck { room, stroke_id }.encode().map_err(SyncError::Codec)?))
+                Ok(Some(
+                    Message::DurableAck { room, stroke_id }
+                        .encode()
+                        .map_err(SyncError::Codec)?,
+                ))
             }
             Message::PageStroke { room, page, stroke } => {
                 if room != self.room {

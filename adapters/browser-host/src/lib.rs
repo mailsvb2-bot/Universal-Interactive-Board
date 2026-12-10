@@ -466,7 +466,7 @@ impl Gateway {
                                 | Message::Edit { .. }
                                 | Message::Page { .. }
                                 | Message::Text { .. }
-                    | Message::PageStroke { .. } => {
+                                | Message::PageStroke { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }
                                 Message::DurableAck { .. } => {}

@@ -307,7 +307,11 @@ pub extern "C" fn restore() -> i32 {
         }
         let message = Message::decode(&state.buffer);
         if let Ok(Message::Text { room: 1, edit }) = message {
-            return if state.board.apply_text(edit).is_ok() { 0 } else { -1 };
+            return if state.board.apply_text(edit).is_ok() {
+                0
+            } else {
+                -1
+            };
         }
         if let Ok(Message::Page { room: 1, edit }) = message {
             return if state.board.apply_page(edit).is_ok() {
@@ -386,7 +390,11 @@ pub extern "C" fn render_stroke(index: u32) -> i32 {
 pub extern "C" fn validate_packet() -> i32 {
     STATE.with_borrow(|state| {
         if let Ok(Message::Text { room: 1, edit }) = Message::decode(&state.buffer) {
-            return if state.board.validate_text(&edit).is_ok() { 0 } else { -1 };
+            return if state.board.validate_text(&edit).is_ok() {
+                0
+            } else {
+                -1
+            };
         }
         if let Ok(Message::Page { room: 1, edit }) = Message::decode(&state.buffer) {
             return if state.board.validate_page(&edit).is_ok() {
@@ -1334,8 +1342,12 @@ pub extern "C" fn prepare_text() -> i32 {
         let Ok(Message::Text { room: 1, mut edit }) = Message::decode(&state.buffer) else {
             return -1;
         };
-        if state.staged.is_some() || state.staged_edit.is_some() || !state.staged_eraser.is_empty()
-            || state.input.preview().is_some() || edit.page != state.page.max(FIRST_PAGE) {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+            || edit.page != state.page.max(FIRST_PAGE)
+        {
             return -1;
         }
         let Some(clock) = state.board.max_edit_clock().checked_add(1) else {

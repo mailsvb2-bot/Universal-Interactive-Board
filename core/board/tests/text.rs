@@ -12,8 +12,19 @@ fn unicode_text_roundtrip_and_convergence() {
         size: 24.,
         text: "Привет\n你好\nمرحبا".into(),
     };
-    let packet = Message::Text { room: 1, edit: a.clone() }.encode().unwrap();
-    assert_eq!(Message::decode(&packet).unwrap(), Message::Text { room: 1, edit: a.clone() });
+    let packet = Message::Text {
+        room: 1,
+        edit: a.clone(),
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(
+        Message::decode(&packet).unwrap(),
+        Message::Text {
+            room: 1,
+            edit: a.clone()
+        }
+    );
     let mut b = a.clone();
     b.id = 2;
     b.clock = 2;
@@ -24,7 +35,10 @@ fn unicode_text_roundtrip_and_convergence() {
     left.apply_text(b.clone()).unwrap();
     right.apply_text(b.clone()).unwrap();
     right.apply_text(a.clone()).unwrap();
-    assert_eq!(left.visible_text().collect::<Vec<_>>(), right.visible_text().collect::<Vec<_>>());
+    assert_eq!(
+        left.visible_text().collect::<Vec<_>>(),
+        right.visible_text().collect::<Vec<_>>()
+    );
     assert_eq!(left.visible_text().next(), Some(&b));
     assert_eq!(left.apply_text(a).unwrap(), Outcome::Duplicate);
 }

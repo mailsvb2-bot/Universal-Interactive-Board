@@ -17,7 +17,10 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
-    Text { room: u128, edit: crate::text::TextEdit },
+    Text {
+        room: u128,
+        edit: crate::text::TextEdit,
+    },
     PageBegin {
         room: u128,
         page: u128,
@@ -143,7 +146,10 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
-            10 => Ok(Self::Text { room, edit: crate::text::decode(payload)? }),
+            10 => Ok(Self::Text {
+                room,
+                edit: crate::text::decode(payload)?,
+            }),
             8 | 9 if payload.len() >= HEADER + 32 => {
                 let split = payload.len() - 16;
                 let page = u128::from_le_bytes(payload[split..].try_into().unwrap());

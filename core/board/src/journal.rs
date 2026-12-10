@@ -96,7 +96,8 @@ impl JournaledBoard {
                     return Err(JournalError::InvalidRecord);
                 }
                 if payload.len() == crate::text::RECORD_SIZE {
-                    let edit = crate::text::decode(&payload).map_err(|_| JournalError::InvalidRecord)?;
+                    let edit =
+                        crate::text::decode(&payload).map_err(|_| JournalError::InvalidRecord)?;
                     let id = edit.id;
                     if board.apply_text(edit).map_err(JournalError::Document)? == Outcome::Applied {
                         operations.push((id, 18 + crate::text::RECORD_SIZE));
@@ -265,11 +266,23 @@ impl JournaledBoard {
     }
 
     pub fn commit_text(&mut self, edit: crate::text::TextEdit) -> Result<Outcome, JournalError> {
-        if self.poisoned { return Err(JournalError::Poisoned); }
-        if self.board.validate_text(&edit).map_err(JournalError::Document)? == Outcome::Duplicate { return Ok(Outcome::Duplicate); }
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        if self
+            .board
+            .validate_text(&edit)
+            .map_err(JournalError::Document)?
+            == Outcome::Duplicate
+        {
+            return Ok(Outcome::Duplicate);
+        }
         self.append_record(&crate::text::encode(&edit).map_err(|_| JournalError::InvalidRecord)?)?;
         let id = edit.id;
-        let outcome = self.board.apply_text(edit).map_err(JournalError::Document)?;
+        let outcome = self
+            .board
+            .apply_text(edit)
+            .map_err(JournalError::Document)?;
         self.operations.push((id, 18 + crate::text::RECORD_SIZE));
         Ok(outcome)
     }
