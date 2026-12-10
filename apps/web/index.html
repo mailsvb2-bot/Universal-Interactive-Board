@@ -33,11 +33,18 @@
 <label>Масштаб <select id="zoom"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="5">5×</option><option value="10">10×</option></select></label>
 <label><input type="checkbox" id="low"> Экономия энергии</label>
 <button id="delete-selected" type="button" disabled>Удалить выделенное</button><button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button>
-<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
+<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
 
 <label id="pair-manual">Приглашение <input id="pair" autocomplete="off" type="password"></label><button id="connect">Подключить</button><button id="disconnect">Отключить</button><details id="device-management" hidden><summary>Устройства</summary><p id="participant-count"></p><ul id="participants"></ul><button id="refresh-participants">Обновить список</button></details></div></details></section>
+<dialog id="library-dialog" aria-labelledby="library-title">
+<h2 id="library-title">Мои доски</h2>
+<p id="library-status" role="status"></p>
+<label><input id="library-archived" type="checkbox"> Архив</label>
+<label>Документ <select id="library-list" size="6"></select></label>
+<div class="library-actions"><button id="library-select" type="button">Открыть</button><button id="library-new" type="button">Новая доска</button><button id="library-copy" type="button">Копировать текущую</button><button id="library-rename" type="button">Переименовать</button><button id="library-archive" type="button">В архив</button><button id="library-close" type="button">Закрыть</button></div>
+</dialog>
 <dialog id="pair-dialog" aria-labelledby="pair-title">
 <h2 id="pair-title">Подключение устройства</h2>
 <p>Отсканируйте код камерой телефона.</p>
