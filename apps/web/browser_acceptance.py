@@ -224,7 +224,38 @@ def run():
                         lesson_file=d/"lesson.uibr"
                         downloaded.value.save_as(lesson_file)
                         assert lesson_file.stat().st_size>40
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        recording_page.locator("#recordings-edit").click()
+                        expect(recording_page.locator("#montage-dialog")).to_be_visible()
+                        recording_page.locator("#montage-name").fill("Edited lesson")
+                        recording_page.locator("#montage-add").click()
+                        expect(recording_page.locator("#montage-status")).to_contain_text("После монтажа: 0.000 сек.")
+                        with recording_page.expect_download() as edited:
+                            recording_page.locator("#montage-export").click()
+                        edited_file=d/"edited.uibr"
+                        edited.value.save_as(edited_file)
+                        recording_page.locator("#montage-preview").click()
+                        expect(recording_page.locator("#playback-status")).to_have_text("21 / 23 операций")
+                        recording_page.locator("#playback-play").click()
+                        expect(recording_page.locator("#playback-status")).to_have_text("23 / 23 операций")
+                        recording_page.locator("#playback-close").click()
+                        assert journal(recording_page)==recorded
+                        recording_page.locator("#recordings-open").click()
+                        recording_page.locator("#recordings-list").select_option(index=0)
+                        with recording_page.expect_download() as unchanged:
+                            recording_page.locator("#recordings-export").click()
+                        original_again=d/"original-again.uibr"
+                        unchanged.value.save_as(original_again)
+                        assert original_again.read_bytes()==lesson_file.read_bytes()
                         pc.locator(".advanced > summary").click()
+                        pc.locator("#recording-import").set_input_files(edited_file)
+                        expect(pc.locator("#playback-description")).to_contain_text("Edited lesson")
+                        expect(pc.locator("#playback-status")).to_have_text("21 / 23 операций")
+                        pc.locator("#playback-position").fill("23")
+                        expect(pc.locator("#playback-status")).to_have_text("23 / 23 операций")
+                        pc.locator("#playback-close").click()
+                        expect(pc.locator("#pen-tool")).to_be_enabled()
                         pc.locator("#recording-import").set_input_files(lesson_file)
                         expect(pc.locator("#playback-status")).to_have_text("21 / 23 операций")
                         expect(pc.locator("#playback-chapters")).to_be_visible()
