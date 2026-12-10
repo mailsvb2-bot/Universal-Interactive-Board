@@ -33,7 +33,7 @@
 <label>Масштаб <select id="zoom"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="5">5×</option><option value="10">10×</option></select></label>
 <label><input type="checkbox" id="low"> Экономия энергии</label>
 <button id="delete-selected" type="button" disabled>Удалить выделенное</button><button id="move-left">←</button><button id="move-right">→</button><button id="move-up">↑</button><button id="move-down">↓</button><button id="grow">Увеличить</button><button id="shrink">Уменьшить</button><button id="rotate-left">↶ 15°</button><button id="rotate-right">↷ 15°</button><button id="layer-up">Слой выше</button><button id="layer-down">Слой ниже</button>
-<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export-pdf" type="button">Все страницы PDF</button><button id="recording-toggle" type="button">● Записать занятие</button><button id="recordings-open" type="button">Записи занятий</button><button id="playback-open" type="button">История доски</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
+<button id="page-export-svg" type="button">Страница SVG</button><button id="page-export-png" type="button">Страница PNG</button><button id="document-export-pdf" type="button">Все страницы PDF</button><button id="recording-toggle" type="button">● Записать занятие</button><button id="recordings-open" type="button">Записи занятий</button><label>Открыть запись занятия <input id="recording-import" type="file" accept=".uibr,application/octet-stream"></label><button id="playback-open" type="button">История доски</button><button id="library-open" type="button">Мои доски</button><button id="document-export" type="button">Сохранить документ UIB</button><label>Открыть в пустой локальной доске <input id="document-import" type="file" accept=".uib,application/octet-stream"></label>
 <button id="retry" disabled>Повторить сохранение</button>
 <button id="cancel" disabled>Отменить штрих</button>
 
@@ -41,8 +41,8 @@
 <dialog id="recordings-dialog" aria-labelledby="recordings-title">
 <h2 id="recordings-title">Записи занятий</h2>
 <p>Записи операций этой локальной доски. Камера и микрофон не используются.</p>
-<label>Занятие <select id="recordings-list" size="5"></select></label>
-<div class="library-actions"><button id="recordings-play" type="button">Воспроизвести</button><button id="recordings-close" type="button">Закрыть</button></div>
+<label>Занятие <select id="recordings-list" size="5"></select></label><p id="recordings-status" role="status"></p>
+<div class="library-actions"><button id="recordings-play" type="button">Воспроизвести</button><button id="recordings-export" type="button">Скачать запись</button><button id="recordings-close" type="button">Закрыть</button></div>
 </dialog>
 <dialog id="playback-dialog" aria-labelledby="playback-title">
 <h2 id="playback-title">История доски</h2>
