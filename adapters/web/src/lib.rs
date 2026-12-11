@@ -1422,7 +1422,11 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
                 .map(|line| {
                     line.iter()
                         .map(|group| {
-                            group.iter().map(usize::to_string).collect::<Vec<_>>().join(",")
+                            group
+                                .iter()
+                                .map(usize::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",")
                         })
                         .collect::<Vec<_>>()
                         .join(";")

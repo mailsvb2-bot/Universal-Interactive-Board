@@ -262,9 +262,7 @@ pub fn descriptor(strokes: &[Vec<Point>]) -> Option<[u8; 32]> {
 }
 
 pub fn descriptor_distance(a: &[u8; 32], b: &[u8; 32]) -> f64 {
-    let unpack = |bytes: &[u8; 32]| {
-        std::array::from_fn(|i| bytes[i / 8] & (1 << (i % 8)) != 0)
-    };
+    let unpack = |bytes: &[u8; 32]| std::array::from_fn(|i| bytes[i / 8] & (1 << (i % 8)) != 0);
     distance(&unpack(a), &unpack(b))
 }
 
@@ -324,9 +322,17 @@ pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
         .iter()
         .map(|s| Bounds::from_stroke(s))
         .collect::<Option<_>>()?;
-    let mut heights: Vec<_> = bounds.iter().map(|b| b.height()).filter(|h| *h > 1.).collect();
+    let mut heights: Vec<_> = bounds
+        .iter()
+        .map(|b| b.height())
+        .filter(|h| *h > 1.)
+        .collect();
     heights.sort_by(f64::total_cmp);
-    let height = heights.get(heights.len() / 2).copied().unwrap_or(12.).max(8.);
+    let height = heights
+        .get(heights.len() / 2)
+        .copied()
+        .unwrap_or(12.)
+        .max(8.);
     let mut order: Vec<_> = (0..strokes.len()).collect();
     order.sort_by(|&a, &b| bounds[a].top.total_cmp(&bounds[b].top));
     let mut lines: Vec<(Bounds, Vec<usize>)> = Vec::new();
@@ -347,9 +353,10 @@ pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
         let mut groups: Vec<(Bounds, Vec<usize>)> = Vec::new();
         for i in ids {
             let b = bounds[i];
-            if let Some((previous, group)) = groups.last_mut().filter(|(previous, _)| {
-                b.left <= previous.right + height * 0.08
-            }) {
+            if let Some((previous, group)) = groups
+                .last_mut()
+                .filter(|(previous, _)| b.left <= previous.right + height * 0.08)
+            {
                 *previous = previous.merge(b);
                 group.push(i);
             } else {
