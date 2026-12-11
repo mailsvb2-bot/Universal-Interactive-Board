@@ -330,8 +330,8 @@ fn phrase_cost(previous: &str, text: &str, alphabet: u32) -> f64 {
     }
     // A weak bounded prior, independent of phrase length.
     // Unknown words remain valid; lexical evidence never creates text.
-    let known = context_words(text)
-        .any(|word| words(alphabet).contains(&word.to_uppercase().as_str()));
+    let known =
+        context_words(text).any(|word| words(alphabet).contains(&word.to_uppercase().as_str()));
     (cost - if known { 0.05 } else { 0. }).max(-0.3)
 }
 
