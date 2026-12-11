@@ -447,10 +447,20 @@ def run():
                         n=converge(pc,phone,21)
                         rail=phone.locator(".tools").bounding_box()
                         board=phone.locator("#board").bounding_box()
-                        assert rail["width"]<=110 and board["x"]>=rail["x"]+rail["width"]-2
+                        assert rail["width"]<=56 and board["x"]>=rail["x"]+rail["width"]-2
                         assert board["height"]>=300, board
+                        phone.locator("#mobile-menu").click()
+                        expect(phone.locator("#mobile-menu")).to_have_attribute("aria-expanded","true")
+                        expect(phone.locator("#page-list")).to_be_visible()
+                        expect(phone.locator(".handwriting-tools > summary")).to_be_visible()
+                        assert phone.locator("#board").bounding_box()==board
+                        phone.locator(".handwriting-tools > summary").click()
+                        expect(phone.locator("#handwriting-model")).to_be_visible()
+                        phone.locator("#mobile-menu-close").click()
+                        expect(phone.locator("#tool-drawer")).not_to_be_visible()
+                        assert phone.locator("#board").bounding_box()==board
                         phone.set_viewport_size({"width":844,"height":280})
-                        for tool in ["pen-tool","marker-tool","segment-mode","select-mode"]:
+                        for tool in ["mobile-menu","pen-tool","marker-tool","segment-mode","select-mode"]:
                             box=phone.locator("#"+tool).bounding_box()
                             assert box and box["y"]>=0 and box["y"]+box["height"]<=280, (tool,box)
                             expect(phone.locator("#"+tool)).to_be_in_viewport(ratio=1)
@@ -470,6 +480,9 @@ def run():
                         pc.locator("#undo-edit").click();n=converge(pc,phone,n+1)
                         phone.set_viewport_size({"width":390,"height":844})
                         expect(phone.locator("body")).to_have_class(__import__("re").compile("forced-landscape"))
+                        phone.locator("#mobile-menu").click()
+                        expect(phone.locator("#tool-drawer")).to_be_visible()
+                        phone.locator("#mobile-menu-close").click()
                         phone.locator("#pen-tool").click()
                         stroke(phone,.45,.35,.55,.65,touch=True);n=converge(pc,phone,n+1)
                         phone.reload()

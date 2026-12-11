@@ -41,8 +41,28 @@ try{
   const mobilePortrait=matchMedia("(pointer: coarse) and (orientation: portrait)");
   const syncOrientation=()=>{document.body.classList.toggle("forced-landscape",mobilePortrait.matches);};
   syncOrientation();
-  const pageTools=document.querySelector(".page-tools"),advanced=document.querySelector(".advanced");
-  const placePageTools=()=>{if(touchBoard.matches)advanced.before(pageTools);else canvas.parentElement.before(pageTools);};
+  const pageTools=document.querySelector(".page-tools"),advanced=document.querySelector(".advanced"),drawer=el("tool-drawer"),handwritingTools=document.querySelector(".handwriting-tools");
+  const setMenu=open=>{
+    document.body.classList.toggle("menu-open",Boolean(open&&touchBoard.matches));
+    el("mobile-menu").setAttribute("aria-expanded",String(Boolean(open&&touchBoard.matches)));
+  };
+  const placePageTools=()=>{
+    setMenu(false);
+    if(touchBoard.matches){advanced.before(pageTools);handwritingTools.open=false;}
+    else{canvas.parentElement.before(pageTools);handwritingTools.open=true;}
+  };
+  el("mobile-menu").onclick=()=>setMenu(!document.body.classList.contains("menu-open"));
+  el("mobile-menu-close").onclick=()=>{setMenu(false);el("mobile-menu").focus();};
+  document.addEventListener("keydown",event=>{if(event.key==="Escape"&&document.body.classList.contains("menu-open")&&!document.querySelector("dialog[open]")){setMenu(false);el("mobile-menu").focus();}});
+  // Dismiss on outside press without converting that press into a stroke.
+  document.addEventListener("pointerdown",event=>{
+    if(!document.body.classList.contains("menu-open")||drawer.contains(event.target)||el("mobile-menu").contains(event.target))return;
+    if(canvas.parentElement.contains(event.target)){event.preventDefault();event.stopImmediatePropagation();}
+    setMenu(false);
+  },true);
+  drawer.addEventListener("click",event=>{
+    if(["handwriting-start","text-new","text-edit","pair-create","fit-board","draw-mode"].includes(event.target.closest("button")?.id))setMenu(false);
+  });
   placePageTools();
   touchBoard.addEventListener("change",()=>{document.body.classList.toggle("touch-board",touchBoard.matches);placePageTools();});
   let initialSync=Boolean(boardId&&!boardOwner&&(fragment||autoReconnect));
