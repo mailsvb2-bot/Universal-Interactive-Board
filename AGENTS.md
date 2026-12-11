@@ -6,3 +6,5 @@ Rust is the canonical core language; Rust + Tauri 2 + TypeScript is the target s
 
 ## Mandatory preflight
 Use the exact toolchain in rust-toolchain.toml; never override it with floating stable. Before publishing, run cargo fmt --all -- --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace, and for browser changes the WASM clippy/build and Node WASM tests from CI. Record actual results; do not claim cross-platform or device acceptance from local checks. Toolchain upgrades must update the pin and pass the same gates.
+
+Run `python tools/preflight.py all` on the isolated Linux development environment before publishing browser changes (`native` for core-only changes). This reads the actual CI workflow commands instead of duplicating the gate inventory. `--list` is inspection only, never evidence of a pass. If the execution environment cannot run the preflight, do not claim it passed; obtain a green candidate CI run before promotion. Never install development tools or clone the repository on a production server to satisfy preflight.
