@@ -72,3 +72,50 @@ export class LocalHandwritingModel{
   }
   async release(){await this.session.release();}
 }
+
+
+// Single selected provider per recognition operation. Unavailable providers
+// cannot silently fall back. The lease pins the selection during inference.
+export class HandwritingProviders {
+  #providers=new Map();
+  #selected;
+  #busy=false;
+  constructor(providers,initial){
+    for(const provider of providers)this.register(provider);
+    this.select(initial);
+  }
+  register(provider){
+    if(!provider||typeof provider.id!=="string"||!provider.id||this.#providers.has(provider.id)||typeof provider.recognize!=="function"||typeof provider.ready!=="function")throw Error("Некорректный поставщик распознавания");
+    if(this.#busy)throw Error("Распознавание выполняется");
+    this.#providers.set(provider.id,provider);
+  }
+  get selected(){return this.#selected;}
+  get busy(){return this.#busy;}
+  list(){return Array.from(this.#providers.values(),p=>({id:p.id,label:p.label,ready:p.ready(),reason:p.reason??""}));}
+  select(id){
+    if(this.#busy)throw Error("Распознавание выполняется");
+    const provider=this.#providers.get(id);
+    if(!provider?.ready())throw Error(provider?.reason??"Модель недоступна");
+    this.#selected=id;
+    return id;
+  }
+  cycle(){
+    const available=this.list().filter(p=>p.ready);
+    const index=available.findIndex(p=>p.id===this.#selected);
+    if(!available.length)throw Error("Нет доступных моделей");
+    return this.select(available[(index+1)%available.length].id);
+  }
+  async run(operation){
+    if(this.#busy)throw Error("Распознавание выполняется");
+    const provider=this.#providers.get(this.#selected);
+    if(!provider?.ready())throw Error("Модель недоступна");
+    this.#busy=true;
+    try{
+      return await operation(async(strokes,alphabet)=>{
+        const result=await provider.recognize(strokes,alphabet);
+        if(!Array.isArray(result))throw Error("Некорректный ответ модели");
+        return result.filter(c=>typeof c.label==="string"&&c.label.length>0&&new TextEncoder().encode(c.label).length<=64&&!/[\t\r\n;]/u.test(c.label)&&Number.isFinite(c.score)).slice(0,3);
+      },provider.id);
+    }finally{this.#busy=false;}
+  }
+}
