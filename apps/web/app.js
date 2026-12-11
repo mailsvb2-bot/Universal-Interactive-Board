@@ -514,14 +514,32 @@ try{
       }while(group&&history[direction].at(-1)?.group===group);
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
   }
-  async function commitText(value,transition=null){
+  async function commitText(value,transition=null,source=null){
     if(editingBlocked()||saving||importing||active!==null||erasing||drag||(!transition&&replayingHistory))return false;
     saving=true;updateEditControls();
     try{
       const before=bridge.textWinner(value.object);
       const packet=bridge.prepareText(value),after=decodeText(packet),operation=after.operation;
-      let next;
-      if(transition){
+      let next,hidden=[];
+      if(source&&!transition){
+        if(source.page!==currentPage||source.ink.length>512)throw new Error("Исходная рукопись недоступна");
+        const group=crypto.randomUUID();
+        const entries=source.ink.map(({target,fragments,state})=>{
+          const current=bridge.objectState(target);
+          if(!current?.visible||JSON.stringify(current)!==JSON.stringify(state)||inkFingerprint(target)!==fragments)throw new Error("Рукопись изменена; повторите распознавание");
+          const predecessors=[];
+          for(let i=history.undo.length-1;i>=0;i--){
+            const prev=history.undo[i];
+            if(prev.kind==="text"||!(prev.mask&1)||keyText(prev.target)!==keyText(target))continue;
+            if(bridge.ownedFields(target,prev.operation,1,0)){predecessors.push({operation:prev.operation,mask:1});break;}
+          }
+          return {target,before:current,after:{...current,visible:false},mask:1,segment:0,predecessors,group,page:currentPage};
+        });
+        hidden=bridge.prepareHide(entries.map(e=>e.target));
+        entries.forEach((entry,i)=>entry.operation=opId(hidden[i]));
+        entries.push({kind:"text",before:{...after,visible:false},after,operation,predecessor:null,group,page:currentPage});
+        next={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+      }else if(transition){
         const {direction,item}=transition;
         const remaining=history[direction].slice(0,-1);
         // Restore ownership of the preceding local edit only when it was the actual predecessor.
@@ -532,13 +550,20 @@ try{
       }else{
         next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
       }
-      const merged=mergeHistory(next);await persist(db,packet,merged);bridge.restore(packet);recordPacket(packet);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
-    }catch(error){report("Текст: "+error.message);return false;}
+      const merged=mergeHistory(next);await persistBatch(db,[...hidden,packet],merged);if(hidden.length)bridge.confirmEraser();bridge.restore(packet);for(const p of [...hidden,packet])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+    }catch(error){bridge.cancelEraser();report("Текст: "+error.message);return false;}
     finally{saving=false;notifyWrites();updateEditControls();}
   }
   const keyText=value=>value?Array.from(new Uint8Array(value)).join(","):"";
   let textDraft=null;
-  let handwriting=null;
+  let handwriting=null,handwritingSource=null;
+  // Exact projected fragment fingerprint detects segment erasures and transforms
+  // between recognition and confirmation, without persisting another ink copy.
+  function inkFingerprint(target){
+    const parts=[];
+    for(let i=0,p;(p=bridge.renderFragment(target,0,0,i));i++)parts.push(keyText(p));
+    return parts.join("|");
+  }
   function handwritingControls(){
     el("handwriting-start").disabled=Boolean(handwriting)||pageBusy()||editingBlocked();
     for(const id of ["handwriting-next","handwriting-space","handwriting-line","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||pageBusy()||editingBlocked();
@@ -554,13 +579,16 @@ try{
       strokes.push(points);
     }
     const candidates=bridge.recognizeDigit(strokes,Number(el("handwriting-alphabet").value));
+    const ink=handwriting.pending.map(target=>({target,state:bridge.objectState(target),fragments:inkFingerprint(target)}));
+    if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
+    handwriting.ink.push(...ink);
     handwriting.groups.push(candidates[0]??"?");handwriting.pending=[];
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
   }
   el("handwriting-start").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting)return;
-    handwriting={page:currentPage,pending:[],groups:[]};
+    handwriting={page:currentPage,pending:[],groups:[],ink:[]};
     el("pen-tool").click();
     report("Напишите один символ, затем нажмите «Следующий символ»");handwritingControls();
   };
@@ -579,22 +607,27 @@ try{
       handwritingGroup();
       if(!handwriting.groups.length)return;
       const proposal=handwriting.groups.join("");
-      handwriting=null;handwritingControls();
+      const source=handwriting;handwriting=null;handwritingControls();
       el("text-new").click();
       if(textDraft&&el("text-dialog").open){
+        handwritingSource=source;
+        el("handwriting-replace-label").hidden=false;
+        el("handwriting-replace").checked=true;
         el("text-content").value=proposal;
-        report("Проверьте результат и сохраните текст. Исходная рукопись остаётся на доске.");
+        report("Проверьте результат. Замена рукописи обратима через отмену.");
       }
     }catch(e){report(e.message);}
   };
   el("text-new").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
     const page=new ArrayBuffer(16),v=new DataView(page),id=BigInt("0x"+currentPage);v.setBigUint64(0,BigInt.asUintN(64,id),true);v.setBigUint64(8,id>>64n,true);
+    handwritingSource=null;el("handwriting-replace-label").hidden=true;
     textDraft={object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,x:40,y:40,size:24,text:""};
     el("text-content").value="";el("text-size").value="24";el("text-x").value="40";el("text-y").value="40";el("text-dialog").showModal();
   };
   el("text-edit").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
+    handwritingSource=null;el("handwriting-replace-label").hidden=true;
     const values=[...bridge.textPackets()].map(decodeText),list=el("text-list");
     list.replaceChildren(...values.map((t,i)=>{const o=document.createElement("option");o.value=String(i);o.textContent=t.text.slice(0,80);return o;}));
     if(!values.length){report("На листе нет текста");return;}
@@ -606,10 +639,11 @@ try{
     const current=bridge.textWinner(textDraft.object);
     if(textDraft.operation&&keyText(current?.operation)!==keyText(textDraft.operation)){report("Текст изменён другим участником; откройте его заново");el("text-dialog").close();return;}
     const value={...textDraft,text:el("text-content").value.replace(/\r\n?/g,"\n"),size:Number(el("text-size").value),x:Number(el("text-x").value),y:Number(el("text-y").value)};
-    if(await commitText(value))el("text-dialog").close();
+    if(await commitText(value,null,el("handwriting-replace").checked?handwritingSource:null)){handwritingSource=null;el("text-dialog").close();}
   };
   el("text-delete").onclick=async()=>{if(textDraft?.operation&&keyText(bridge.textWinner(textDraft.object)?.operation)===keyText(textDraft.operation)&&await commitText({...textDraft,visible:false}))el("text-dialog").close();};
   el("text-cancel").onclick=()=>el("text-dialog").close();
+  el("text-dialog").addEventListener("close",()=>{handwritingSource=null;});
   el("text-list-close").onclick=()=>el("text-list-dialog").close();
   async function replayHistoryItem(direction){
     if(saving||importing||active!==null||erasing||drag||editingBlocked())return;

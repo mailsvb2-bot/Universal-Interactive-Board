@@ -491,3 +491,17 @@ test("local alphabet recognition supports explicit Latin and Cyrillic selection"
   assert.equal(b.recognizeDigit(a,2)[0],"А");
   assert.deepEqual(b.recognizeDigit(a,99),[]);
 });
+
+test("selected ink hide reuses canonical visibility batch and leaves other ink untouched",async()=>{
+  const b=await board(),targets=[];
+  for(let i=0;i<2;i++){
+    assert(b.begin(1,20+i*100,20,1,0x112233ff,3,1));
+    b.append(1,[{x:30+i*100,y:50,time:2}]);
+    const p=b.prepare(1,0);b.confirm();targets.push(p.slice(18,34));
+  }
+  assert.equal(b.count(),2);
+  const hidden=b.prepareHide([targets[0]]);
+  assert.equal(hidden.length,1);b.confirmEraser();
+  assert.equal(b.count(),1);assert.equal(b.objectState(targets[0]).visible,false);
+  assert.equal(b.objectState(targets[1]).visible,true);
+});

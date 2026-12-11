@@ -1418,3 +1418,47 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
         state.buffer.len() as i32
     })
 }
+
+#[no_mangle]
+pub extern "C" fn prepare_hide() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let (pairs, rest) = state.buffer.as_chunks::<32>();
+        if !rest.is_empty() || pairs.is_empty() || pairs.len() > 512 {
+            return -1;
+        }
+        let targets: Vec<_> = pairs
+            .iter()
+            .map(|pair| u128::from_le_bytes(pair[..16].try_into().unwrap()))
+            .collect();
+        let ids: Vec<_> = pairs
+            .iter()
+            .map(|pair| u128::from_le_bytes(pair[16..].try_into().unwrap()))
+            .collect();
+        let Ok(edits) = state.board.prepare_hide(&targets, &ids, state.author) else {
+            return -1;
+        };
+        state.buffer.clear();
+        for edit in &edits {
+            let Ok(packet) = (Message::Edit {
+                room: 1,
+                edit: *edit,
+            })
+            .encode() else {
+                return -1;
+            };
+            state
+                .buffer
+                .extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            state.buffer.extend_from_slice(&packet);
+        }
+        state.staged_eraser = edits;
+        state.buffer.len() as i32
+    })
+}

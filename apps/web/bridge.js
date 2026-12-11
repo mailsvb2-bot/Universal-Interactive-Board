@@ -68,6 +68,13 @@ export class BoardBridge {
     const hits=[];if(n){const data=this.read(n),v=new DataView(data);for(let i=0;i<n;i+=20)hits.push({target:data.slice(i,i+16),segment:v.getUint32(i+16,true)});}
     return hits;
   }
+  prepareHide(targets){
+    if(!targets.length||targets.length>512)throw new Error("Недопустимое число штрихов");
+    const bytes=new Uint8Array(targets.length*32);
+    targets.forEach((target,i)=>{bytes.set(new Uint8Array(target),i*32);bytes.set(crypto.getRandomValues(new Uint8Array(16)),i*32+16);});
+    this.write(bytes.buffer);
+    return this.decodeBatch(this.w.prepare_hide(),targets.length);
+  }
   prepareClear(){return this.prepareBatch(this.w.clear_target_count(),()=>this.w.prepare_clear());}
   prepareEraser(count){return this.prepareBatch(count,()=>this.w.prepare_eraser());}
   prepareBatch(count,prepare){
@@ -75,7 +82,10 @@ export class BoardBridge {
     const ids=new Uint8Array(count*16);
     for(let i=0;i<ids.length;i+=65536)crypto.getRandomValues(ids.subarray(i,i+65536));
     this.write(ids.buffer);
-    const data=this.read(prepare()),v=new DataView(data),packets=[];
+    return this.decodeBatch(prepare(),count);
+  }
+  decodeBatch(length,count){
+    const data=this.read(length),v=new DataView(data),packets=[];
     for(let offset=0;offset<data.byteLength;){
       const size=v.getUint32(offset,true);offset+=4;
       if(size<34||offset+size>data.byteLength)throw new Error("Некорректный пакет ластика");
