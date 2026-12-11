@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {inkFeatures,decodeCTC} from "./handwriting-model.js";
+import {inkFeatures,decodeCTC,ctcCandidates} from "./handwriting-model.js";
 
 test("CTC blank separates repeated symbols",()=>{
-  assert.deepEqual(decodeCTC(new Float32Array([0,-3,-3,0,0,-3]),3,["a"]),[{label:"aa",score:0}]);
+  assert.equal(decodeCTC(new Float32Array([0,-3,-3,0,0,-3]),3,["a"])[0].label,"aa");
 });
 test("stroke feature adapter bounds input and marks stroke starts",()=>{
   const data=inkFeatures([[{x:0,y:0},{x:0,y:10}],[{x:2,y:0},{x:2,y:10}]],2);
@@ -106,4 +106,28 @@ test("same descriptor correction supersedes obsolete label",()=>{
   profile.learn([v],"да");profile.learn([{...v,label:"да"}],"мир");
   assert.equal(profile.count(),1);
   assert.equal(profile.suggest(v.feature,2,"word",[])[0].label,"мир");
+});
+
+
+test("CTC sums alignments rather than selecting individual greedy symbols",()=>{
+  // Each frame prefers blank, yet P(a)=.64 exceeds P(empty)=.36.
+  const result=ctcCandidates([.6,.4,.6,.4],2,["a"],0,{format:"probabilities"});
+  assert.equal(result[0].label,"a");
+  assert.ok(Math.abs(result[0].score+Math.log(.64))<1e-10);
+});
+test("CTC prefix beam agrees with exhaustive path probability",()=>{
+  const rows=[[.25,.5,.25],[.5,.25,.25],[.25,.25,.5]];
+  const sums=new Map();
+  for(let a=0;a<3;a++)for(let b=0;b<3;b++)for(let c=0;c<3;c++){
+    const ids=[a,b,c],label=ids.filter((v,i)=>v!==0&&(i===0||v!==ids[i-1])).map(v=>["","a","b"][v]).join("");
+    sums.set(label,(sums.get(label)??0)+rows[0][a]*rows[1][b]*rows[2][c]);
+  }
+  const expected=[...sums].filter(([s])=>s).sort((a,b)=>b[1]-a[1]);
+  const actual=ctcCandidates(rows.flat(),3,["a","b"],0,{format:"probabilities",beamWidth:16});
+  assert.equal(actual[0].label,expected[0][0]);
+  for(const candidate of actual)assert.ok(Math.abs(Math.exp(-candidate.score)-sums.get(candidate.label))<1e-10);
+});
+test("blank-dominant CTC abstains and malformed probabilities fail",()=>{
+  assert.deepEqual(ctcCandidates([.99,.01],1,["a"],0,{format:"probabilities"}),[]);
+  assert.throws(()=>ctcCandidates([1.2,-.2],1,["a"],0,{format:"probabilities"}));
 });

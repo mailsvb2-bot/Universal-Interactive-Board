@@ -314,7 +314,14 @@ def prepare(model_id, revision, dest):
             dictionary.append(" ")
         if out.ndim != 3 or out.shape[-1] != len(dictionary)+1:
             raise ValueError("PP-OCR dictionary/class count mismatch")
-        m.update(input={"name":inp.name,"width":width,"height":height,"mean":[.5]*3,"std":[.5]*3,"order":"bgr","layout":"ctc-pad"},output=output,charset="".join(dictionary),blank=0)
+        if np.all(out>=0) and np.all(out<=1.00001) and np.allclose(out.sum(axis=-1),1,atol=1e-3):
+            ctc_format="probabilities"
+        elif np.allclose(np.exp(out).sum(axis=-1),1,atol=1e-3):
+            ctc_format="log_probs"
+        else:
+            ctc_format="logits"
+        m.update(input={"name":inp.name,"width":width,"height":height,"mean":[.5]*3,"std":[.5]*3,"order":"bgr","layout":"ctc-pad"},output=output,charset="".join(dictionary),blank=0,ctcFormat=ctc_format)
+        print(json.dumps({"ctc_format":ctc_format}),flush=True)
     else:
         config = load_json(download("config.json"))
         prep = load_json(download("preprocessor_config.json"))

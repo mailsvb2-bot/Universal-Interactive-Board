@@ -1,4 +1,4 @@
-import {LocalHandwritingModel} from "./handwriting-model.js";
+import {LocalHandwritingModel,ctcCandidates} from "./handwriting-model.js";
 
 export const MODEL_SPECS=Object.freeze({
   onlinehtr:{label:"OnlineHTR · английский",kind:"ink",alphabet:1},
@@ -53,16 +53,7 @@ export function imageTensor(image,mean,std,order="rgb"){
 }
 
 export function decodeImageCTC(data,steps,charset,blank){
-  const n=charset.length+1;
-  if(!Number.isInteger(steps)||steps<1||steps>4096||data.length!==steps*n||!Number.isInteger(blank)||blank<0||blank>=n)throw Error("Некорректный CTC выход");
-  let text="",prev=blank;
-  for(let i=0;i<steps;i++){
-    let best=0;
-    for(let j=0;j<n;j++){if(!Number.isFinite(data[i*n+j]))throw Error("Некорректный CTC выход");if(data[i*n+j]>data[i*n+best])best=j;}
-    if(best!==blank&&best!==prev)text+=charset[best-(best>blank?1:0)];
-    prev=best;
-  }
-  return text;
+  return ctcCandidates(data,steps,charset,blank)[0]?.label??"";
 }
 
 export async function decodeAutoregressive(step,decode,start,eos,maxTokens=MAX_TOKENS){
@@ -167,7 +158,7 @@ export class ModelPacks{
             outputs=await first.run({[input.name]:pixels});
             const out=outputs[c.output];
             if(!out||out.dims.length!==3||out.dims[0]!==1||out.dims[2]!==charset.length+1)throw Error("Размерность CTC не совпадает");
-            return proposal(decodeImageCTC(out.data,out.dims[1],charset,c.blank));
+            return ctcCandidates(out.data,out.dims[1],charset,c.blank,{format:c.ctcFormat??"probabilities"}).map(c=>({...c,label:c.label.trim()})).filter(c=>c.label);
           }finally{pixels.dispose();for(const out of Object.values(outputs??{}))out.dispose();}
         }};
       }

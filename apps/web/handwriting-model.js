@@ -34,21 +34,63 @@ export function inkFeatures(strokes,pointsPerUnit){
   return new Float32Array(rows);
 }
 
-export function decodeCTC(logits,steps,charset){
-  const classes=charset.length+1,blank=classes-1;
-  if(!Number.isInteger(steps)||steps<1||steps>MAX_STEPS||logits.length!==steps*classes)throw Error("Некорректный выход модели");
-  let previous=blank,text="",cost=0;
+// One probabilistic CTC decoder for both ink and image providers.
+// Prefix state distinguishes paths ending in blank and in a symbol.
+function logAdd(a,b){
+  if(a===-Infinity)return b;
+  if(b===-Infinity)return a;
+  const hi=Math.max(a,b);
+  return hi+Math.log1p(Math.exp(Math.min(a,b)-hi));
+}
+export function ctcCandidates(data,steps,charset,blank,{format="logits",beamWidth=8,topK=8}={}){
+  const n=charset.length+1;
+  if(!Number.isInteger(steps)||steps<1||steps>MAX_STEPS||data.length!==steps*n||!Number.isInteger(blank)||blank<0||blank>=n||!Number.isInteger(beamWidth)||beamWidth<1||beamWidth>16||!Number.isInteger(topK)||topK<1||topK>16||!["logits","probabilities","log_probs"].includes(format)||n>4097)throw Error("Некорректный CTC выход");
+  let beam=[{ids:[],pb:0,pn:-Infinity}];
   for(let t=0;t<steps;t++){
-    let best=0;
-    for(let c=0;c<classes;c++){
-      const v=logits[t*classes+c];
-      if(!Number.isFinite(v))throw Error("Некорректные вероятности модели");
-      if(v>logits[t*classes+best])best=c;
+    const row=data.subarray?data.subarray(t*n,(t+1)*n):data.slice(t*n,(t+1)*n);
+    let max=-Infinity,sum=0;
+    for(const v of row){
+      if(!Number.isFinite(v)||(format==="probabilities"&&(v<0||v>1.00001)))throw Error("Некорректные вероятности CTC");
+      max=Math.max(max,v);if(format==="probabilities")sum+=v;
     }
-    if(best!==blank&&best!==previous){text+=charset[best];cost-=logits[t*classes+best];}
-    previous=best;
+    if(format==="probabilities"&&!(sum>0))throw Error("Пустое распределение CTC");
+    if(format!=="probabilities")for(const v of row)sum+=Math.exp(v-max);
+    const logp=i=>format==="probabilities"?(row[i]===0?-Infinity:Math.log(row[i]/sum)):row[i]-max-Math.log(sum);
+    const symbols=[];
+    for(let i=0;i<n;i++){
+      if(i===blank)continue;
+      if(symbols.length<topK||row[i]>row[symbols.at(-1)]){
+        symbols.push(i);symbols.sort((a,b)=>row[b]-row[a]||a-b);if(symbols.length>topK)symbols.pop();
+      }
+    }
+    const next=new Map();
+    function add(ids,pb,pn){
+      const key=ids.join(",");
+      let v=next.get(key);
+      if(!v){v={ids,pb:-Infinity,pn:-Infinity};next.set(key,v);}
+      v.pb=logAdd(v.pb,pb);v.pn=logAdd(v.pn,pn);
+    }
+    for(const p of beam){
+      const total=logAdd(p.pb,p.pn),last=p.ids.at(-1);
+      add(p.ids,total+logp(blank),-Infinity);
+      // Always retain the last symbol even if it is outside the top-K.
+      for(const c of last!==undefined&&!symbols.includes(last)?[...symbols,last]:symbols){
+        const lp=logp(c);
+        if(lp===-Infinity)continue;
+        if(c===last){
+          add(p.ids,-Infinity,p.pn+lp);
+          if(p.ids.length<64)add([...p.ids,c],-Infinity,p.pb+lp);
+        }else if(p.ids.length<64)add([...p.ids,c],-Infinity,total+lp);
+      }
+    }
+    beam=[...next.values()].filter(p=>logAdd(p.pb,p.pn)>-Infinity).sort((a,b)=>logAdd(b.pb,b.pn)-logAdd(a.pb,a.pn)).slice(0,beamWidth);
   }
-  return text&&Array.from(text).length<=64?[{label:text,score:Math.max(0,cost/Array.from(text).length)}]:[];
+  // An empty best path means abstention, not automatic invention of text.
+  if(!beam[0]?.ids.length)return [];
+  return beam.filter(p=>p.ids.length).slice(0,3).map(p=>({label:p.ids.map(i=>charset[i-(i>blank?1:0)]).join(""),score:Math.max(0,-logAdd(p.pb,p.pn))}));
+}
+export function decodeCTC(logits,steps,charset){
+  return ctcCandidates(logits,steps,charset,charset.length,{format:"log_probs"});
 }
 
 export class LocalHandwritingModel{
@@ -65,10 +107,14 @@ export class LocalHandwritingModel{
   }
   async recognize(strokes){
     const data=inkFeatures(strokes,this.config.pointsPerUnit);
-    const output=await this.session.run({ink:new this.ort.Tensor("float32",data,[data.length/3,1,3])});
-    const result=output.log_probs;
-    if(!result||result.dims.length!==3||result.dims[1]!==1||result.dims[2]!==this.config.charset.length+1)throw Error("Несовместимая размерность модели");
-    return decodeCTC(result.data,result.dims[0],this.config.charset);
+    const ink=new this.ort.Tensor("float32",data,[data.length/3,1,3]);
+    let output;
+    try{
+      output=await this.session.run({ink});
+      const result=output.log_probs;
+      if(!result||result.dims.length!==3||result.dims[1]!==1||result.dims[2]!==this.config.charset.length+1)throw Error("Несовместимая размерность модели");
+      return decodeCTC(result.data,result.dims[0],this.config.charset);
+    }finally{ink.dispose();for(const result of Object.values(output??{}))result.dispose();}
   }
   async release(){await this.session.release();}
 }
