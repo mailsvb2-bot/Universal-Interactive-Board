@@ -78,3 +78,5 @@ Connected handwriting increment: bounded spatial lattice with clipped polyline s
 Trained model preparation: independent local OnlineHTR input/CTC adapter, model selection/provenance notes, writer-disjoint CER/WER evaluator and unit tests wired into preflight. Weights, runtime packaging, feature parity, UI activation and real-corpus evaluation remain unverified and disabled. No accuracy claim.
 
 Provider switching: one registry and one selected provider per asynchronous recognition operation, explicit disabled model entries, no silent fallback. Existing Rust glyph/sequence providers wired to the same context and text confirmation. Trained ONNX providers remain unavailable pending actual runtime/weights and validated preprocessing. CI pending.
+
+Provider-switch CI regression: browser host static allowlist now serves handwriting-model.js. Browser acceptance explicitly checks all release JS assets for status, MIME and exact bytes, and exercises the model-cycle button. No wildcard serving or CSP weakening. CI pending.

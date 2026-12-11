@@ -624,6 +624,7 @@ try{
     const source=handwriting,pending=source.pending.slice();
     const operation=handwritingProviders.run(async(recognize,providerId)=>{
     const strokes=[];
+    const ink=pending.map(target=>({target,state:bridge.objectState(target),fragments:inkFingerprint(target)}));
     for(const target of pending){
       const packet=bridge.renderObject(target);if(!packet)throw new Error("Исходный штрих изменён");
       const v=new DataView(packet),n=v.getUint32(46,true),points=[];
@@ -660,7 +661,7 @@ try{
     }
     const output=outputs.join("\n");
     if(handwriting!==source||source.page!==currentPage||source.pending.length!==pending.length||pending.some((p,i)=>p!==source.pending[i]))throw Error("Рукопись изменилась во время распознавания");
-    const ink=pending.map(target=>({target,state:bridge.objectState(target),fragments:inkFingerprint(target)}));
+    if(ink.some(v=>!v.state?.visible||JSON.stringify(bridge.objectState(v.target))!==JSON.stringify(v.state)||inkFingerprint(v.target)!==v.fragments))throw Error("Исходные штрихи изменены во время распознавания");
     if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
     handwriting.features.push(...features);
     handwriting.ink.push(...ink);
