@@ -476,3 +476,11 @@ test("text layout wraps graphemes and preserves explicit paragraphs",()=>{
   assert.equal(rows.map(r=>r.line).join(""),"ab😀cd你好");
   assert(rows.length>=3);assert.equal(rows[1].y,20+24*1.35);
 });
+
+test("local digit recognition uses canonical WASM and rejects malformed traces",async()=>{
+  const b=await board();
+  const candidates=b.recognizeDigit([[{x:10,y:30},{x:40,y:0},{x:40,y:100}]]);
+  assert.equal(candidates[0],"1");
+  assert.deepEqual(b.recognizeDigit([[{x:1,y:1},{x:1,y:1}]]),[]);
+  assert.throws(()=>b.recognizeDigit([]));
+});

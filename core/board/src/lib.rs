@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 pub mod coordinates;
 pub mod edit;
 pub mod eraser;
+pub mod handwriting;
 pub mod history;
 pub mod ink;
 pub mod input;

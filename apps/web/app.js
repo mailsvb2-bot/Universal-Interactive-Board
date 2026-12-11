@@ -353,7 +353,7 @@ try{
     el("undo-edit").disabled=busy||readonly||!history.undo.length||(history.undo.at(-1).page??"1")!==currentPage;
     el("redo-edit").disabled=busy||readonly||!history.redo.length||(history.redo.at(-1).page??"1")!==currentPage;
     canvas.dataset.mode=editMode==="pan"?"pan":readonly?"viewer":editMode??"draw";
-    updatePageControls();updatePenButtons();
+    updatePageControls();updatePenButtons();handwritingControls();
     el("pan-mode").setAttribute("aria-pressed",String(editMode==="pan"));
     el("draw-mode").setAttribute("aria-pressed",String(editMode===null));
     el("segment-mode").setAttribute("aria-pressed",String(editMode==="segment"));
@@ -385,7 +385,7 @@ try{
   }
   function showPage(id){
     if(pageBusy()||!bridge.selectPage(id))return false;
-    currentPage=id;desiredPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
+    handwriting=null;currentPage=id;desiredPage=id;history=historyForPage(allHistory,id);selected=null;renderer.selection=null;renderer.dragOffset=null;
     renderer.invalidate();renderer.fit();el("zoom").value="1";
     try{sessionStorage.setItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)),id);}catch{}
     el("page-list").value=id;updateEditControls();return true;
@@ -538,6 +538,51 @@ try{
   }
   const keyText=value=>value?Array.from(new Uint8Array(value)).join(","):"";
   let textDraft=null;
+  let handwriting=null;
+  function handwritingControls(){
+    el("handwriting-start").disabled=Boolean(handwriting)||pageBusy()||editingBlocked();
+    for(const id of ["handwriting-next","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||pageBusy()||editingBlocked();
+  }
+  function handwritingGroup(){
+    if(!handwriting||!handwriting.pending.length)return false;
+    const strokes=[];
+    for(const target of handwriting.pending){
+      const packet=bridge.renderObject(target);if(!packet)throw new Error("Исходный штрих изменён");
+      const v=new DataView(packet),n=v.getUint32(46,true),points=[];
+      if(packet.byteLength!==50+n*16)throw new Error("Некорректный штрих");
+      for(let i=0;i<n;i++)points.push({x:v.getFloat64(50+i*16,true),y:v.getFloat64(58+i*16,true)});
+      strokes.push(points);
+    }
+    const candidates=bridge.recognizeDigit(strokes);
+    handwriting.groups.push(candidates[0]??"?");handwriting.pending=[];
+    report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Цифра не распознана · исправьте вручную");
+    return true;
+  }
+  el("handwriting-start").onclick=()=>{
+    if(pageBusy()||editingBlocked()||handwriting)return;
+    handwriting={page:currentPage,pending:[],groups:[]};
+    el("pen-tool").click();
+    report("Напишите одну цифру, затем нажмите «Следующая цифра»");handwritingControls();
+  };
+  el("handwriting-next").onclick=()=>{
+    if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
+    try{handwritingGroup();}catch(e){report(e.message);}
+  };
+  el("handwriting-cancel").onclick=()=>{handwriting=null;handwritingControls();report("Распознавание сброшено; штрихи сохранены");};
+  el("handwriting-finish").onclick=()=>{
+    if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
+    try{
+      handwritingGroup();
+      if(!handwriting.groups.length)return;
+      const proposal=handwriting.groups.join("");
+      handwriting=null;handwritingControls();
+      el("text-new").click();
+      if(textDraft&&el("text-dialog").open){
+        el("text-content").value=proposal;
+        report("Проверьте результат и сохраните текст. Исходная рукопись остаётся на доске.");
+      }
+    }catch(e){report(e.message);}
+  };
   el("text-new").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
     const page=new ArrayBuffer(16),v=new DataView(page),id=BigInt("0x"+currentPage);v.setBigUint64(0,BigInt.asUintN(64,id),true);v.setBigUint64(8,id>>64n,true);
@@ -1187,7 +1232,7 @@ try{
     const device=selected==="auto"?(e.pointerType==="pen"?1:e.pointerType==="mouse"?2:0):Number(selected);
     if(!bridge.configureInput(device,Number(el("tool").value),Number(el("offset-x").value),Number(el("offset-y").value),Number(el("sensitivity").value))){report("Проверьте параметры калибровки");return;}
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
-    active=e.pointerId;recognizeGesture=el("adaptive-geometry").checked&&el("tool").value==="0";invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();updateEditControls();renderer.request();
+    active=e.pointerId;recognizeGesture=!handwriting&&el("adaptive-geometry").checked&&el("tool").value==="0";invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();updateEditControls();renderer.request();
   });
   canvas.addEventListener("pointermove",e=>{
     if(e.pointerId!==active||saving||failed||finishingStroke)return;
@@ -1227,7 +1272,7 @@ try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
       const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
-      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;const recognized=recognizeGesture&&await recognizeCommitted(target);renderer.invalidate();if(renderer.resizePending)resizeBoard();else fitIfIdle();lockedTools();void connection.pump().catch(()=>connection.interrupt());report(recognized?"Фигура распознана · отмена вернёт исходный штрих":boardId?(connection.paired?"Сохранено · отправка":"Сохранено локально · нет связи"):"Сохранено локально");
+      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(handwriting?.page===currentPage&&el("tool").value==="0")handwriting.pending.push(target);const recognized=recognizeGesture&&await recognizeCommitted(target);renderer.invalidate();if(renderer.resizePending)resizeBoard();else fitIfIdle();lockedTools();void connection.pump().catch(()=>connection.interrupt());report(recognized?"Фигура распознана · отмена вернёт исходный штрих":boardId?(connection.paired?"Сохранено · отправка":"Сохранено локально · нет связи"):"Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();updateEditControls();notifyWrites();}
   }

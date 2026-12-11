@@ -1364,3 +1364,57 @@ pub extern "C" fn prepare_text() -> i32 {
         state.buffer.len() as i32
     })
 }
+
+#[no_mangle]
+pub extern "C" fn recognize_digit() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        // Input: count, then point counts and f64 coordinate pairs.
+        let mut data = state.buffer.as_slice();
+        let take_u32 = |data: &mut &[u8]| -> Option<usize> {
+            let (head, tail) = data.split_at_checked(4)?;
+            *data = tail;
+            Some(u32::from_le_bytes(head.try_into().ok()?) as usize)
+        };
+        let Some(count) = take_u32(&mut data) else {
+            return -1;
+        };
+        if !(1..=32).contains(&count) {
+            return -1;
+        }
+        let mut strokes = Vec::new();
+        let mut total = 0;
+        for _ in 0..count {
+            let Some(n) = take_u32(&mut data) else {
+                return -1;
+            };
+            total += n;
+            if n == 0 || total > 8192 {
+                return -1;
+            }
+            let Some((bytes, tail)) = data.split_at_checked(n * 16) else {
+                return -1;
+            };
+            data = tail;
+            strokes.push(
+                bytes
+                    .chunks_exact(16)
+                    .map(|p| Point {
+                        x: f64::from_le_bytes(p[..8].try_into().unwrap()),
+                        y: f64::from_le_bytes(p[8..].try_into().unwrap()),
+                    })
+                    .collect(),
+            );
+        }
+        if !data.is_empty() {
+            return -1;
+        }
+        let result = uib_board::handwriting::recognize_digit(&strokes);
+        state.buffer = result
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+            .into_bytes();
+        state.buffer.len() as i32
+    })
+}
