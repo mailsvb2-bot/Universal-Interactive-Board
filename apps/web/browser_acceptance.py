@@ -86,7 +86,7 @@ def count_local(page, minimum):
     while time.monotonic() < until:
         if len(journal(page)) >= minimum:return
         page.wait_for_timeout(100)
-    raise AssertionError("local gesture was not committed")
+    raise AssertionError(f"local gesture was not committed: expected {minimum}, got {len(journal(page))}; status={page.locator('#status').text_content()}")
 
 def run():
     with tempfile.TemporaryDirectory(prefix="uib-browser-") as work:
@@ -148,6 +148,41 @@ def run():
                         assert len(journal(ink))==7
                         assert all(packet in journal(ink) for packet in initial)
                         ink_ctx.close()
+                        # Automatic handwriting uses real WASM recognition and grouped undo.
+                        smart_ctx=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+                        smart=smart_ctx.new_page()
+                        smart.on("pageerror",lambda error: errors.append(str(error)))
+                        smart.goto(ORIGIN)
+                        expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        smart.locator("#handwriting-alphabet").select_option("0")
+                        smart.locator("#smart-writing").click()
+                        box=smart.locator("#board").bounding_box()
+                        # A single physical unit on both axes preserves the
+                        # glyph geometry regardless of viewport aspect ratio.
+                        def smart_glyph(points, offset=0):
+                            unit=min(box["width"],box["height"])*.012
+                            x=box["x"]+box["width"]*.43+offset
+                            y=box["y"]+box["height"]*.35
+                            smart.mouse.move(x+points[0][0]*unit,y+points[0][1]*unit)
+                            smart.mouse.down()
+                            for px,py in points[1:]:
+                                smart.mouse.move(x+px*unit,y+py*unit,steps=8)
+                            smart.mouse.up()
+                        smart_glyph([(1,3),(4,0),(4,10)])
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1",timeout=15000)
+                        count_local(smart,3)
+                        expect(smart.locator("#text-dialog")).not_to_be_visible()
+                        smart.locator("#undo-edit").click()
+                        count_local(smart,5)
+                        smart.locator("#redo-edit").click()
+                        count_local(smart,7)
+                        smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=100)
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 5",timeout=15000)
+                        count_local(smart,10)
+                        smart.reload()
+                        expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        assert len(journal(smart))==10
+                        smart_ctx.close()
                         # Real native MediaRecorder on Chromium's synthetic microphone.
                         voice_ctx=browser.new_context(ignore_https_errors=True,permissions=["microphone"],viewport={"width":1440,"height":900})
                         voice=voice_ctx.new_page()
