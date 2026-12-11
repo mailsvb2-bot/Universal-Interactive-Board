@@ -58,7 +58,7 @@ export class LocalHandwritingModel{
     if(!modelFile||modelFile.size<1||modelFile.size>MAX_MODEL_BYTES||!configFile||configFile.size>65536)throw Error("Недопустимый комплект модели");
     const config=JSON.parse(await configFile.text()),charset=Array.from(config.charset??"");
     const pointsPerUnit=config.features?.points_per_unit;
-    if(!charset.length||charset.length>256||new Set(charset).size!==charset.length||charset.some(c=>Array.from(c).length!==1||/[\t\n\r;]/u.test(c))||!Number.isFinite(pointsPerUnit)||pointsPerUnit<1||pointsPerUnit>100)throw Error("Несовместимая конфигурация OnlineHTR");
+    if(!charset.length||charset.length>256||new Set(charset).size!==charset.length||charset.some(c=>Array.from(c).length!==1)||!Number.isFinite(pointsPerUnit)||pointsPerUnit<1||pointsPerUnit>100)throw Error("Несовместимая конфигурация OnlineHTR");
     const session=await ort.InferenceSession.create(await modelFile.arrayBuffer(),{executionProviders:["wasm"],graphOptimizationLevel:"all"});
     if(!session.inputNames.includes("ink")||!session.outputNames.includes("log_probs")){await session.release();throw Error("Несовместимая сигнатура модели");}
     return new LocalHandwritingModel(session,ort,{charset,pointsPerUnit});

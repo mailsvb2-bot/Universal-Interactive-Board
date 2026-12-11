@@ -11,7 +11,8 @@ import huggingface_hub as hf
 import numpy as np
 import onnxruntime as ort
 import yaml
-from onnxruntime.quantization import QuantType, quantize_dynamic
+from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer, DefaultWeightOnlyQuantConfig
+import onnx
 
 SOURCES = {
     "onlinehtr": ("PellelNitram/xournalpp-htr-online-htr", "ink"),
@@ -64,6 +65,7 @@ def prepare(model_id, revision, dest):
     if kind == "ink":
         path = put("model", download("model.onnx"))
         config = load_json(put("config", download("config.json")))
+        print(json.dumps({"charset_count":len(config["charset"]),"charset_type":type(config["charset"]).__name__,"features":config.get("features")},ensure_ascii=False),flush=True)
         s = session(path)
         out = s.run(["log_probs"], {"ink": np.zeros((32, 1, 3), np.float32)})[0]
         if out.ndim != 3 or out.shape[1:] != (1, len(config["charset"]) + 1):
@@ -91,17 +93,24 @@ def prepare(model_id, revision, dest):
         generation = {**config, **load_json(download("generation_config.json"))} if model_id=="cyrillic" else config
         with tempfile.TemporaryDirectory(prefix="uib-quantize-") as temporary:
             for role in ("encoder", "decoder"):
-                if model_id=="trocr":
-                    source=download("onnx/"+role+"_model_int8.onnx")
-                else:
-                    source=pathlib.Path(temporary)/(role+".onnx")
-                    quantize_dynamic(str(download(role+"_model.onnx")),str(source),weight_type=QuantType.QInt8,op_types_to_quantize=["MatMul"])
+                source=pathlib.Path(temporary)/(role+".onnx")
+                original=download(("onnx/" if model_id=="trocr" else "")+role+"_model.onnx")
+                # Weight-only int4 preserves floating point convolutions, unlike
+                # upstream TrOCR INT8 ConvInteger, and compresses embeddings too.
+                quantizer=MatMulNBitsQuantizer(
+                    onnx.load(str(original)),
+                    algo_config=DefaultWeightOnlyQuantConfig(
+                        block_size=32, is_symmetric=True, bits=4,
+                        op_types_to_quantize=("MatMul","Gather"),
+                        quant_axes=(("MatMul",0),("Gather",1))))
+                quantizer.process()
+                quantizer.model.save_model_to_file(str(source),use_external_data_format=False)
                 put(role,source,role+".onnx")
             bundle=pathlib.Path(temporary)/"tokenizer-bundle.json"
             bundle.write_text(json.dumps({"tokenizer":load_json(download("tokenizer.json")),"config":load_json(download("tokenizer_config.json"))},ensure_ascii=False),encoding="utf-8")
             put("tokenizer",bundle)
         if total()>LIMIT:
-            raise ValueError("Quantized model exceeds browser package limit")
+            raise ValueError(f"Quantized model exceeds browser package limit: {total()} > {LIMIT} bytes")
         enc,dec=session(dest/"encoder.onnx"),session(dest/"decoder.onnx")
         inp=single(enc.get_inputs())
         if {v.name for v in dec.get_inputs()}!={"input_ids","encoder_hidden_states"}:
