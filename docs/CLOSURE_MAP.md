@@ -80,3 +80,5 @@ Trained model preparation: independent local OnlineHTR input/CTC adapter, model 
 Provider switching: one registry and one selected provider per asynchronous recognition operation, explicit disabled model entries, no silent fallback. Existing Rust glyph/sequence providers wired to the same context and text confirmation. Trained ONNX providers remain unavailable pending actual runtime/weights and validated preprocessing. CI pending.
 
 Provider-switch CI regression: browser host static allowlist now serves handwriting-model.js. Browser acceptance explicitly checks all release JS assets for status, MIME and exact bytes, and exercises the model-cycle button. No wildcard serving or CSP weakening. CI pending.
+
+Local trained provider execution: session-local pack import, SHA-256 file consistency checks, one active ONNX session set, image rasterization and configurable CTC/uncached vision decoder, four provider registrations replacing disabled stubs. Runtime/tokenizer bundle and real model manifests/weights still absent; no claim of upstream model compatibility or real accuracy. CI pending.

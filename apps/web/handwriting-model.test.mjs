@@ -36,3 +36,19 @@ test("failed inference never silently switches models",async()=>{
   assert.equal(models.busy,false);
   assert.equal(models.selected,"bad");
 });
+
+import {decodeImageCTC,decodeAutoregressive,imageTensor,MODEL_SPECS} from "./handwriting-pack.js";
+
+test("image CTC supports first and last blank",()=>{
+  assert.equal(decodeImageCTC([0,1,1,0,0,1],3,["Я"],0),"ЯЯ");
+  assert.equal(decodeImageCTC([1,0,0,1,1,0],3,["Я"],1),"ЯЯ");
+});
+test("autoregressive decoder stops at EOS and rejects truncation",async()=>{
+  assert.equal(await decodeAutoregressive(async ids=>ids.length===1?[0,2,0]:[0,0,2],ids=>ids.join(","),0,2),"1");
+  await assert.rejects(decodeAutoregressive(async()=>[0,1,0],()=>"",0,2,2),/не завершил/);
+});
+test("image input follows configured channel order",()=>{
+  const image={width:1,height:1,data:new Uint8Array([255,0,0,255])};
+  assert.deepEqual(Array.from(imageTensor(image,[0,0,0],[1,1,1],"bgr")),[0,0,1]);
+  assert.equal(Object.keys(MODEL_SPECS).length,4);
+});

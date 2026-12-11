@@ -1,4 +1,5 @@
 import {HandwritingProviders} from "./handwriting-model.js";
+import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
@@ -558,31 +559,45 @@ try{
   const keyText=value=>value?Array.from(new Uint8Array(value)).join(","):"";
   let textDraft=null;
   let handwriting=null,handwritingSource=null;
+  let modelInstalling=false;
+  const modelPacks=new ModelPacks(async()=>{
+    // Only the administrator-installed same-origin runtime can supply code.
+    const runtime=await import("./htr-runtime.js").catch(()=>{throw Error("Локальный runtime моделей не установлен");});
+    return runtime;
+  });
   const handwritingProviders=new HandwritingProviders([
     {id:"glyph",label:"Символы · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeDigit(s,a).map((label,i)=>({label,score:i*.2}))},
     {id:"sequence",label:"Связные слова · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeWord(s,a)},
-    ...[
-      ["onlinehtr","OnlineHTR · английский"],
-      ["cyrillic","Cyrillic HTR · русский"],
-      ["ppocr","PP-OCR · кириллица"],
-      ["trocr","TrOCR · русский"]
-    ].map(([id,label])=>({id,label,ready:()=>false,reason:"Локальный комплект весов и runtime не установлен",recognize:()=>{throw Error("Модель не установлена");}}))
+    ...Object.entries(MODEL_SPECS).map(([id,spec])=>({id,label:spec.label,ready:()=>modelPacks.ready(id),reason:"Локальный комплект не установлен",recognize:(s,a)=>modelPacks.recognize(id,s,a)}))
   ],"glyph");
   function refreshHandwritingModels(){
     const list=handwritingProviders.list(),select=el("handwriting-model");
     select.replaceChildren(...list.map(p=>{const option=document.createElement("option");option.value=p.id;option.textContent=p.label+(p.ready?"":" · недоступна");option.disabled=!p.ready;return option;}));
     select.value=handwritingProviders.selected;
-    el("handwriting-connected").checked=handwritingProviders.selected==="sequence";
+    el("handwriting-connected").checked=handwritingProviders.selected!=="glyph";
+    const spec=MODEL_SPECS[handwritingProviders.selected];
+    if(spec)el("handwriting-alphabet").value=String(spec.alphabet);
   }
-  function selectHandwritingModel(id){
-    if(handwriting||handwritingProviders.busy){refreshHandwritingModels();report("Завершите текущую рукопись перед переключением");return;}
-    try{handwritingProviders.select(id);}catch(e){report(e.message);}
+  async function selectHandwritingModel(id){
+    if(handwriting||handwritingProviders.busy||modelInstalling){refreshHandwritingModels();report("Завершите текущую рукопись перед переключением");return;}
+    modelInstalling=true;handwritingControls();
+    try{await modelPacks.release();handwritingProviders.select(id);}catch(e){report(e.message);}
+    finally{modelInstalling=false;handwritingControls();}
     refreshHandwritingModels();
   }
   el("handwriting-model").onchange=()=>selectHandwritingModel(el("handwriting-model").value);
-  el("handwriting-model-next").onclick=()=>{
-    if(handwriting||handwritingProviders.busy)return;
-    try{handwritingProviders.cycle();refreshHandwritingModels();report("Модель: "+el("handwriting-model").selectedOptions[0].textContent);}catch(e){report(e.message);}
+  el("handwriting-model-next").onclick=async()=>{
+    if(handwriting||handwritingProviders.busy||modelInstalling)return;
+    modelInstalling=true;handwritingControls();
+    try{await modelPacks.release();handwritingProviders.cycle();refreshHandwritingModels();report("Модель: "+el("handwriting-model").selectedOptions[0].textContent);}catch(e){report(e.message);}
+    finally{modelInstalling=false;handwritingControls();}
+  };
+  el("handwriting-pack").onchange=async()=>{
+    if(handwriting||handwritingProviders.busy||modelInstalling)return;
+    modelInstalling=true;handwritingControls();
+    try{const id=await modelPacks.install(Array.from(el("handwriting-pack").files));handwritingProviders.select(id);refreshHandwritingModels();report("Комплект установлен для текущего сеанса");}
+    catch(e){report(e.message);}
+    finally{el("handwriting-pack").value="";modelInstalling=false;handwritingControls();}
   };
   el("handwriting-connected").onchange=()=>selectHandwritingModel(el("handwriting-connected").checked?"sequence":"glyph");
   refreshHandwritingModels();
@@ -594,8 +609,8 @@ try{
     return parts.join("|");
   }
   function handwritingControls(){
-    const busy=handwritingProviders.busy||pageBusy()||editingBlocked();
-    for(const id of ["handwriting-model","handwriting-model-next","handwriting-connected","handwriting-alphabet","handwriting-auto","handwriting-learn"])el(id).disabled=Boolean(handwriting)||busy;
+    const busy=modelInstalling||handwritingProviders.busy||pageBusy()||editingBlocked();
+    for(const id of ["handwriting-model","handwriting-model-next","handwriting-pack","handwriting-connected","handwriting-alphabet","handwriting-auto","handwriting-learn"])el(id).disabled=Boolean(handwriting)||busy;
     el("handwriting-start").disabled=Boolean(handwriting)||busy;
     for(const id of ["handwriting-next","handwriting-space","handwriting-line","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||busy;
   }
@@ -634,7 +649,8 @@ try{
     }
     const alphabet=Number(el("handwriting-alphabet").value);
     const auto=el("handwriting-auto").checked;
-    const lines=auto?bridge.segmentHandwriting(strokes):[[strokes.map((_,i)=>i)]];
+    const segmented=auto?bridge.segmentHandwriting(strokes):[[strokes.map((_,i)=>i)]];
+    const lines=MODEL_SPECS[providerId]?segmented.map(line=>[line.flat()]):segmented;
     let candidates=[];
     const features=[];
     const outputs=[];
