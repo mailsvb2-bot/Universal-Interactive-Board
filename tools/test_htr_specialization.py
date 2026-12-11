@@ -4,7 +4,7 @@ import numpy as np
 import onnx
 from onnx import helper as h, numpy_helper as nh, TensorProto as T
 from onnx.reference import ReferenceEvaluator
-from prepare_htr_pack import freeze_positional_resize
+from prepare_htr_pack import freeze_positional_resize, fast_cubic_resize
 
 
 def model(pixel_dependent=False):
@@ -31,6 +31,21 @@ class SpecializationTests(unittest.TestCase):
         for sample in (x,np.zeros_like(x),np.ones_like(x)):
             actual=ReferenceEvaluator(m).run(None,{"x":sample})[0]
             np.testing.assert_array_equal(expected,actual)
+
+    def test_separable_cubic(self):
+        rng=np.random.default_rng(42)
+        data=rng.normal(size=(1,3,4,5)).astype(np.float32)
+        for geometry,inputs in [
+            (np.array([1.,1.,1.4,1.6],np.float32),["x","","g"]),
+            (np.array([1,3,7,3],np.int64),["x","","","g"]),
+        ]:
+            for exclude in (0,1):
+                node=h.make_node("Resize",inputs,["y"],mode="cubic",coordinate_transformation_mode="half_pixel",cubic_coeff_a=-0.75,exclude_outside=exclude)
+                ops=[h.make_opsetid("",21)]
+                graph=h.make_graph([node],"test",[],[h.make_empty_tensor_value_info("y")],[nh.from_array(data,"x"),nh.from_array(geometry,"g")])
+                expected=ReferenceEvaluator(h.make_model(graph,opset_imports=ops)).run(None,{})[0]
+                actual=fast_cubic_resize(node,{"x":data,"g":geometry},ops)
+                np.testing.assert_allclose(actual,expected,rtol=2e-5,atol=2e-5)
 
     def test_reject_pixels(self):
         with self.assertRaisesRegex(ValueError,"Cannot prove constant"):

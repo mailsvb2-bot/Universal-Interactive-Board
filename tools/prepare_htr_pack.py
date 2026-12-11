@@ -40,6 +40,58 @@ def single(values):
     return values[0]
 
 
+def fast_cubic_resize(node, arrays, opsets):
+    """Apply the exact separable ONNX cubic kernel using 1D basis matrices."""
+    from onnx import helper, numpy_helper
+    from onnx.reference import ReferenceEvaluator
+
+    attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    if attrs.get("mode") != b"cubic" or attrs.get("antialias",0):
+        raise ValueError("Unsupported positional cubic kernel")
+    if attrs.get("extrapolation_value",0.0)!=0 or attrs.get("coordinate_transformation_mode",b"half_pixel") == b"tf_crop_and_resize":
+        raise ValueError("ROI-dependent interpolation is not separable here")
+    if len(node.input)>1 and node.input[1] and arrays[node.input[1]].size:
+        raise ValueError("Unexpected positional ROI")
+    data=arrays[node.input[0]]
+    axes=list(attrs.pop("axes",range(data.ndim)))
+    axes=[a%data.ndim for a in axes]
+    scales=arrays[node.input[2]] if len(node.input)>2 and node.input[2] else None
+    sizes=arrays[node.input[3]] if len(node.input)>3 and node.input[3] else None
+    if attrs.get("keep_aspect_ratio_policy",b"stretch")!=b"stretch":
+        raise ValueError("Unsupported aspect policy")
+    if (scales is None)==(sizes is None):
+        raise ValueError("Expected exactly one resize geometry")
+    geometry=scales if scales is not None else sizes
+    if len(geometry)!=len(axes) or len(set(axes))!=len(axes):
+        raise ValueError("Invalid positional resize axes")
+    result=data.astype(np.float64)
+    for index,axis in enumerate(axes):
+        n=data.shape[axis]
+        scale=float(scales[index]) if scales is not None else int(sizes[index])/n
+        m=int(np.floor(n*scale)) if sizes is None else int(sizes[index])
+        if n<1 or m<1 or n*m>4_000_000:
+            raise ValueError("Positional resize matrix too large")
+        if m==n and scale==1 and attrs.get("coordinate_transformation_mode",b"half_pixel") in (b"half_pixel",b"pytorch_half_pixel",b"align_corners",b"asymmetric",b"half_pixel_symmetric"):
+            continue
+        # The leading axis enumerates unit basis vectors, not image channels.
+        # Only the second axis is interpolated, with the original geometry.
+        basis=np.eye(n,dtype=np.float64)
+        geo=np.asarray([geometry[index]],dtype=geometry.dtype)
+        inputs=["basis","","geometry"] if scales is not None else ["basis","","","geometry"]
+        resize=helper.make_node("Resize",inputs,["out"],axes=[1],**attrs)
+        graph=helper.make_graph([resize],"cubic_basis",[],
+            [helper.make_empty_tensor_value_info("out")],
+            [numpy_helper.from_array(basis,"basis"),numpy_helper.from_array(geo,"geometry")])
+        mini=helper.make_model(graph,opset_imports=list(opsets))
+        kernel=ReferenceEvaluator(mini).run(None,{})[0]
+        if kernel.shape!=(n,m):
+            raise ValueError("Unexpected cubic basis dimensions")
+        result=np.moveaxis(np.moveaxis(result,axis,-1)@kernel,-1,axis)
+        if result.nbytes>64*1024*1024:
+            raise ValueError("Positional interpolation exceeds working budget")
+    return result.astype(data.dtype)
+
+
 def freeze_positional_resize(model, image_shape):
     """Fold only pixel-independent positional interpolation at fixed image size."""
     from onnx.reference import ReferenceEvaluator
@@ -55,6 +107,7 @@ def freeze_positional_resize(model, image_shape):
         if dim.HasField("dim_value") and dim.dim_value != value:
             raise ValueError("Fixed image size contradicts encoder contract")
         dim.dim_value = value
+    print("position: infer shapes",flush=True)
     inferred = onnx.shape_inference.infer_shapes(model, data_prop=True)
     shapes = {}
     for value in list(inferred.graph.input)+list(inferred.graph.value_info)+list(inferred.graph.output):
@@ -76,6 +129,11 @@ def freeze_positional_resize(model, image_shape):
     def evaluate(node, arrays):
         # Build a tiny graph with constant inputs. The original operator and
         # attributes are unchanged, including cubic interpolation semantics.
+        if node is target:
+            started=time.monotonic()
+            result=fast_cubic_resize(node,arrays,model.opset_import)
+            print(json.dumps({"cubic_seconds":time.monotonic()-started,"shape":list(result.shape)}),flush=True)
+            return [result]
         tensors = [numpy_helper.from_array(v, name) for name,v in arrays.items()]
         outputs = [helper.make_empty_tensor_value_info(name) for name in node.output if name]
         sub = helper.make_model(helper.make_graph([node], "fold", [], outputs, tensors),
@@ -180,6 +238,7 @@ def freeze_positional_resize(model, image_shape):
         finally:
             evaluating.remove(name)
 
+    print("position: evaluate constant dependencies",flush=True)
     result=constant(target.output[0])
     if result.dtype!=np.float32 or not np.isfinite(result).all() or result.nbytes>32*1024*1024:
         raise ValueError("Invalid positional interpolation result")
@@ -266,7 +325,9 @@ def prepare(model_id, revision, dest):
         with tempfile.TemporaryDirectory(prefix="uib-quantize-") as temporary:
             for role in ("encoder", "decoder"):
                 source=pathlib.Path(temporary)/(role+".onnx")
+                print(f"prepare {model_id}/{role}: download",flush=True)
                 original=download(("onnx/" if model_id=="trocr" else "")+role+"_model.onnx")
+                print(f"prepare {model_id}/{role}: graph conversion and quantization",flush=True)
                 # Weight-only int4 preserves floating point convolutions, unlike
                 # upstream TrOCR INT8 ConvInteger, and compresses embeddings too.
                 quantizer=MatMulNBitsQuantizer(
