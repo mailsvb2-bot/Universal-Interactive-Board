@@ -8,6 +8,26 @@ export const MODEL_SPECS=Object.freeze({
 });
 const MAX_BYTES=400*1024*1024;
 const MAX_TOKENS=64;
+const BUILTIN_DIGIT_WEIGHTS="";
+export function digitTensor(strokes){
+  const image=rasterInk(strokes,28,28,"center"),out=new Float32Array(784);
+  // MNIST foreground is white, background black. Center of mass correction
+  // reduces variation from asymmetric handwritten characters.
+  let mass=0,cx=0,cy=0;
+  for(let i=0;i<784;i++){const v=1-image.data[4*i]/255;mass+=v;cx+=v*(i%28);cy+=v*Math.floor(i/28);}
+  if(mass<2)throw Error("Недостаточно рукописных данных");
+  const dx=Math.round(13.5-cx/mass),dy=Math.round(13.5-cy/mass);
+  for(let y=0;y<28;y++)for(let x=0;x<28;x++){
+    const sx=x-dx,sy=y-dy;
+    if(sx>=0&&sx<28&&sy>=0&&sy<28)out[y*28+x]=1-image.data[4*(sy*28+sx)]/255;
+  }
+  return out;
+}
+export function digitCandidates(values){
+  if(values.length!==10||Array.from(values).some(v=>!Number.isFinite(v)))throw Error("Неверный выход MNIST");
+  const max=Math.max(...values),sum=Array.from(values).reduce((s,v)=>s+Math.exp(v-max),0);
+  return Array.from(values,(v,i)=>({label:String(i),score:max-v+Math.log(sum)})).sort((a,b)=>a.score-b.score).slice(0,3);
+}
 
 export function inkLayout(bounds,width,height,mode){
   const {w,h}=bounds;
@@ -94,7 +114,26 @@ export class ModelPacks{
   #active=null;
   #session=null;
   constructor(runtime){this.runtime=runtime;}
-  ready(id){return this.#packs.has(id);}
+  ready(id){return id==="mnist"?Boolean(BUILTIN_DIGIT_WEIGHTS):this.#packs.has(id);}
+  async recognizeDigit(strokes){
+    if(!this.ready("mnist"))throw Error("Встроенные веса MNIST отсутствуют в сборке");
+    if(this.#active!=="mnist"){
+      await this.release();
+      const {ort}=await this.runtime();
+      const bytes=Uint8Array.from(atob(BUILTIN_DIGIT_WEIGHTS),c=>c.charCodeAt(0));
+      const session=await ort.InferenceSession.create(bytes,{executionProviders:["wasm"],graphOptimizationLevel:"all"});
+      this.#session={release:()=>session.release(),recognize:async ink=>{
+        const tensor=new ort.Tensor("float32",digitTensor(ink),[1,1,28,28]);
+        let result;
+        try{
+          result=await session.run({[session.inputNames[0]]:tensor});
+          return digitCandidates(result[session.outputNames[0]].data);
+        }finally{tensor.dispose();for(const t of Object.values(result??{}))t.dispose();}
+      }};
+      this.#active="mnist";
+    }
+    return this.#session.recognize(strokes);
+  }
   async install(files){
     const map=new Map();
     for(const file of files){if(map.has(file.name))throw Error("Повторное имя файла");map.set(file.name,file);}

@@ -121,6 +121,8 @@ def run():
                             assert response.body()==module.read_bytes(), module.name
                         expect(pc.locator("#handwriting-model")).to_have_value("glyph")
                         pc.locator("#handwriting-model-next").click()
+                        expect(pc.locator("#handwriting-model")).to_have_value("mnist")
+                        pc.locator("#handwriting-model-next").click()
                         expect(pc.locator("#handwriting-model")).to_have_value("sequence")
                         pc.locator("#handwriting-model-next").click()
                         expect(pc.locator("#handwriting-model")).to_have_value("glyph")
@@ -156,6 +158,15 @@ def run():
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
                         smart.locator("#handwriting-alphabet").select_option("0")
                         smart.locator("#smart-writing").click()
+                        expect(smart.locator("#handwriting-model")).to_have_value("mnist")
+                        result=smart.evaluate("""async()=>{
+                          const {ModelPacks}=await import('./handwriting-pack.js');
+                          const packs=new ModelPacks(()=>import('./htr-runtime.js'));
+                          try{return await packs.recognizeDigit([[{x:8,y:0},{x:0,y:0},{x:0,y:5},{x:5,y:5},{x:8,y:7},{x:6,y:10},{x:0,y:10}]]);}
+                          finally{await packs.release();}
+                        }""")
+                        assert result and all(v["label"].isdigit() for v in result), result
+                        smart.locator("#handwriting-model").select_option("glyph")
                         box=smart.locator("#board").bounding_box()
                         # A single physical unit on both axes preserves the
                         # glyph geometry regardless of viewport aspect ratio.

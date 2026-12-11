@@ -590,6 +590,7 @@ try{
   });
   const handwritingProviders=new HandwritingProviders([
     {id:"glyph",label:"Символы · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeGlyph(s,a)},
+    {id:"mnist",label:"Цифры · MNIST",alphabet:0,scope:"glyph",ready:()=>modelPacks.ready("mnist"),recognize:(s,a)=>a===0?modelPacks.recognizeDigit(s):[]},
     {id:"sequence",label:"Связные слова · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeWord(s,a)},
     ...Object.entries(MODEL_SPECS).map(([id,spec])=>({id,label:spec.label,alphabet:spec.alphabet,scope:"line",ready:()=>modelPacks.ready(id),reason:"Локальный комплект не установлен",recognize:(s,a)=>modelPacks.recognize(id,s,a)}))
   ],"glyph");
@@ -597,9 +598,10 @@ try{
     const list=handwritingProviders.list(),select=el("handwriting-model");
     select.replaceChildren(...list.map(p=>{const option=document.createElement("option");option.value=p.id;option.textContent=p.label+(p.ready?"":" · недоступна");option.disabled=!p.ready;return option;}));
     select.value=handwritingProviders.selected;
-    el("handwriting-connected").checked=handwritingProviders.selected!=="glyph";
+    el("handwriting-connected").checked=!["glyph","mnist"].includes(handwritingProviders.selected);
     const spec=MODEL_SPECS[handwritingProviders.selected];
     if(spec)el("handwriting-alphabet").value=String(spec.alphabet);
+    if(handwritingProviders.selected==="mnist")el("handwriting-alphabet").value="0";
   }
   async function selectHandwritingModel(id){
     if(handwriting||handwritingProviders.busy||modelInstalling){refreshHandwritingModels();report("Завершите текущую рукопись перед переключением");return;}
@@ -702,13 +704,13 @@ try{
         const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
         const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
-        const scope=MODEL_SPECS[providerId]?"line":providerId==="glyph"?"glyph":"word";
+        const scope=MODEL_SPECS[providerId]?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
         const result=await handwritingCandidate(group,alphabet,recognize,scope);candidates.push(...result.candidates);
         pieces.push({gap,result});
       }
       // Only word-sized groups participate in contextual ranking; isolated
       // characters are not misrepresented as separate words.
-      const connected=providerId!=="glyph";
+      const connected=!["glyph","mnist"].includes(providerId);
       const contextual=connected&&pieces.every((p,i)=>i===0||p.gap===" ");
       const evidence=pieces.map(p=>p.result.rankedCandidates[0]?.personal?p.result.rankedCandidates.slice(0,1):p.result.rankedCandidates);
       const prior=outputs.length===0?source.groups.join("").split("\n").at(-1)?.trim():"";
@@ -719,7 +721,7 @@ try{
         const label=labels[i]??"?";
         const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
         // Template distances are not calibrated probabilities.
-        if(!best||label==="?"||(providerId==="glyph"&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))){
+        if(!best||label==="?"||(providerId==="glyph"&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))||(providerId==="mnist"&&!best.personal&&(best.score>0.7||(second&&second.score-best.score<.35)))){
           confident=false;
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
         }
@@ -773,12 +775,20 @@ try{
     if(smartWriting){stopSmartWriting();handwritingControls();return;}
     if(pageBusy()||editingBlocked()||handwriting)return;
     el("pen-tool").click();
+    if(Number(el("handwriting-alphabet").value)===0&&modelPacks.ready("mnist")){handwritingProviders.select("mnist");refreshHandwritingModels();}
     smartWriting=true;el("smart-writing").setAttribute("aria-pressed","true");
     el("smart-writing-status").hidden=false;
     el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent+" · пишите";
     handwritingControls();
   };
-  el("handwriting-alphabet").addEventListener("change",()=>{if(smartWriting)el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent;});
+  el("handwriting-alphabet").addEventListener("change",()=>{
+    if(!smartWriting)return;
+    const a=Number(el("handwriting-alphabet").value);
+    if(a===0&&modelPacks.ready("mnist"))handwritingProviders.select("mnist");
+    else if(handwritingProviders.selected==="mnist")handwritingProviders.select("glyph");
+    refreshHandwritingModels();
+    el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent;
+  });
   el("handwriting-start").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting)return;
     handwriting={page:currentPage,pending:[],groups:[],ink:[],features:[]};
