@@ -93,27 +93,29 @@ fn word_cost(text: &str, alphabet: u32) -> f64 {
 }
 
 fn transition_cost(previous: &str, next: &str, alphabet: u32) -> f64 {
-    let pair = (previous, next);
-    match alphabet {
-        1 if matches!(
-            pair,
-            ("HELLO", "WORLD")
-                | ("HOW", "ARE")
-                | ("ARE", "YOU")
-                | ("I", "AM")
-                | ("THIS", "IS")
-                | ("THE", "BOARD")
-                | ("READ", "TEXT")
-        ) =>
-        {
-            -0.3
-        }
-        2 if matches!(
-            pair,
-            ("КАК", "ДЕЛА")
-                | ("ПРИВЕТ", "МИР")
-        ) => -0.3,
-        _ => 0.,
+    let pairs: &[(&str, &str)] = match alphabet {
+        1 => &[
+            ("HELLO", "WORLD"),
+            ("HOW", "ARE"),
+            ("ARE", "YOU"),
+            ("I", "AM"),
+            ("THIS", "IS"),
+            ("THE", "BOARD"),
+            ("READ", "TEXT"),
+        ],
+        2 => &[
+            ("КАК", "ДЕЛА"),
+            ("ЭТО", "ТЕКСТ"),
+            ("Я", "УЧУ"),
+            ("ДОБРЫЙ", "ДЕНЬ"),
+            ("ПРИВЕТ", "МИР"),
+        ],
+        _ => &[],
+    };
+    if pairs.contains(&(previous, next)) {
+        -0.3
+    } else {
+        0.
     }
 }
 
