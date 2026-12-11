@@ -40,7 +40,94 @@ def single(values):
     return values[0]
 
 
-def portable_graph(path, dinov2=False):
+def freeze_positional_resize(model, image_shape):
+    """Specialize only the positional interpolation to the packaged image size.
+
+    Evaluate its upstream dependency subgraph with the ONNX reference evaluator,
+    not ORT's restricted cubic kernel. Reject any pixel-dependent interpolation.
+    """
+    from onnx.reference import ReferenceEvaluator
+    from onnx import numpy_helper, helper
+
+    graph = model.graph
+    for dim, value in zip(graph.input[0].type.tensor_type.shape.dim, image_shape):
+        dim.dim_value = value
+    inferred = onnx.shape_inference.infer_shapes(model, data_prop=True)
+    shapes = {}
+    for value in list(inferred.graph.input)+list(inferred.graph.value_info)+list(inferred.graph.output):
+        dims = value.type.tensor_type.shape.dim
+        if dims and all(dim.HasField("dim_value") for dim in dims):
+            shapes[value.name] = [dim.dim_value for dim in dims]
+    shapes[graph.input[0].name] = image_shape
+    matches = [node for node in graph.node
+               if node.op_type == "Resize" and node.name == "/embeddings/Resize"]
+    if len(matches) != 1 or image_shape is None:
+        raise ValueError("Expected one fixed-size positional interpolation")
+    target = matches[0]
+    producer = {output: node for node in graph.node for output in node.output}
+    initializers = {v.name: v for v in graph.initializer}
+    inputs = {v.name for v in graph.input}
+    if len(inputs) != 1:
+        raise ValueError("Unexpected encoder inputs")
+    required = set()
+    constants = set()
+    shape_nodes = set()
+
+    def visit(name):
+        if not name or name in constants:
+            return
+        if name in initializers:
+            constants.add(name)
+            return
+        if name in inputs:
+            raise ValueError("Positional interpolation depends on pixel values")
+        node = producer[name]
+        if node.name in required:
+            return
+        if node.op_type == "Shape" and node.input[0] in shapes:
+            shape_nodes.add(node.name)
+        else:
+            for value in node.input:
+                visit(value)
+        required.add(node.name)
+
+    for name in target.input:
+        visit(name)
+    nodes = []
+    for node in graph.node:
+        if node.name not in required:
+            continue
+        if node.name in shape_nodes:
+            attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+            dims = np.asarray(shapes[node.input[0]], dtype=np.int64)[attrs.get("start",0):attrs.get("end",len(image_shape))]
+            nodes.append(helper.make_node("Constant", [], list(node.output),
+                         value=numpy_helper.from_array(dims)))
+        else:
+            nodes.append(node)
+    nodes.append(target)
+    sub = helper.make_model(helper.make_graph(nodes, "position_grid", [],
+        [helper.make_tensor_value_info(target.output[0], onnx.TensorProto.FLOAT, None)],
+        [initializers[name] for name in sorted(constants)]),
+        opset_imports=list(model.opset_import))
+    sub.ir_version = model.ir_version
+    result = ReferenceEvaluator(sub).run(None, {})[0]
+    if result.dtype != np.float32 or not np.isfinite(result).all() or result.nbytes > 32*1024*1024:
+        raise ValueError("Invalid positional interpolation result")
+    graph.initializer.append(numpy_helper.from_array(result, target.output[0]))
+    graph.node.remove(target)
+    # Remove dead ancestors so unsupported dynamic shape paths cannot execute.
+    needed = {value.name for value in graph.output}
+    live = []
+    for node in reversed(graph.node):
+        if any(value in needed for value in node.output):
+            live.append(node)
+            needed.update(value for value in node.input if value)
+    del graph.node[:]
+    graph.node.extend(reversed(live))
+    print(json.dumps({"fixed_position_grid":list(result.shape),"image_shape":image_shape}),flush=True)
+
+
+def portable_graph(path, dinov2=False, image_shape=None):
     model = onnx.load(str(path))
     # GatherBlockQuantized uses INT4 tensor types introduced in opset 21.
     # Convert operator schemas before quantization; simply raising the
@@ -48,40 +135,8 @@ def portable_graph(path, dinov2=False):
     opset = next(v.version for v in model.opset_import if v.domain == "")
     if opset < 21:
         model = onnx.version_converter.convert_version(model, 21)
-    # DINOv2 exports bicubic interpolation over an NHWC positional grid.
-    # ORT's portable cubic kernel supports spatial axes in NCHW layout.
-    # Preserve interpolation exactly by transposing the tensor and all
-    # axis-dependent vectors, then undoing the transpose.
-    graph = model.graph
-    nodes = []
-    for node in graph.node:
-        if not dinov2 or node.op_type != "Resize" or node.name != "/embeddings/Resize":
-            nodes.append(node)
-            continue
-        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
-        if attrs.get("mode") != b"cubic":
-            nodes.append(node)
-            continue
-        # The positional grid is NHWC in the upstream exported graph.
-        # Explicit axes (if present) need a separate contract.
-        if "axes" in attrs or len(node.input) < 3 or node.input[1]:
-            raise ValueError("Unsupported positional Resize signature")
-        prefix = node.name + "_portable"
-        perm = [0, 3, 1, 2]
-        indices = prefix + "_indices"
-        graph.initializer.append(onnx.helper.make_tensor(indices, onnx.TensorProto.INT64, [4], perm))
-        nodes.append(onnx.helper.make_node("Transpose", [node.input[0]], [prefix+"_nchw"], perm=perm))
-        inputs = list(node.input)
-        inputs[0] = prefix+"_nchw"
-        for i in (2, 3):
-            if i < len(inputs) and inputs[i]:
-                name = prefix+f"_vector_{i}"
-                nodes.append(onnx.helper.make_node("Gather", [inputs[i], indices], [name], axis=0))
-                inputs[i] = name
-        nodes.append(onnx.helper.make_node("Resize", inputs, [prefix+"_resized"], name=prefix, **attrs))
-        nodes.append(onnx.helper.make_node("Transpose", [prefix+"_resized"], list(node.output), perm=[0,2,3,1]))
-    del graph.node[:]
-    graph.node.extend(nodes)
+    if dinov2:
+        freeze_positional_resize(model, image_shape)
     return model
 
 
@@ -136,6 +191,9 @@ def prepare(model_id, revision, dest):
         config = load_json(download("config.json"))
         prep = load_json(download("preprocessor_config.json"))
         generation = {**config, **load_json(download("generation_config.json"))} if model_id=="cyrillic" else config
+        size=prep["size"]
+        width=size["width"] if isinstance(size,dict) else size
+        height=size["height"] if isinstance(size,dict) else size
         with tempfile.TemporaryDirectory(prefix="uib-quantize-") as temporary:
             for role in ("encoder", "decoder"):
                 source=pathlib.Path(temporary)/(role+".onnx")
@@ -143,7 +201,7 @@ def prepare(model_id, revision, dest):
                 # Weight-only int4 preserves floating point convolutions, unlike
                 # upstream TrOCR INT8 ConvInteger, and compresses embeddings too.
                 quantizer=MatMulNBitsQuantizer(
-                    portable_graph(original, dinov2=model_id=="cyrillic" and role=="encoder"),
+                    portable_graph(original, dinov2=model_id=="cyrillic" and role=="encoder", image_shape=[1,3,height,width]),
                     algo_config=DefaultWeightOnlyQuantConfig(
                         block_size=32, is_symmetric=True, bits=4,
                         op_types_to_quantize=("MatMul","Gather"),
@@ -161,9 +219,6 @@ def prepare(model_id, revision, dest):
         inp=single(enc.get_inputs())
         if {v.name for v in dec.get_inputs()}!={"input_ids","encoder_hidden_states"}:
             raise ValueError("Decoder requires a different execution contract")
-        size=prep["size"]
-        width=size["width"] if isinstance(size,dict) else size
-        height=size["height"] if isinstance(size,dict) else size
         start,eos=generation["decoder_start_token_id"],generation["eos_token_id"]
         hidden=enc.run(["last_hidden_state"],{inp.name:np.ones((1,3,height,width),np.float32)})[0]
         out=dec.run(["logits"],{"input_ids":np.array([[start]],dtype=np.int64),"encoder_hidden_states":hidden})[0]
