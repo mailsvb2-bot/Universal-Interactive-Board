@@ -86,7 +86,7 @@ def count_local(page, minimum):
     while time.monotonic() < until:
         if len(journal(page)) >= minimum:return
         page.wait_for_timeout(100)
-    raise AssertionError("local gesture was not committed")
+    raise AssertionError(f"local gesture was not committed: expected {minimum}, got {len(journal(page))}; status={page.locator('#status').text_content()}")
 
 def run():
     with tempfile.TemporaryDirectory(prefix="uib-browser-") as work:
@@ -157,21 +157,31 @@ def run():
                         smart.locator("#handwriting-alphabet").select_option("0")
                         smart.locator("#smart-writing").click()
                         box=smart.locator("#board").bounding_box()
-                        smart.mouse.move(box["x"]+box["width"]*.40,box["y"]+box["height"]*.43)
-                        smart.mouse.down()
-                        smart.mouse.move(box["x"]+box["width"]*.43,box["y"]+box["height"]*.40,steps=6)
-                        smart.mouse.move(box["x"]+box["width"]*.43,box["y"]+box["height"]*.55,steps=18)
-                        smart.mouse.up()
+                        # A single physical unit on both axes preserves the
+                        # glyph geometry regardless of viewport aspect ratio.
+                        def smart_glyph(points, offset=0):
+                            unit=min(box["width"],box["height"])*.012
+                            x=box["x"]+box["width"]*.43+offset
+                            y=box["y"]+box["height"]*.35
+                            smart.mouse.move(x+points[0][0]*unit,y+points[0][1]*unit)
+                            smart.mouse.down()
+                            for px,py in points[1:]:
+                                smart.mouse.move(x+px*unit,y+py*unit,steps=8)
+                            smart.mouse.up()
+                        smart_glyph([(1,3),(4,0),(4,10)])
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1",timeout=15000)
                         count_local(smart,3)
-                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1")
                         expect(smart.locator("#text-dialog")).not_to_be_visible()
                         smart.locator("#undo-edit").click()
                         count_local(smart,5)
                         smart.locator("#redo-edit").click()
                         count_local(smart,7)
+                        smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=100)
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 5",timeout=15000)
+                        count_local(smart,10)
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
-                        assert len(journal(smart))==7
+                        assert len(journal(smart))==10
                         smart_ctx.close()
                         # Real native MediaRecorder on Chromium's synthetic microphone.
                         voice_ctx=browser.new_context(ignore_https_errors=True,permissions=["microphone"],viewport={"width":1440,"height":900})

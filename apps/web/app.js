@@ -690,6 +690,7 @@ try{
     const all=strokes.flat();
     const bounds={x:Math.min(...all.map(p=>p.x)),y:Math.min(...all.map(p=>p.y)),right:Math.max(...all.map(p=>p.x)),bottom:Math.max(...all.map(p=>p.y))};
     let confident=true;
+    const uncertain=[];
     let candidates=[];
     const features=[];
     const outputs=[];
@@ -718,7 +719,10 @@ try{
         const label=labels[i]??"?";
         const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
         // Template distances are not calibrated probabilities.
-        if(!best||label==="?"||(providerId==="glyph"&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18))))confident=false;
+        if(!best||label==="?"||(providerId==="glyph"&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))){
+          confident=false;
+          uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
+        }
         features.push({feature:p.result.feature,label,alphabet,scope:p.result.scope});
         return p.gap+label;
       }).join(""));
@@ -727,7 +731,7 @@ try{
     if(handwriting!==source||source.page!==currentPage||source.pending.length!==pending.length||pending.some((p,i)=>p!==source.pending[i]))throw Error("Рукопись изменилась во время распознавания");
     if(ink.some(v=>!v.state?.visible||JSON.stringify(bridge.objectState(v.target))!==JSON.stringify(v.state)||inkFingerprint(v.target)!==v.fragments))throw Error("Исходные штрихи изменены во время распознавания");
     if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
-    handwriting.bounds=bounds;handwriting.confident=confident;
+    handwriting.bounds=bounds;handwriting.confident=confident;handwriting.uncertain=uncertain;
     handwriting.features.push(...features);
     handwriting.ink.push(...ink);
     handwriting.groups.push(output);handwriting.pending=[];
@@ -751,7 +755,7 @@ try{
       if(epoch!==smartEpoch||handwriting!==source||!smartWriting||pageBusy()||editingBlocked())return;
       const text=source.groups.join("");
       if(!source.confident||!text.trim()||text.includes("?")||!source.bounds){
-        el("smart-writing-status").textContent="Не уверен в распознавании · рукопись сохранена";return;
+        el("smart-writing-status").textContent="Не уверен в распознавании"+(source.uncertain?.length?" ("+source.uncertain.slice(0,4).join(", ")+")":"")+" · рукопись сохранена";return;
       }
       const {x,y,bottom}=source.bounds;
       const size=Math.max(8,Math.min(96,(bottom-y)*1.25));
@@ -762,7 +766,7 @@ try{
         el("smart-writing-status").textContent="Распознано: "+text+" · ↶ отменить";
         report("Умное письмо: "+text);
       }else el("smart-writing-status").textContent="Рукопись сохранена · преобразование не выполнено";
-    }catch(error){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}
+    }catch(error){if(epoch===smartEpoch&&handwriting===source){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}
     finally{if(handwriting===source){handwriting=null;handwritingControls();}}
   }
   el("smart-writing").onclick=()=>{
@@ -869,7 +873,7 @@ try{
   el("clear-board").onclick=async()=>{
     if(pageBusy()||editingBlocked())return;
     if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
-    saving=true;updateEditControls();
+    cancelSmartPending();saving=true;updateEditControls();
     try{
       const texts=[...bridge.textPackets()].map(decodeText);
       const textPackets=texts.map(t=>bridge.prepareText({...t,visible:false}));
@@ -1332,7 +1336,7 @@ try{
       const budget=replica.configureResources(el("low").checked);
       if(!replica.selectPage("1"))throw new Error("Первая страница недоступна");
       await importEmptyDocument(db,packets);
-      bridge=replica;renderer.bridge=replica;
+      stopSmartWriting();bridge=replica;renderer.bridge=replica;
       for(const packet of packets)recordPacket(packet);
       allHistory={undo:[],redo:[]};history=historyForPage(allHistory,"1");
       currentPage="1";desiredPage="1";selected=null;renderer.selection=null;renderer.dragOffset=null;
