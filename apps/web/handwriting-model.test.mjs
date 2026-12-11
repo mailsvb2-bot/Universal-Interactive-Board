@@ -40,8 +40,8 @@ test("failed inference never silently switches models",async()=>{
 import {decodeImageCTC,decodeAutoregressive,imageTensor,MODEL_SPECS,inkLayout} from "./handwriting-pack.js";
 
 test("image CTC supports first and last blank",()=>{
-  assert.equal(decodeImageCTC([0,1,1,0,0,1],3,["Я"],0),"ЯЯ");
-  assert.equal(decodeImageCTC([1,0,0,1,1,0],3,["Я"],1),"ЯЯ");
+  assert.equal(decodeImageCTC([-12,12,12,-12,-12,12],3,["Я"],0),"ЯЯ");
+  assert.equal(decodeImageCTC([12,-12,-12,12,12,-12],3,["Я"],1),"ЯЯ");
 });
 test("autoregressive decoder stops at EOS and rejects truncation",async()=>{
   assert.equal(await decodeAutoregressive(async ids=>ids.length===1?[0,2,0]:[0,0,2],ids=>ids.join(","),0,2),"1");

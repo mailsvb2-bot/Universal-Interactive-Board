@@ -112,7 +112,9 @@ fn transition_cost(previous: &str, next: &str, alphabet: u32) -> f64 {
         ],
         _ => &[],
     };
-    if pairs.contains(&(previous, next)) {
+    let previous = previous.to_uppercase();
+    let next = next.to_uppercase();
+    if pairs.contains(&(previous.as_str(), next.as_str())) {
         -0.3
     } else {
         0.
@@ -270,6 +272,22 @@ pub fn recognize_word(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> {
 
 /// Rank complete sentence paths; never introduce a word not present in the
 /// visual candidates. Unknown tokens remain explicit placeholders.
+fn context_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty())
+}
+
+fn phrase_cost(previous: &str, text: &str, alphabet: u32) -> f64 {
+    let mut last = context_words(previous).last().unwrap_or("");
+    let mut cost: f64 = 0.;
+    for word in context_words(text) {
+        cost += transition_cost(last, word, alphabet);
+        last = word;
+    }
+    // A weak bounded prior, independent of phrase length.
+    cost.max(-0.3)
+}
+
 pub fn contextualize(tokens: &[Vec<Candidate>], alphabet: u32) -> Vec<String> {
     if tokens.len() > 128 {
         return Vec::new();
@@ -296,7 +314,7 @@ pub fn contextualize(tokens: &[Vec<Candidate>], alphabet: u32) -> Vec<String> {
                 path.push(c.label.clone());
                 next.push((
                     path,
-                    cost + c.score + transition_cost(previous, &c.label, alphabet),
+                    cost + c.score + phrase_cost(previous, &c.label, alphabet),
                 ));
             }
         }
@@ -323,6 +341,25 @@ mod tests {
             vec![],
         ];
         assert_eq!(contextualize(&tokens, 1), ["HELLO", "WORLD", "?"]);
+    }
+
+    #[test]
+    fn context_ranks_whole_phrases_without_changing_text() {
+        let tokens = vec![vec![
+            Candidate {
+                label: "Привет, тир".into(),
+                score: 0.1,
+            },
+            Candidate {
+                label: "Привет, мир".into(),
+                score: 0.2,
+            },
+        ]];
+        assert_eq!(contextualize(&tokens, 2), ["Привет, мир"]);
+        assert_eq!(
+            contextualize(&[vec![tokens[0][0].clone()]], 2),
+            ["Привет, тир"]
+        );
     }
 
     #[test]

@@ -664,8 +664,9 @@ try{
       // Only word-sized groups participate in contextual ranking; isolated
       // characters are not misrepresented as separate words.
       const connected=providerId!=="glyph";
-      const contextual=connected&&!MODEL_SPECS[providerId]&&pieces.every((p,i)=>i===0||p.gap===" ")&&!pieces.some(p=>p.result.rankedCandidates[0]?.personal);
-      const labels=contextual?bridge.handwritingContext(pieces.map(p=>p.result.rankedCandidates),alphabet):pieces.map(p=>p.result.candidates[0]??"?");
+      const contextual=connected&&pieces.every((p,i)=>i===0||p.gap===" ");
+      const evidence=pieces.map(p=>p.result.rankedCandidates[0]?.personal?p.result.rankedCandidates.slice(0,1):p.result.rankedCandidates);
+      const labels=contextual?bridge.handwritingContext(evidence,alphabet):pieces.map(p=>p.result.candidates[0]??"?");
       outputs.push(pieces.map((p,i)=>{
         const label=labels[i]??"?";features.push({feature:p.result.feature,label,alphabet,scope:p.result.scope});
         return p.gap+label;
