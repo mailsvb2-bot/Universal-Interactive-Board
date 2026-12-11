@@ -40,6 +40,51 @@ def single(values):
     return values[0]
 
 
+def portable_graph(path, dinov2=False):
+    model = onnx.load(str(path))
+    # GatherBlockQuantized uses INT4 tensor types introduced in opset 21.
+    # Convert operator schemas before quantization; simply raising the
+    # opset number leaves legacy ReduceMean axes attributes invalid.
+    opset = next(v.version for v in model.opset_import if v.domain == "")
+    if opset < 21:
+        model = onnx.version_converter.convert_version(model, 21)
+    # DINOv2 exports bicubic interpolation over an NHWC positional grid.
+    # ORT's portable cubic kernel supports spatial axes in NCHW layout.
+    # Preserve interpolation exactly by transposing the tensor and all
+    # axis-dependent vectors, then undoing the transpose.
+    graph = model.graph
+    nodes = []
+    for node in graph.node:
+        if not dinov2 or node.op_type != "Resize" or node.name != "/embeddings/Resize":
+            nodes.append(node)
+            continue
+        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
+        if attrs.get("mode") != b"cubic":
+            nodes.append(node)
+            continue
+        # The positional grid is NHWC in the upstream exported graph.
+        # Explicit axes (if present) need a separate contract.
+        if "axes" in attrs or len(node.input) < 3 or node.input[1]:
+            raise ValueError("Unsupported positional Resize signature")
+        prefix = node.name + "_portable"
+        perm = [0, 3, 1, 2]
+        indices = prefix + "_indices"
+        graph.initializer.append(onnx.helper.make_tensor(indices, onnx.TensorProto.INT64, [4], perm))
+        nodes.append(onnx.helper.make_node("Transpose", [node.input[0]], [prefix+"_nchw"], perm=perm))
+        inputs = list(node.input)
+        inputs[0] = prefix+"_nchw"
+        for i in (2, 3):
+            if i < len(inputs) and inputs[i]:
+                name = prefix+f"_vector_{i}"
+                nodes.append(onnx.helper.make_node("Gather", [inputs[i], indices], [name], axis=0))
+                inputs[i] = name
+        nodes.append(onnx.helper.make_node("Resize", inputs, [prefix+"_resized"], name=prefix, **attrs))
+        nodes.append(onnx.helper.make_node("Transpose", [prefix+"_resized"], list(node.output), perm=[0,2,3,1]))
+    del graph.node[:]
+    graph.node.extend(nodes)
+    return model
+
+
 def prepare(model_id, revision, dest):
     repo, kind = SOURCES[model_id]
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
@@ -98,13 +143,14 @@ def prepare(model_id, revision, dest):
                 # Weight-only int4 preserves floating point convolutions, unlike
                 # upstream TrOCR INT8 ConvInteger, and compresses embeddings too.
                 quantizer=MatMulNBitsQuantizer(
-                    onnx.load(str(original)),
+                    portable_graph(original, dinov2=model_id=="cyrillic" and role=="encoder"),
                     algo_config=DefaultWeightOnlyQuantConfig(
                         block_size=32, is_symmetric=True, bits=4,
                         op_types_to_quantize=("MatMul","Gather"),
                         quant_axes=(("MatMul",0),("Gather",1))))
                 quantizer.process()
                 quantizer.model.save_model_to_file(str(source),use_external_data_format=False)
+                onnx.checker.check_model(str(source))
                 put(role,source,role+".onnx")
             bundle=pathlib.Path(temporary)/"tokenizer-bundle.json"
             bundle.write_text(json.dumps({"tokenizer":load_json(download("tokenizer.json")),"config":load_json(download("tokenizer_config.json"))},ensure_ascii=False),encoding="utf-8")
