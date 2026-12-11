@@ -37,7 +37,7 @@ test("failed inference never silently switches models",async()=>{
   assert.equal(models.selected,"bad");
 });
 
-import {decodeImageCTC,decodeAutoregressive,imageTensor,MODEL_SPECS} from "./handwriting-pack.js";
+import {decodeImageCTC,decodeAutoregressive,imageTensor,MODEL_SPECS,inkLayout} from "./handwriting-pack.js";
 
 test("image CTC supports first and last blank",()=>{
   assert.equal(decodeImageCTC([0,1,1,0,0,1],3,["Я"],0),"ЯЯ");
@@ -51,4 +51,19 @@ test("image input follows configured channel order",()=>{
   const image={width:1,height:1,data:new Uint8Array([255,0,0,255])};
   assert.deepEqual(Array.from(imageTensor(image,[0,0,0],[1,1,1],"bgr")),[0,0,1]);
   assert.equal(Object.keys(MODEL_SPECS).length,4);
+});
+
+test("ink layout preserves aspect ratio and reserves full pen radius",()=>{
+  const layout=inkLayout({w:10,h:20},1022,182,"center");
+  assert.equal(layout.a,layout.b);
+  assert.ok(layout.x>=layout.lineWidth/2);
+  assert.ok(layout.y>=layout.lineWidth/2);
+  const wide=inkLayout({w:200,h:10},320,48,"ctc-pad");
+  assert.ok(wide.contentWidth<=320);
+  const thin=inkLayout({w:10,h:20},320,48,"ctc-pad");
+  assert.ok(thin.contentWidth<320);
+});
+test("CTC right padding is zero after normalization, not white",()=>{
+  const image={width:2,height:1,contentWidth:1,data:new Uint8Array([255,255,255,255,255,255,255,255])};
+  assert.deepEqual(Array.from(imageTensor(image,[.5,.5,.5],[.5,.5,.5])),[1,0,1,0,1,0]);
 });

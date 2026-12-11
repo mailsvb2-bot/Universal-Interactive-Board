@@ -9,33 +9,46 @@ export const MODEL_SPECS=Object.freeze({
 const MAX_BYTES=400*1024*1024;
 const MAX_TOKENS=64;
 
-export function rasterInk(strokes,width,height,stretch=false){
+export function inkLayout(bounds,width,height,mode){
+  const {w,h}=bounds;
+  const lineWidth=Math.max(1,height/24);
+  const margin=Math.max(4,Math.ceil(lineWidth/2)+2);
+  const sx=(width-2*margin)/w,sy=(height-2*margin)/h;
+  if(sx<=0||sy<=0)throw Error("Недостаточный размер изображения");
+  const scale=Math.min(sx,sy);
+  const a=mode==="stretch"?sx:scale,b=mode==="stretch"?sy:scale;
+  const contentWidth=Math.min(width,Math.ceil(w*a+2*margin));
+  return {a,b,lineWidth,x:mode==="center"?(width-w*a)/2:margin,y:(height-h*b)/2,contentWidth};
+}
+
+export function rasterInk(strokes,width,height,mode="left"){
   if(!Number.isInteger(width)||!Number.isInteger(height)||width<16||height<16||width>2048||height>512)throw Error("Некорректный размер изображения");
   const points=strokes.flat();
   if(!points.length||points.length>8192||points.some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)))throw Error("Некорректные штрихи");
   const x=Math.min(...points.map(p=>p.x)),y=Math.min(...points.map(p=>p.y));
   const w=Math.max(1,Math.max(...points.map(p=>p.x))-x),h=Math.max(1,Math.max(...points.map(p=>p.y))-y);
-  const sx=(width-8)/w,sy=(height-8)/h,scale=Math.min(sx,sy);
-  const a=stretch?sx:scale,b=stretch?sy:scale;
+  if(!["left","center","stretch","ctc-pad"].includes(mode))throw Error("Некорректная геометрия изображения");
+  const layout=inkLayout({w,h},width,height,mode),{a,b}=layout;
   const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
   const ctx=canvas.getContext("2d",{willReadFrequently:true});
   if(!ctx)throw Error("Растеризация недоступна");
   ctx.fillStyle="#fff";ctx.fillRect(0,0,width,height);
-  ctx.strokeStyle="#000";ctx.fillStyle="#000";ctx.lineWidth=Math.max(1,height/24);ctx.lineCap="round";ctx.lineJoin="round";
+  ctx.strokeStyle="#000";ctx.fillStyle="#000";ctx.lineWidth=layout.lineWidth;ctx.lineCap="round";ctx.lineJoin="round";
   for(const stroke of strokes){
     if(!stroke.length)continue;
-    ctx.beginPath();ctx.moveTo(4+(stroke[0].x-x)*a,4+(stroke[0].y-y)*b);
-    for(const p of stroke.slice(1))ctx.lineTo(4+(p.x-x)*a,4+(p.y-y)*b);
-    if(stroke.length===1){ctx.arc(4+(stroke[0].x-x)*a,4+(stroke[0].y-y)*b,ctx.lineWidth/2,0,Math.PI*2);ctx.fill();}
+    ctx.beginPath();ctx.moveTo(layout.x+(stroke[0].x-x)*a,layout.y+(stroke[0].y-y)*b);
+    for(const p of stroke.slice(1))ctx.lineTo(layout.x+(p.x-x)*a,layout.y+(p.y-y)*b);
+    if(stroke.length===1){ctx.arc(layout.x+(stroke[0].x-x)*a,layout.y+(stroke[0].y-y)*b,ctx.lineWidth/2,0,Math.PI*2);ctx.fill();}
     else ctx.stroke();
   }
-  return ctx.getImageData(0,0,width,height);
+  const image=ctx.getImageData(0,0,width,height);
+  return {width,height,data:image.data,contentWidth:mode==="ctc-pad"?layout.contentWidth:width};
 }
 
 export function imageTensor(image,mean,std,order="rgb"){
   if(!Array.isArray(mean)||!Array.isArray(std)||mean.length!==3||std.length!==3||mean.some(v=>!Number.isFinite(v))||std.some(v=>!Number.isFinite(v)||v<=0)||!["rgb","bgr"].includes(order))throw Error("Некорректная нормализация");
   const n=image.width*image.height,out=new Float32Array(3*n);
-  for(let c=0;c<3;c++)for(let i=0;i<n;i++)out[c*n+i]=(image.data[4*i+(order==="bgr"?2-c:c)]/255-mean[c])/std[c];
+  for(let c=0;c<3;c++)for(let i=0;i<n;i++)out[c*n+i]=i%image.width>=(image.contentWidth??image.width)?0:(image.data[4*i+(order==="bgr"?2-c:c)]/255-mean[c])/std[c];
   return out;
 }
 
@@ -142,15 +155,20 @@ export class ModelPacks{
       const first=await open(spec.kind==="vision"?f.encoder:f.model);
       const input=c.input;
       if(!input||!first.inputNames.includes(input.name))throw Error("Несовместимый вход изображения");
-      const tensor=strokes=>new ort.Tensor("float32",imageTensor(rasterInk(strokes,input.width,input.height,input.stretch===true),input.mean,input.std,input.order),[1,3,input.height,input.width]);
+      const tensor=strokes=>new ort.Tensor("float32",imageTensor(rasterInk(strokes,input.width,input.height,input.layout??(input.stretch===true?"stretch":"left")),input.mean,input.std,input.order),[1,3,input.height,input.width]);
       const proposal=text=>typeof text==="string"&&text.trim()?[{label:text.trim(),score:0}]:[];
       if(spec.kind==="ctc"){
         if(typeof c.charset!=="string"||!c.charset.length||Array.from(c.charset).length>4096||!first.outputNames.includes(c.output))throw Error("Несовместимый CTC комплект");
         const charset=Array.from(c.charset);
         return {release,recognize:async strokes=>{
-          const out=(await first.run({[input.name]:tensor(strokes)}))[c.output];
-          if(!out||out.dims.length!==3||out.dims[0]!==1||out.dims[2]!==charset.length+1)throw Error("Размерность CTC не совпадает");
-          return proposal(decodeImageCTC(out.data,out.dims[1],charset,c.blank));
+          const pixels=tensor(strokes);
+          let outputs;
+          try{
+            outputs=await first.run({[input.name]:pixels});
+            const out=outputs[c.output];
+            if(!out||out.dims.length!==3||out.dims[0]!==1||out.dims[2]!==charset.length+1)throw Error("Размерность CTC не совпадает");
+            return proposal(decodeImageCTC(out.data,out.dims[1],charset,c.blank));
+          }finally{pixels.dispose();for(const out of Object.values(outputs??{}))out.dispose();}
         }};
       }
       if(typeof runtime.tokenizer!=="function")throw Error("Локальный токенизатор недоступен");
@@ -158,14 +176,24 @@ export class ModelPacks{
       const second=await open(f.decoder),d=c.decoder;
       if(!d||!first.outputNames.includes(c.output)||!second.inputNames.includes(d.ids)||!second.inputNames.includes(d.hidden)||!second.outputNames.includes(d.output)||second.inputNames.length!==2)throw Error("Несовместимая сигнатура энкодера/декодера");
       return {release,recognize:async strokes=>{
-        const hidden=(await first.run({[input.name]:tensor(strokes)}))[c.output];
-        if(!hidden)throw Error("Нет выхода энкодера");
-        const text=await decodeAutoregressive(async ids=>{
-          const result=(await second.run({[d.ids]:new ort.Tensor("int64",BigInt64Array.from(ids,BigInt),[1,ids.length]),[d.hidden]:hidden}))[d.output];
-          if(!result||result.dims.length!==3||result.dims[0]!==1||result.dims[1]!==ids.length)throw Error("Размерность декодера не совпадает");
-          return result.data.subarray((ids.length-1)*result.dims[2],ids.length*result.dims[2]);
-        },ids=>tokenizer.decode(ids,{skip_special_tokens:true}),d.start,d.eos);
-        return proposal(text);
+        const pixels=tensor(strokes);
+        let encoded;
+        try{
+          encoded=await first.run({[input.name]:pixels});
+          const hidden=encoded[c.output];
+          if(!hidden)throw Error("Нет выхода энкодера");
+          const text=await decodeAutoregressive(async ids=>{
+            const tokens=new ort.Tensor("int64",BigInt64Array.from(ids,BigInt),[1,ids.length]);
+            let outputs;
+            try{
+              outputs=await second.run({[d.ids]:tokens,[d.hidden]:hidden});
+              const result=outputs[d.output];
+              if(!result||result.dims.length!==3||result.dims[0]!==1||result.dims[1]!==ids.length)throw Error("Размерность декодера не совпадает");
+              return result.data.slice((ids.length-1)*result.dims[2],ids.length*result.dims[2]);
+            }finally{tokens.dispose();for(const out of Object.values(outputs??{}))out.dispose();}
+          },ids=>tokenizer.decode(ids,{skip_special_tokens:true}),d.start,d.eos);
+          return proposal(text);
+        }finally{pixels.dispose();for(const out of Object.values(encoded??{}))out.dispose();}
       }};
     }catch(error){await release();throw error;}
   }

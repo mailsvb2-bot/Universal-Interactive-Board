@@ -314,7 +314,7 @@ def prepare(model_id, revision, dest):
             dictionary.append(" ")
         if out.ndim != 3 or out.shape[-1] != len(dictionary)+1:
             raise ValueError("PP-OCR dictionary/class count mismatch")
-        m.update(input={"name":inp.name,"width":width,"height":height,"mean":[.5]*3,"std":[.5]*3,"order":"bgr"},output=output,charset="".join(dictionary),blank=0)
+        m.update(input={"name":inp.name,"width":width,"height":height,"mean":[.5]*3,"std":[.5]*3,"order":"bgr","layout":"ctc-pad"},output=output,charset="".join(dictionary),blank=0)
     else:
         config = load_json(download("config.json"))
         prep = load_json(download("preprocessor_config.json"))
