@@ -6,7 +6,7 @@ export const MODEL_SPECS=Object.freeze({
   ppocr:{label:"PP-OCR · кириллица",kind:"ctc",alphabet:2},
   trocr:{label:"TrOCR · русский",kind:"vision",alphabet:2}
 });
-const MAX_BYTES=384*1024*1024;
+const MAX_BYTES=400*1024*1024;
 const MAX_TOKENS=64;
 
 export function rasterInk(strokes,width,height,stretch=false){
