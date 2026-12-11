@@ -148,3 +148,10 @@ body.forced-landscape.touch-board #landscape{display:none}
 #recording-indicator{color:#b91c1c;font-weight:700;}
 #recordings-dialog{width:min(36rem,90vw);max-height:85vh;overflow:auto;}
 #recordings-list{display:block;width:100%;margin:.5rem 0;}
+
+#viewport{position:relative}
+#smart-writing-status{position:absolute;z-index:3;top:6px;left:8px;max-width:calc(100% - 16px);background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:6px;padding:4px 8px;font-size:12px;pointer-events:none}
+body.touch-board #smart-writing .tool-symbol{font-size:17px}
+body.touch-board #smart-writing{order:1}
+body.touch-board #pan-mode,body.touch-board #undo-edit,body.touch-board #redo-edit{order:2}
+.handwriting-actions[data-automatic="true"] #handwriting-next,.handwriting-actions[data-automatic="true"] #handwriting-space,.handwriting-actions[data-automatic="true"] #handwriting-line{display:none}

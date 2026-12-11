@@ -134,6 +134,10 @@ export class BoardBridge {
     return n?this.read(n):null;
   }
   recognizeDigit(strokes,alphabet=0){const bytes=this.handwritingInput(strokes,alphabet);return bytes?new TextDecoder().decode(bytes).split(","):[];}
+  recognizeGlyph(strokes,alphabet){
+    const bytes=this.handwritingInput(strokes,300+alphabet);
+    return bytes?new TextDecoder().decode(bytes).split("\n").map(row=>{const [score,label]=row.split("\t");return {score:Number(score),label};}):[];
+  }
   recognizeWord(strokes,alphabet){
     const bytes=this.handwritingInput(strokes,200+alphabet);
     return bytes?new TextDecoder().decode(bytes).split("\n").map(row=>{const [score,label]=row.split("\t");return {score:Number(score),label};}):[];

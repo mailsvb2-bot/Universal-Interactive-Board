@@ -1453,6 +1453,16 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
                 .into_bytes();
             return state.buffer.len() as i32;
         }
+        if (300..=303).contains(&alphabet) {
+            let result = uib_board::handwriting::recognize_glyph(&strokes, alphabet - 300);
+            state.buffer = result
+                .iter()
+                .map(|c| format!("{}\t{}", c.score, c.label))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_bytes();
+            return state.buffer.len() as i32;
+        }
         let result = uib_board::handwriting::recognize_glyph(&strokes, alphabet);
         state.buffer = result
             .iter()
