@@ -484,3 +484,10 @@ test("local digit recognition uses canonical WASM and rejects malformed traces",
   assert.deepEqual(b.recognizeDigit([[{x:1,y:1},{x:1,y:1}]]),[]);
   assert.throws(()=>b.recognizeDigit([]));
 });
+
+test("local alphabet recognition supports explicit Latin and Cyrillic selection",async()=>{
+  const b=await board(),a=[[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]];
+  assert.equal(b.recognizeDigit(a,1)[0],"A");
+  assert.equal(b.recognizeDigit(a,2)[0],"А");
+  assert.deepEqual(b.recognizeDigit(a,99),[]);
+});

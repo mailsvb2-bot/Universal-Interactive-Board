@@ -1366,7 +1366,7 @@ pub extern "C" fn prepare_text() -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn recognize_digit() -> i32 {
+pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
     STATE.with_borrow_mut(|state| {
         // Input: count, then point counts and f64 coordinate pairs.
         let mut data = state.buffer.as_slice();
@@ -1408,7 +1408,7 @@ pub extern "C" fn recognize_digit() -> i32 {
         if !data.is_empty() {
             return -1;
         }
-        let result = uib_board::handwriting::recognize_digit(&strokes);
+        let result = uib_board::handwriting::recognize_glyph(&strokes, alphabet);
         state.buffer = result
             .iter()
             .map(|c| c.label.as_str())

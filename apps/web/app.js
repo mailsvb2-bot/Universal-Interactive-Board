@@ -541,7 +541,7 @@ try{
   let handwriting=null;
   function handwritingControls(){
     el("handwriting-start").disabled=Boolean(handwriting)||pageBusy()||editingBlocked();
-    for(const id of ["handwriting-next","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||pageBusy()||editingBlocked();
+    for(const id of ["handwriting-next","handwriting-space","handwriting-line","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||pageBusy()||editingBlocked();
   }
   function handwritingGroup(){
     if(!handwriting||!handwriting.pending.length)return false;
@@ -553,20 +553,24 @@ try{
       for(let i=0;i<n;i++)points.push({x:v.getFloat64(50+i*16,true),y:v.getFloat64(58+i*16,true)});
       strokes.push(points);
     }
-    const candidates=bridge.recognizeDigit(strokes);
+    const candidates=bridge.recognizeDigit(strokes,Number(el("handwriting-alphabet").value));
     handwriting.groups.push(candidates[0]??"?");handwriting.pending=[];
-    report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Цифра не распознана · исправьте вручную");
+    report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
   }
   el("handwriting-start").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting)return;
     handwriting={page:currentPage,pending:[],groups:[]};
     el("pen-tool").click();
-    report("Напишите одну цифру, затем нажмите «Следующая цифра»");handwritingControls();
+    report("Напишите один символ, затем нажмите «Следующий символ»");handwritingControls();
   };
   el("handwriting-next").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
     try{handwritingGroup();}catch(e){report(e.message);}
+  };
+  for(const [id,separator] of [["handwriting-space"," "],["handwriting-line","\n"]])el(id).onclick=()=>{
+    if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
+    try{handwritingGroup();if(handwriting.groups.length)handwriting.groups.push(separator);}catch(e){report(e.message);}
   };
   el("handwriting-cancel").onclick=()=>{handwriting=null;handwritingControls();report("Распознавание сброшено; штрихи сохранены");};
   el("handwriting-finish").onclick=()=>{

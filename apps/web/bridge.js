@@ -113,13 +113,13 @@ export class BoardBridge {
   remoteCount(){return this.w.remote_preview_count();}
   renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
   *textPackets(){for(let i=0,n=this.w.text_count();i<n;i++)yield this.read(this.w.text_packet(i));}
-  recognizeDigit(strokes){
+  recognizeDigit(strokes,alphabet=0){
     const count=strokes.reduce((n,s)=>n+s.length,0);
     if(!strokes.length||strokes.length>32||count>8192)throw new Error("Слишком много штрихов");
     const bytes=new ArrayBuffer(4+4*strokes.length+16*count),v=new DataView(bytes);
     v.setUint32(0,strokes.length,true);let offset=4;
     for(const stroke of strokes){v.setUint32(offset,stroke.length,true);offset+=4;for(const p of stroke){v.setFloat64(offset,p.x,true);v.setFloat64(offset+8,p.y,true);offset+=16;}}
-    this.write(bytes);const n=this.w.recognize_digit();
+    this.write(bytes);const n=this.w.recognize_digit(alphabet);
     if(n<0)throw new Error("Некорректные штрихи");
     return n?new TextDecoder().decode(this.read(n)).split(","):[];
   }

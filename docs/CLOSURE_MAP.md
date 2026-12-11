@@ -66,3 +66,5 @@ Unicode text UI increment: explicit multiline textarea, editable position and si
 Text layout now uses shared grapheme-aware wrapping for Canvas, PNG, SVG and PDF; PDF preserves visible text as raster-derived rectangles, not searchable text. Mixed clear persists ink and text tombstones in one IndexedDB batch with grouped history. WASM replay and layout regression tests added; actual CI results pending.
 
 Handwriting increment: explicit isolated-digit mode, bounded local Rust template classifier, WASM adapter, manual glyph segmentation, editable Unicode proposal through existing text dialog and commit owner. Original ink remains visible and durable. No automatic word segmentation, alphabet or cursive recognition, language model, trained model, confidence calibration or device acceptance claimed. CI pending.
+
+Expanded isolated glyph recognition to uppercase Latin and Cyrillic (including Ё), explicit alphabet selection, spaces and newlines; fixed actual rustfmt and Clippy failures. Manual glyph grouping remains required; no cursive or universal language claim.

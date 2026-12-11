@@ -17,11 +17,17 @@ fn raster(strokes: &[Vec<Point>]) -> Option<[bool; GRID * GRID]> {
         return None;
     }
     let count: usize = strokes.iter().map(Vec::len).sum();
-    if count < 2 || count > MAX_INPUT || strokes.iter().any(Vec::is_empty) {
+    if !(2..=MAX_INPUT).contains(&count) || strokes.iter().any(Vec::is_empty) {
         return None;
     }
-    let mut lo = Point { x: f64::INFINITY, y: f64::INFINITY };
-    let mut hi = Point { x: f64::NEG_INFINITY, y: f64::NEG_INFINITY };
+    let mut lo = Point {
+        x: f64::INFINITY,
+        y: f64::INFINITY,
+    };
+    let mut hi = Point {
+        x: f64::NEG_INFINITY,
+        y: f64::NEG_INFINITY,
+    };
     for p in strokes.iter().flatten() {
         if !p.x.is_finite() || !p.y.is_finite() || p.x.abs() > 1e6 || p.y.abs() > 1e6 {
             return None;
@@ -98,6 +104,71 @@ const DIGITS: [(&str, &str); 10] = [
     ("9", "8,5 6,0 2,0 0,2 0,4 2,6 6,6 8,4 8,7 5,10"),
 ];
 
+const LATIN: [(&str, &str); 26] = [
+    ("A", "0,10 4,0 8,10;2,6 6,6"),
+    ("B", "0,10 0,0 5,0 8,2 5,5 0,5;5,5 8,7 6,10 0,10"),
+    ("C", "8,1 5,0 2,1 0,4 0,7 2,10 6,10 8,9"),
+    ("D", "0,10 0,0 4,0 8,3 8,7 4,10 0,10"),
+    ("E", "8,0 0,0 0,10 8,10;0,5 6,5"),
+    ("F", "8,0 0,0 0,10;0,5 6,5"),
+    ("G", "8,1 4,0 0,3 0,7 3,10 8,10 8,5 4,5"),
+    ("H", "0,0 0,10;8,0 8,10;0,5 8,5"),
+    ("I", "0,0 8,0;4,0 4,10;0,10 8,10"),
+    ("J", "0,0 8,0 8,8 6,10 2,10 0,8"),
+    ("K", "0,0 0,10;8,0 0,5 8,10"),
+    ("L", "0,0 0,10 8,10"),
+    ("M", "0,10 0,0 4,6 8,0 8,10"),
+    ("N", "0,10 0,0 8,10 8,0"),
+    ("O", "2,0 6,0 8,2 8,8 6,10 2,10 0,8 0,2 2,0"),
+    ("P", "0,10 0,0 5,0 8,2 8,4 5,5 0,5"),
+    ("Q", "2,0 6,0 8,2 8,8 6,10 2,10 0,8 0,2 2,0;5,7 9,11"),
+    ("R", "0,10 0,0 5,0 8,2 8,4 5,5 0,5;4,5 8,10"),
+    ("S", "8,1 5,0 2,0 0,2 2,4 6,6 8,8 6,10 2,10 0,9"),
+    ("T", "0,0 8,0;4,0 4,10"),
+    ("U", "0,0 0,7 2,10 6,10 8,7 8,0"),
+    ("V", "0,0 4,10 8,0"),
+    ("W", "0,0 2,10 4,4 6,10 8,0"),
+    ("X", "0,0 8,10;8,0 0,10"),
+    ("Y", "0,0 4,5 8,0;4,5 4,10"),
+    ("Z", "0,0 8,0 0,10 8,10"),
+];
+
+const CYRILLIC: [(&str, &str); 33] = [
+    ("А", "0,10 4,0 8,10;2,6 6,6"),
+    ("Б", "8,0 0,0 0,10 6,10 8,8 6,5 0,5"),
+    ("В", "0,10 0,0 5,0 8,2 5,5 0,5;5,5 8,7 6,10 0,10"),
+    ("Г", "8,0 0,0 0,10"),
+    ("Д", "0,10 0,8 2,8 3,0 7,0 7,8 9,8 9,10;0,8 9,8"),
+    ("Е", "8,0 0,0 0,10 8,10;0,5 6,5"),
+    ("Ё", "8,0 0,0 0,10 8,10;0,5 6,5;2,-2 2,-2;6,-2 6,-2"),
+    ("Ж", "0,0 4,5 0,10;4,0 4,10;8,0 4,5 8,10"),
+    ("З", "8,1 5,0 2,0 0,2 2,4 6,6 8,8 6,10 2,10 0,9"),
+    ("И", "0,0 0,10 8,0 8,10"),
+    ("Й", "0,0 0,10 8,0 8,10;2,-3 4,-1 6,-3"),
+    ("К", "0,0 0,10;8,0 0,5 8,10"),
+    ("Л", "0,10 3,0 8,0 8,10"),
+    ("М", "0,10 0,0 4,6 8,0 8,10"),
+    ("Н", "0,0 0,10;8,0 8,10;0,5 8,5"),
+    ("О", "2,0 6,0 8,2 8,8 6,10 2,10 0,8 0,2 2,0"),
+    ("П", "0,10 0,0 8,0 8,10"),
+    ("Р", "0,10 0,0 5,0 8,2 8,4 5,5 0,5"),
+    ("С", "8,1 5,0 2,1 0,4 0,7 2,10 6,10 8,9"),
+    ("Т", "0,0 8,0;4,0 4,10"),
+    ("У", "0,0 4,6;8,0 2,10"),
+    ("Ф", "4,0 4,10;4,2 0,3 0,7 4,8 8,7 8,3 4,2"),
+    ("Х", "0,0 8,10;8,0 0,10"),
+    ("Ц", "0,0 0,8 7,8 7,0;7,8 9,8 9,10"),
+    ("Ч", "0,0 0,5 8,5;8,0 8,10"),
+    ("Ш", "0,0 0,10 8,10 8,0;4,0 4,10"),
+    ("Щ", "0,0 0,8 8,8 8,0;4,0 4,8;8,8 10,8 10,10"),
+    ("Ъ", "0,0 3,0 3,10 7,10 9,8 7,5 3,5"),
+    ("Ы", "0,0 0,10 4,10 6,8 4,5 0,5;9,0 9,10"),
+    ("Ь", "0,0 0,10 6,10 8,8 6,5 0,5"),
+    ("Э", "0,1 4,0 8,3 8,7 4,10 0,9;3,5 8,5"),
+    ("Ю", "0,0 0,10;0,5 3,5;5,0 8,2 8,8 5,10 3,8 3,2 5,0"),
+    ("Я", "8,10 8,0 3,0 0,2 0,4 3,5 8,5;4,5 0,10"),
+];
+
 fn prototype(s: &str) -> Vec<Vec<Point>> {
     s.split(';')
         .map(|stroke| {
@@ -118,10 +189,21 @@ fn prototype(s: &str) -> Vec<Vec<Point>> {
 /// Return ranked heuristic candidates, not calibrated probabilities.
 /// The caller must ask the user to confirm; unknown ink stays untouched.
 pub fn recognize_digit(strokes: &[Vec<Point>]) -> Vec<Candidate> {
+    recognize_glyph(strokes, 0)
+}
+
+/// Language selection avoids confusing visually identical alphabets.
+pub fn recognize_glyph(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> {
     let Some(input) = raster(strokes) else {
         return Vec::new();
     };
-    let mut results: Vec<_> = DIGITS
+    let templates: &[(&str, &str)] = match alphabet {
+        0 => &DIGITS,
+        1 => &LATIN,
+        2 => &CYRILLIC,
+        _ => return Vec::new(),
+    };
+    let mut results: Vec<_> = templates
         .iter()
         .filter_map(|(label, pattern)| {
             let reference = raster(&prototype(pattern))?;
