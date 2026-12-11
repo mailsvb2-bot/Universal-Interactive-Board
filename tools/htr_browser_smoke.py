@@ -17,15 +17,16 @@ def main():
     parser.add_argument("--corpus",type=pathlib.Path)
     parser.add_argument("--training-writers",type=pathlib.Path)
     parser.add_argument("--report",type=pathlib.Path)
+    parser.add_argument("--exploratory",action="store_true",help="Training overlap is unknown; do not claim independent accuracy")
     args=parser.parse_args()
     pack=args.pack.resolve()
     samples=[]
     if args.corpus:
-        if not args.training_writers or not args.report:
-            parser.error("Corpus requires training-writers and report")
+        if not args.report or (not args.training_writers and not args.exploratory):
+            parser.error("Corpus requires report and training-writers or explicit exploratory mode")
         samples=[json.loads(line) for line in args.corpus.read_text(encoding="utf-8").splitlines() if line.strip()]
         from handwriting_metrics import evaluate
-        excluded=set(json.loads(args.training_writers.read_text(encoding="utf-8")))
+        excluded=set(json.loads(args.training_writers.read_text(encoding="utf-8"))) if args.training_writers else set()
         evaluate([{**s,"prediction":""} for s in samples],excluded)
         for sample in samples:
             if sample["alphabet"] not in (1,2) or not sample["strokes"]:
@@ -66,7 +67,7 @@ def main():
                             const choices=await models.run(recognize=>recognize(sample.strokes,sample.alphabet));
                             prediction=choices[0]?.label??"";
                         }catch(e){error=String(e);}
-                        records.push({id:sample.id,writer:sample.writer,reference:sample.reference,prediction,latency_ms:performance.now()-start,error});
+                        records.push({id:sample.id,writer:sample.writer,reference:sample.reference,category:sample.category??"unspecified",prediction,latency_ms:performance.now()-start,error});
                     }
                     return {id,candidates,records,installMs};
                 } finally {await packs.release();}
@@ -77,8 +78,10 @@ def main():
                 from handwriting_metrics import evaluate
                 records=result["records"]
                 metrics=evaluate(records,excluded) if records else None
-                report={"model":manifest["id"],"provenance":manifest.get("provenance"),"files":manifest["files"],"install_ms":result["installMs"],"metrics":metrics,"failures":sum(bool(r["error"]) for r in records),"records":records}
+                groups={category:evaluate([r for r in records if r["category"]==category],excluded) for category in sorted({r["category"] for r in records})}
+                report={"evaluation_scope":"exploratory_unknown_training_overlap" if args.exploratory else "declared_training_writer_exclusion","by_category":groups,"model":manifest["id"],"provenance":manifest.get("provenance"),"files":manifest["files"],"install_ms":result["installMs"],"metrics":metrics,"failures":sum(bool(r["error"]) for r in records),"records":records}
                 args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+                print(json.dumps({k:v for k,v in report.items() if k not in ("records","files")},ensure_ascii=False),flush=True)
             browser.close()
     finally:
         server.shutdown()
