@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 pub mod coordinates;
 pub mod edit;
 pub mod eraser;
+pub mod handwriting;
 pub mod history;
 pub mod ink;
 pub mod input;
@@ -330,13 +331,31 @@ impl Board {
     /// Clear uses the existing visibility register, not a second document model.
     pub fn prepare_clear(&self, ids: &[u128], author: u128) -> Result<Vec<edit::Edit>, ApplyError> {
         let targets = self.visible_page_objects();
+        self.prepare_hide(&targets, ids, author)
+    }
+
+    /// The same visibility operations serve clear and selected ink conversion.
+    pub fn prepare_hide(
+        &self,
+        targets: &[u128],
+        ids: &[u128],
+        author: u128,
+    ) -> Result<Vec<edit::Edit>, ApplyError> {
         if ids.len() != targets.len() || self.edits.len() + ids.len() > 100_000 {
             return Err(ApplyError::Capacity);
         }
         let mut unique = std::collections::BTreeSet::new();
         let mut clock = self.max_edit_clock();
         let mut result = Vec::with_capacity(ids.len());
-        for (target, &id) in targets.into_iter().zip(ids) {
+        let mut selected = std::collections::BTreeSet::new();
+        for (&target, &id) in targets.iter().zip(ids) {
+            if !selected.insert(target)
+                || !self.on_active_page(target)
+                || self.stroke(target).is_none()
+                || self.winner(target).is_some_and(|op| !op.visible)
+            {
+                return Err(ApplyError::InvalidStroke);
+            }
             if !unique.insert(id) {
                 return Err(ApplyError::ConflictingId);
             }

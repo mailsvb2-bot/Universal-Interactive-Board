@@ -1364,3 +1364,148 @@ pub extern "C" fn prepare_text() -> i32 {
         state.buffer.len() as i32
     })
 }
+
+#[no_mangle]
+pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        // Input: count, then point counts and f64 coordinate pairs.
+        let mut data = state.buffer.as_slice();
+        let take_u32 = |data: &mut &[u8]| -> Option<usize> {
+            let (head, tail) = data.split_at_checked(4)?;
+            *data = tail;
+            Some(u32::from_le_bytes(head.try_into().ok()?) as usize)
+        };
+        let Some(count) = take_u32(&mut data) else {
+            return -1;
+        };
+        if !(1..=128).contains(&count) {
+            return -1;
+        }
+        let mut strokes = Vec::new();
+        let mut total = 0;
+        for _ in 0..count {
+            let Some(n) = take_u32(&mut data) else {
+                return -1;
+            };
+            if n == 0 || n > 8192 - total {
+                return -1;
+            }
+            total += n;
+            if total > 8192 {
+                return -1;
+            }
+            let Some((bytes, tail)) = data.split_at_checked(n * 16) else {
+                return -1;
+            };
+            data = tail;
+            strokes.push(
+                bytes
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|p| Point {
+                        x: f64::from_le_bytes(p[..8].try_into().unwrap()),
+                        y: f64::from_le_bytes(p[8..].try_into().unwrap()),
+                    })
+                    .collect(),
+            );
+        }
+        if !data.is_empty() {
+            return -1;
+        }
+        if alphabet == 100 {
+            let Some(lines) = uib_board::handwriting::segment(&strokes) else {
+                return -1;
+            };
+            state.buffer = lines
+                .iter()
+                .map(|line| {
+                    line.iter()
+                        .map(|group| {
+                            group
+                                .iter()
+                                .map(usize::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(";")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_bytes();
+            return state.buffer.len() as i32;
+        }
+        if alphabet == 101 {
+            let Some(descriptor) = uib_board::handwriting::descriptor(&strokes) else {
+                return 0;
+            };
+            state.buffer = descriptor.to_vec();
+            return 32;
+        }
+        let result = uib_board::handwriting::recognize_glyph(&strokes, alphabet);
+        state.buffer = result
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+            .into_bytes();
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_hide() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let (pairs, rest) = state.buffer.as_chunks::<32>();
+        if !rest.is_empty() || pairs.is_empty() || pairs.len() > 512 {
+            return -1;
+        }
+        let targets: Vec<_> = pairs
+            .iter()
+            .map(|pair| u128::from_le_bytes(pair[..16].try_into().unwrap()))
+            .collect();
+        let ids: Vec<_> = pairs
+            .iter()
+            .map(|pair| u128::from_le_bytes(pair[16..].try_into().unwrap()))
+            .collect();
+        let Ok(edits) = state.board.prepare_hide(&targets, &ids, state.author) else {
+            return -1;
+        };
+        state.buffer.clear();
+        for edit in &edits {
+            let Ok(packet) = (Message::Edit {
+                room: 1,
+                edit: *edit,
+            })
+            .encode() else {
+                return -1;
+            };
+            state
+                .buffer
+                .extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            state.buffer.extend_from_slice(&packet);
+        }
+        state.staged_eraser = edits;
+        state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn handwriting_distance() -> f64 {
+    STATE.with_borrow(|state| {
+        if state.buffer.len() != 64 {
+            return f64::INFINITY;
+        }
+        let a = state.buffer[..32].try_into().unwrap();
+        let b = state.buffer[32..].try_into().unwrap();
+        uib_board::handwriting::descriptor_distance(a, b)
+    })
+}

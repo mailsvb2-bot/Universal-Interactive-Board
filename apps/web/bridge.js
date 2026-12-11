@@ -68,6 +68,13 @@ export class BoardBridge {
     const hits=[];if(n){const data=this.read(n),v=new DataView(data);for(let i=0;i<n;i+=20)hits.push({target:data.slice(i,i+16),segment:v.getUint32(i+16,true)});}
     return hits;
   }
+  prepareHide(targets){
+    if(!targets.length||targets.length>512)throw new Error("Недопустимое число штрихов");
+    const bytes=new Uint8Array(targets.length*32);
+    targets.forEach((target,i)=>{bytes.set(new Uint8Array(target),i*32);bytes.set(crypto.getRandomValues(new Uint8Array(16)),i*32+16);});
+    this.write(bytes.buffer);
+    return this.decodeBatch(this.w.prepare_hide(),targets.length);
+  }
   prepareClear(){return this.prepareBatch(this.w.clear_target_count(),()=>this.w.prepare_clear());}
   prepareEraser(count){return this.prepareBatch(count,()=>this.w.prepare_eraser());}
   prepareBatch(count,prepare){
@@ -75,7 +82,10 @@ export class BoardBridge {
     const ids=new Uint8Array(count*16);
     for(let i=0;i<ids.length;i+=65536)crypto.getRandomValues(ids.subarray(i,i+65536));
     this.write(ids.buffer);
-    const data=this.read(prepare()),v=new DataView(data),packets=[];
+    return this.decodeBatch(prepare(),count);
+  }
+  decodeBatch(length,count){
+    const data=this.read(length),v=new DataView(data),packets=[];
     for(let offset=0;offset<data.byteLength;){
       const size=v.getUint32(offset,true);offset+=4;
       if(size<34||offset+size>data.byteLength)throw new Error("Некорректный пакет ластика");
@@ -113,6 +123,21 @@ export class BoardBridge {
   remoteCount(){return this.w.remote_preview_count();}
   renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
   *textPackets(){for(let i=0,n=this.w.text_count();i<n;i++)yield this.read(this.w.text_packet(i));}
+  handwritingInput(strokes,alphabet){
+    const count=strokes.reduce((n,s)=>n+s.length,0);
+    if(!strokes.length||strokes.length>128||count>8192)throw new Error("Слишком много штрихов");
+    const bytes=new ArrayBuffer(4+4*strokes.length+16*count),v=new DataView(bytes);
+    v.setUint32(0,strokes.length,true);let offset=4;
+    for(const stroke of strokes){v.setUint32(offset,stroke.length,true);offset+=4;for(const p of stroke){v.setFloat64(offset,p.x,true);v.setFloat64(offset+8,p.y,true);offset+=16;}}
+    this.write(bytes);const n=this.w.recognize_digit(alphabet);
+    if(n<0)throw new Error("Некорректные штрихи");
+    return n?this.read(n):null;
+  }
+  recognizeDigit(strokes,alphabet=0){const bytes=this.handwritingInput(strokes,alphabet);return bytes?new TextDecoder().decode(bytes).split(","):[];}
+  segmentHandwriting(strokes){const bytes=this.handwritingInput(strokes,100);return bytes?new TextDecoder().decode(bytes).split("\n").map(line=>line.split(";").map(group=>group.split(",").map(Number))):[];}
+  handwritingDescriptor(strokes){const bytes=this.handwritingInput(strokes,101);return bytes?Array.from(new Uint8Array(bytes)):null;}
+  handwritingDistance(a,b){if(a.length!==32||b.length!==32)return Infinity;this.write(Uint8Array.from([...a,...b]).buffer);return this.w.handwriting_distance();
+  }
   textWinner(object){const v=new DataView(object),n=this.w.text_winner(v.getBigUint64(8,true),v.getBigUint64(0,true));return n===0?null:decodeText(this.read(n));}
   prepareText(value){
     const text=new TextEncoder().encode(value.text);

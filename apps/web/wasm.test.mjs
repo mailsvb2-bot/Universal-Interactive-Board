@@ -476,3 +476,40 @@ test("text layout wraps graphemes and preserves explicit paragraphs",()=>{
   assert.equal(rows.map(r=>r.line).join(""),"ab😀cd你好");
   assert(rows.length>=3);assert.equal(rows[1].y,20+24*1.35);
 });
+
+test("local digit recognition uses canonical WASM and rejects malformed traces",async()=>{
+  const b=await board();
+  const candidates=b.recognizeDigit([[{x:10,y:30},{x:40,y:0},{x:40,y:100}]]);
+  assert.equal(candidates[0],"1");
+  assert.deepEqual(b.recognizeDigit([[{x:1,y:1},{x:1,y:1}]]),[]);
+  assert.throws(()=>b.recognizeDigit([]));
+});
+
+test("local alphabet recognition supports explicit Latin and Cyrillic selection",async()=>{
+  const b=await board(),a=[[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]];
+  assert.equal(b.recognizeDigit(a,1)[0],"A");
+  assert.equal(b.recognizeDigit(a,2)[0],"А");
+  assert.deepEqual(b.recognizeDigit(a,99),[]);
+});
+
+test("selected ink hide reuses canonical visibility batch and leaves other ink untouched",async()=>{
+  const b=await board(),targets=[];
+  for(let i=0;i<2;i++){
+    assert(b.begin(1,20+i*100,20,1,0x112233ff,3,1));
+    b.append(1,[{x:30+i*100,y:50,time:2}]);
+    const p=b.prepare(1,0);b.confirm();targets.push(p.slice(18,34));
+  }
+  assert.equal(b.count(),2);
+  const hidden=b.prepareHide([targets[0]]);
+  assert.equal(hidden.length,1);b.confirmEraser();
+  assert.equal(b.count(),1);assert.equal(b.objectState(targets[0]).visible,false);
+  assert.equal(b.objectState(targets[1]).visible,true);
+});
+
+test("automatic spatial segmentation and local descriptor use the canonical recognizer",async()=>{
+  const b=await board(),a=[{x:0,y:0},{x:0,y:40}],c=[{x:50,y:0},{x:50,y:40}],d=[{x:0,y:100},{x:0,y:140}];
+  assert.deepEqual(b.segmentHandwriting([a,c,d]),[[[0],[1]],[[2]]]);
+  const feature=b.handwritingDescriptor([a]);assert.equal(feature.length,32);
+  assert.equal(b.handwritingDistance(feature,feature),0);
+  assert.equal(b.recognizeDigit([[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]],3)[0],"Α");
+});
