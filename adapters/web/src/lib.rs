@@ -1443,6 +1443,16 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
             state.buffer = descriptor.to_vec();
             return 32;
         }
+        if (200..=203).contains(&alphabet) {
+            let result = uib_board::handwriting::sequence::recognize_word(&strokes, alphabet - 200);
+            state.buffer = result
+                .iter()
+                .map(|c| format!("{}\t{}", c.score, c.label))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_bytes();
+            return state.buffer.len() as i32;
+        }
         let result = uib_board::handwriting::recognize_glyph(&strokes, alphabet);
         state.buffer = result
             .iter()
@@ -1507,5 +1517,47 @@ pub extern "C" fn handwriting_distance() -> f64 {
         let a = state.buffer[..32].try_into().unwrap();
         let b = state.buffer[32..].try_into().unwrap();
         uib_board::handwriting::descriptor_distance(a, b)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn handwriting_context(alphabet: u32) -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.buffer.len() > 32768 || alphabet > 3 {
+            return -1;
+        }
+        let Ok(input) = std::str::from_utf8(&state.buffer) else {
+            return -1;
+        };
+        let mut tokens = Vec::new();
+        for row in input.split('\n') {
+            let mut candidates = Vec::new();
+            for entry in row.split(';').filter(|s| !s.is_empty()) {
+                let Some((score, label)) = entry.split_once('\t') else {
+                    return -1;
+                };
+                let Ok(score) = score.parse::<f64>() else {
+                    return -1;
+                };
+                if !score.is_finite() || label.is_empty() || label.len() > 64 {
+                    return -1;
+                }
+                candidates.push(uib_board::handwriting::Candidate {
+                    label: label.into(),
+                    score,
+                });
+            }
+            if candidates.len() > 3 {
+                return -1;
+            }
+            tokens.push(candidates);
+        }
+        if tokens.len() > 128 {
+            return -1;
+        }
+        state.buffer = uib_board::handwriting::sequence::contextualize(&tokens, alphabet)
+            .join("\n")
+            .into_bytes();
+        state.buffer.len() as i32
     })
 }

@@ -513,3 +513,10 @@ test("automatic spatial segmentation and local descriptor use the canonical reco
   assert.equal(b.handwritingDistance(feature,feature),0);
   assert.equal(b.recognizeDigit([[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]],3)[0],"Α");
 });
+
+test("sequence context ranks only visually supplied alternatives",async()=>{
+  const b=await board();
+  assert.deepEqual(b.handwritingContext([[{label:"HELLO",score:.1}],[{label:"WORD",score:.1},{label:"WORLD",score:.2}],[]],1),["HELLO","WORLD","?"]);
+  const a=[[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]];
+  assert.equal(b.recognizeWord(a,1)[0].label,"A");
+});
