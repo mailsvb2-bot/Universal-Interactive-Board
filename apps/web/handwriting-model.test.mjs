@@ -131,3 +131,36 @@ test("blank-dominant CTC abstains and malformed probabilities fail",()=>{
   assert.deepEqual(ctcCandidates([.99,.01],1,["a"],0,{format:"probabilities"}),[]);
   assert.throws(()=>ctcCandidates([1.2,-.2],1,["a"],0,{format:"probabilities"}));
 });
+
+
+import {agreeCandidates} from "./handwriting-model.js";
+test("model agreement uses rank not incompatible scores and preserves primary on disagreement",()=>{
+  const primary=[{label:"тир",score:0},{label:"мир",score:100}];
+  assert.equal(agreeCandidates(primary,[{label:"МИР",score:0}])[0].label,"мир");
+  assert.equal(agreeCandidates(primary,[{label:"дом",score:-100}])[0].label,"тир");
+  assert.equal(agreeCandidates([],primary)[0].label,"тир");
+});
+test("optional verifier runs once, same alphabet, within pinned operation",async()=>{
+  let calls=0;
+  const models=new HandwritingProviders([
+    {id:"ppocr",label:"P",scope:"line",alphabet:2,ready:()=>true,recognize:()=>[{label:"тир",score:0},{label:"мир",score:1}]},
+    {id:"trocr",label:"T",scope:"line",alphabet:2,ready:()=>true,recognize:()=>{calls++;return [{label:"мир",score:0}];}},
+    {id:"en",label:"E",scope:"line",alphabet:1,ready:()=>true,recognize:()=>{throw Error("wrong language");}}
+  ],"ppocr");
+  await models.run(async recognize=>{
+    assert.equal((await recognize([],2))[0].label,"мир");
+    assert.equal((await recognize([],2))[0].label,"тир");
+  },{verify:true});
+  assert.equal(calls,1);
+  assert.equal(models.selected,"ppocr");
+});
+test("verifier failure preserves primary and reports degraded execution",async()=>{
+  const events=[];
+  const models=new HandwritingProviders([
+    {id:"ppocr",label:"P",scope:"line",alphabet:2,ready:()=>true,recognize:()=>[{label:"текст",score:0}]},
+    {id:"trocr",label:"T",scope:"line",alphabet:2,ready:()=>true,recognize:()=>{throw Error("failed");}}
+  ],"ppocr");
+  const result=await models.run(recognize=>recognize([],2),{verify:true,onVerification:e=>events.push(e.status)});
+  assert.equal(result[0].label,"текст");
+  assert.deepEqual(events,["running","failed"]);
+});

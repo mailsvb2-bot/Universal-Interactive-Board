@@ -122,6 +122,18 @@ export class LocalHandwritingModel{
 
 // Single selected provider per recognition operation. Unavailable providers
 // cannot silently fall back. The lease pins the selection during inference.
+export function agreeCandidates(primary,secondary){
+  if(!primary.length)return secondary.slice(0,3);
+  if(!secondary.length)return primary.slice(0,3);
+  const key=s=>s.normalize("NFC").toLowerCase();
+  const second=new Map(secondary.map((c,i)=>[key(c.label),i]));
+  const shared=primary.map((c,i)=>({c,i,j:second.get(key(c.label))})).filter(v=>v.j!==undefined);
+  shared.sort((a,b)=>a.i+a.j-b.i-b.j||a.i-b.i);
+  const best=shared[0]?.c??primary[0];
+  const ordered=[best,...primary,...secondary],seen=new Set();
+  return ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
+}
+
 export class HandwritingProviders {
   #providers=new Map();
   #selected;
@@ -151,16 +163,34 @@ export class HandwritingProviders {
     if(!available.length)throw Error("Нет доступных моделей");
     return this.select(available[(index+1)%available.length].id);
   }
-  async run(operation){
+  async run(operation,{verify=false,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
     this.#busy=true;
     try{
-      return await operation(async(strokes,alphabet)=>{
-        const result=await provider.recognize(strokes,alphabet);
+      let verificationUsed=false;
+      const recognize=async(p,strokes,alphabet)=>{
+        const result=await p.recognize(strokes,alphabet);
         if(!Array.isArray(result))throw Error("Некорректный ответ модели");
         return result.filter(c=>typeof c.label==="string"&&c.label.length>0&&new TextEncoder().encode(c.label).length<=64&&!/[\t\r\n;]/u.test(c.label)&&Number.isFinite(c.score)).slice(0,3);
+      };
+      return await operation(async(strokes,alphabet)=>{
+        const primary=await recognize(provider,strokes,alphabet);
+        if(!verify||verificationUsed||provider.alphabet!==alphabet||provider.scope!=="line")return primary;
+        const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
+          [...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
+        if(!verifier)return primary;
+        verificationUsed=true;
+        onVerification({id:verifier.id,status:"running"});
+        try{
+          const secondary=await recognize(verifier,strokes,alphabet);
+          onVerification({id:verifier.id,status:"completed"});
+          return agreeCandidates(primary,secondary);
+        }catch(error){
+          onVerification({id:verifier.id,status:"failed",error:String(error)});
+          return primary;
+        }
       },provider.id);
     }finally{this.#busy=false;}
   }

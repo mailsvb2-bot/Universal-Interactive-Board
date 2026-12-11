@@ -62,12 +62,13 @@ def main():
                     for(const sample of samples){
                         if(sample.alphabet!==MODEL_SPECS[id].alphabet)continue;
                         const start=performance.now();
-                        let prediction="",error=null;
+                        let prediction="",error=null,alternatives=[];
                         try{
                             const choices=await models.run(recognize=>recognize(sample.strokes,sample.alphabet));
                             prediction=choices[0]?.label??"";
+                            alternatives=choices.map(c=>c.label);
                         }catch(e){error=String(e);}
-                        records.push({id:sample.id,writer:sample.writer,reference:sample.reference,category:sample.category??"unspecified",prediction,latency_ms:performance.now()-start,error});
+                        records.push({id:sample.id,writer:sample.writer,reference:sample.reference,category:sample.category??"unspecified",prediction,alternatives,latency_ms:performance.now()-start,error});
                     }
                     return {id,candidates,records,installMs};
                 } finally {await packs.release();}
@@ -79,7 +80,8 @@ def main():
                 records=result["records"]
                 metrics=evaluate(records,excluded) if records else None
                 groups={category:evaluate([r for r in records if r["category"]==category],excluded) for category in sorted({r["category"] for r in records})}
-                report={"evaluation_scope":"exploratory_unknown_training_overlap" if args.exploratory else "declared_training_writer_exclusion","by_category":groups,"model":manifest["id"],"provenance":manifest.get("provenance"),"files":manifest["files"],"install_ms":result["installMs"],"metrics":metrics,"failures":sum(bool(r["error"]) for r in records),"records":records}
+                top3=sum(r["reference"] in r["alternatives"] for r in records)/len(records) if records else None
+                report={"top3_exact_match":top3,"evaluation_scope":"exploratory_unknown_training_overlap" if args.exploratory else "declared_training_writer_exclusion","by_category":groups,"model":manifest["id"],"provenance":manifest.get("provenance"),"files":manifest["files"],"install_ms":result["installMs"],"metrics":metrics,"failures":sum(bool(r["error"]) for r in records),"records":records}
                 args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
                 print(json.dumps({k:v for k,v in report.items() if k not in ("records","files")},ensure_ascii=False),flush=True)
             browser.close()

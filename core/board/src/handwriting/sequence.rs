@@ -63,6 +63,25 @@ const RUSSIAN: &[&str] = &[
     "УРОК",
     "УЧИТЬ",
     "ХОРОШО",
+    "УТРО",
+    "ВЕЧЕР",
+    "СПАСИБО",
+    "КНИГА",
+    "КНИГУ",
+    "ЗАДАЧА",
+    "ЗАДАЧУ",
+    "ЗАДАНИЕ",
+    "РЕШЕНИЕ",
+    "ПРИМЕР",
+    "СТРАНИЦА",
+    "ТЕМА",
+    "КЛАСС",
+    "УЧЕНИК",
+    "УЧИТЕЛЬ",
+    "ОТВЕТ",
+    "ВОПРОС",
+    "НАПИСАТЬ",
+    "ПРОЧИТАТЬ",
     "ЧТО",
     "ЭТО",
     "Я",
@@ -102,6 +121,16 @@ fn transition_cost(previous: &str, next: &str, alphabet: u32) -> f64 {
             ("THIS", "IS"),
             ("THE", "BOARD"),
             ("READ", "TEXT"),
+            ("GOOD", "MORNING"),
+            ("GOOD", "NIGHT"),
+            ("THANK", "YOU"),
+            ("PLEASE", "WRITE"),
+            ("OPEN", "BOOK"),
+            ("NEXT", "PAGE"),
+            ("FOR", "EXAMPLE"),
+            ("IN", "CLASS"),
+            ("SOLVE", "PROBLEM"),
+            ("NEW", "LESSON"),
         ],
         2 => &[
             ("КАК", "ДЕЛА"),
@@ -109,6 +138,21 @@ fn transition_cost(previous: &str, next: &str, alphabet: u32) -> f64 {
             ("Я", "УЧУ"),
             ("ДОБРЫЙ", "ДЕНЬ"),
             ("ПРИВЕТ", "МИР"),
+            ("ДОБРОЕ", "УТРО"),
+            ("ДОБРЫЙ", "ВЕЧЕР"),
+            ("СПОКОЙНОЙ", "НОЧИ"),
+            ("БОЛЬШОЕ", "СПАСИБО"),
+            ("ДО", "СВИДАНИЯ"),
+            ("НОВЫЙ", "УРОК"),
+            ("НОВАЯ", "ТЕМА"),
+            ("СЛЕДУЮЩАЯ", "СТРАНИЦА"),
+            ("РЕШИТЬ", "ЗАДАЧУ"),
+            ("НА", "ДОСКЕ"),
+            ("В", "КЛАССЕ"),
+            ("НАПИСАТЬ", "ТЕКСТ"),
+            ("ПРОЧИТАТЬ", "КНИГУ"),
+            ("ДОМАШНЕЕ", "ЗАДАНИЕ"),
+            ("НАЧАЛО", "УРОКА"),
         ],
         _ => &[],
     };
@@ -285,7 +329,10 @@ fn phrase_cost(previous: &str, text: &str, alphabet: u32) -> f64 {
         last = word;
     }
     // A weak bounded prior, independent of phrase length.
-    cost.max(-0.3)
+    // Unknown words remain valid; lexical evidence never creates text.
+    let known = context_words(text)
+        .any(|word| words(alphabet).contains(&word.to_uppercase().as_str()));
+    (cost - if known { 0.05 } else { 0. }).max(-0.3)
 }
 
 pub fn contextualize(tokens: &[Vec<Candidate>], alphabet: u32) -> Vec<String> {

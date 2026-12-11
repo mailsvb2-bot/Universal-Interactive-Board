@@ -568,7 +568,7 @@ try{
   const handwritingProviders=new HandwritingProviders([
     {id:"glyph",label:"Символы · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeDigit(s,a).map((label,i)=>({label,score:i*.2}))},
     {id:"sequence",label:"Связные слова · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeWord(s,a)},
-    ...Object.entries(MODEL_SPECS).map(([id,spec])=>({id,label:spec.label,ready:()=>modelPacks.ready(id),reason:"Локальный комплект не установлен",recognize:(s,a)=>modelPacks.recognize(id,s,a)}))
+    ...Object.entries(MODEL_SPECS).map(([id,spec])=>({id,label:spec.label,alphabet:spec.alphabet,scope:"line",ready:()=>modelPacks.ready(id),reason:"Локальный комплект не установлен",recognize:(s,a)=>modelPacks.recognize(id,s,a)}))
   ],"glyph");
   function refreshHandwritingModels(){
     const list=handwritingProviders.list(),select=el("handwriting-model");
@@ -610,7 +610,7 @@ try{
   }
   function handwritingControls(){
     const busy=modelInstalling||handwritingProviders.busy||pageBusy()||editingBlocked();
-    for(const id of ["handwriting-model","handwriting-model-next","handwriting-pack","handwriting-connected","handwriting-alphabet","handwriting-auto","handwriting-learn","handwriting-reset"])el(id).disabled=Boolean(handwriting)||busy;
+    for(const id of ["handwriting-model","handwriting-model-next","handwriting-pack","handwriting-connected","handwriting-alphabet","handwriting-auto","handwriting-learn","handwriting-reset","handwriting-verify"])el(id).disabled=Boolean(handwriting)||busy;
     el("handwriting-start").disabled=Boolean(handwriting)||busy;
     for(const id of ["handwriting-next","handwriting-space","handwriting-line","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||busy;
   }
@@ -666,7 +666,10 @@ try{
       const connected=providerId!=="glyph";
       const contextual=connected&&pieces.every((p,i)=>i===0||p.gap===" ");
       const evidence=pieces.map(p=>p.result.rankedCandidates[0]?.personal?p.result.rankedCandidates.slice(0,1):p.result.rankedCandidates);
-      const labels=contextual?bridge.handwritingContext(evidence,alphabet):pieces.map(p=>p.result.candidates[0]??"?");
+      const prior=outputs.length===0?source.groups.join("").split("\n").at(-1)?.trim():"";
+      const last=prior?.split(/\s+/u).at(-1);
+      const prefix=last&&new TextEncoder().encode(last).length<=64&&!/[\t\r\n;]/u.test(last)?[[{label:last,score:0}]]:[];
+      const labels=contextual?bridge.handwritingContext([...prefix,...evidence],alphabet).slice(prefix.length):pieces.map(p=>p.result.candidates[0]??"?");
       outputs.push(pieces.map((p,i)=>{
         const label=labels[i]??"?";features.push({feature:p.result.feature,label,alphabet,scope:p.result.scope});
         return p.gap+label;
@@ -681,7 +684,10 @@ try{
     handwriting.groups.push(output);handwriting.pending=[];
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
-    });
+    },{verify:el("handwriting-verify").checked,onVerification:status=>{
+      if(status.status==="running")report("Дополнительная проверка: "+status.id+" · может занять время");
+      if(status.status==="failed")report("Дополнительная модель не ответила; сохранён основной вариант");
+    }});
     handwritingControls();
     try{return await operation;}finally{handwritingControls();}
   }
