@@ -578,13 +578,14 @@ try{
   }
   function handwritingCandidate(strokes,alphabet){
     const feature=bridge.handwritingDescriptor(strokes);
-    let candidates=bridge.recognizeDigit(strokes,alphabet);
+    let rankedCandidates=el("handwriting-connected").checked?bridge.recognizeWord(strokes,alphabet):bridge.recognizeDigit(strokes,alphabet).map((label,i)=>({label,score:i*.2}));
+    let candidates=rankedCandidates.map(c=>c.label);
     if(feature&&el("handwriting-learn").checked){
       const samples=readHandwritingProfile().filter(v=>v.alphabet===alphabet);
       const ranked=samples.map(v=>({label:v.label,score:bridge.handwritingDistance(feature,v.feature)})).sort((a,b)=>a.score-b.score);
-      if(ranked[0]?.score<=0.8)candidates=[ranked[0].label,...candidates.filter(v=>v!==ranked[0].label)];
+      if(ranked[0]?.score<=0.8){rankedCandidates=[{label:ranked[0].label,score:ranked[0].score},...rankedCandidates.filter(v=>v.label!==ranked[0].label)].slice(0,3);candidates=rankedCandidates.map(c=>c.label);}
     }
-    return {feature,candidates};
+    return {feature,candidates,rankedCandidates};
   }
   el("handwriting-reset").onclick=()=>{localStorage.removeItem(profileKey);report("Персональные образцы удалены");};
   function handwritingGroup(){
@@ -604,14 +605,22 @@ try{
     const features=[];
     const output=lines.map(line=>{
       let right=null;
-      return line.map(indices=>{
+      const pieces=line.map(indices=>{
         const group=indices.map(i=>strokes[i]),points=group.flat();
         const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
         const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
         const result=handwritingCandidate(group,alphabet);candidates.push(...result.candidates);
-        const label=result.candidates[0]??"?";features.push({feature:result.feature,label,alphabet});
-        return gap+label;
+        return {gap,result};
+      });
+      // Only word-sized groups participate in contextual ranking; isolated
+      // characters are not misrepresented as separate words.
+      const connected=el("handwriting-connected").checked;
+      const contextual=connected&&pieces.every((p,i)=>i===0||p.gap===" ");
+      const labels=contextual?bridge.handwritingContext(pieces.map(p=>p.result.rankedCandidates),alphabet):pieces.map(p=>p.result.candidates[0]??"?");
+      return pieces.map((p,i)=>{
+        const label=labels[i]??"?";features.push({feature:p.result.feature,label,alphabet});
+        return p.gap+label;
       }).join("");
     }).join("\n");
     handwriting.features.push(...features);
@@ -626,7 +635,7 @@ try{
     if(pageBusy()||editingBlocked()||handwriting)return;
     handwriting={page:currentPage,pending:[],groups:[],ink:[],features:[]};
     el("pen-tool").click();
-    report("Напишите один символ, затем нажмите «Следующий символ»");handwritingControls();
+    report("Пишите на доске. Для связного почерка включите режим слов; затем нажмите «В текст»");handwritingControls();
   };
   el("handwriting-next").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;

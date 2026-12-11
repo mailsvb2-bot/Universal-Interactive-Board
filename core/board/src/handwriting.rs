@@ -368,6 +368,11 @@ pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
     Some(result)
 }
 
+/// Bounded sequence decoder for connected left-to-right ink.
+/// Geometry remains the evidence; dictionary costs only rank plausible paths.
+/// Not a trained neural handwriting model.
+pub mod sequence;
+
 #[cfg(test)]
 mod tests {
     use super::*;

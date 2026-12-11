@@ -134,6 +134,17 @@ export class BoardBridge {
     return n?this.read(n):null;
   }
   recognizeDigit(strokes,alphabet=0){const bytes=this.handwritingInput(strokes,alphabet);return bytes?new TextDecoder().decode(bytes).split(","):[];}
+  recognizeWord(strokes,alphabet){
+    const bytes=this.handwritingInput(strokes,200+alphabet);
+    return bytes?new TextDecoder().decode(bytes).split("\n").map(row=>{const [score,label]=row.split("\t");return {score:Number(score),label};}):[];
+  }
+  handwritingContext(tokens,alphabet){
+    const input=tokens.map(t=>t.slice(0,3).map(c=>c.score+"\t"+c.label).join(";")).join("\n");
+    this.write(new TextEncoder().encode(input).buffer);
+    const n=this.w.handwriting_context(alphabet);
+    if(n<0)throw new Error("Некорректный контекст");
+    return n?new TextDecoder().decode(this.read(n)).split("\n"):[];
+  }
   segmentHandwriting(strokes){const bytes=this.handwritingInput(strokes,100);return bytes?new TextDecoder().decode(bytes).split("\n").map(line=>line.split(";").map(group=>group.split(",").map(Number))):[];}
   handwritingDescriptor(strokes){const bytes=this.handwritingInput(strokes,101);return bytes?Array.from(new Uint8Array(bytes)):null;}
   handwritingDistance(a,b){if(a.length!==32||b.length!==32)return Infinity;this.write(Uint8Array.from([...a,...b]).buffer);return this.w.handwriting_distance();
