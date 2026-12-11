@@ -17,6 +17,10 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
+    Text {
+        room: u128,
+        edit: crate::text::TextEdit,
+    },
     PageBegin {
         room: u128,
         page: u128,
@@ -62,6 +66,7 @@ pub enum Message {
 impl Message {
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         let (kind, room) = match self {
+            Self::Text { room, .. } => (10, *room),
             Self::PageBegin { room, .. } => (9, *room),
             Self::PageStroke { room, .. } => (8, *room),
             Self::Page { room, .. } => (7, *room),
@@ -90,6 +95,7 @@ impl Message {
                 bytes.extend_from_slice(&encode(stroke));
                 bytes.extend_from_slice(&page.to_le_bytes());
             }
+            Self::Text { edit, .. } => bytes.extend_from_slice(&crate::text::encode(edit)?),
             Self::Page { edit, .. } => bytes.extend_from_slice(&encode_page(edit)?),
             Self::Edit { edit, .. } => bytes.extend_from_slice(&encode_edit(*edit)?),
             Self::Stroke { stroke, .. } | Self::Begin { stroke, .. } => {
@@ -140,6 +146,10 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
+            10 => Ok(Self::Text {
+                room,
+                edit: crate::text::decode(payload)?,
+            }),
             8 | 9 if payload.len() >= HEADER + 32 => {
                 let split = payload.len() - 16;
                 let page = u128::from_le_bytes(payload[split..].try_into().unwrap());

@@ -1,6 +1,6 @@
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
-import {BoardBridge,JournalPlayback} from "./bridge.js";
+import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
@@ -346,7 +346,7 @@ try{
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
-    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
+    for(const id of ["segment-mode","select-mode","draw-mode","tool","pen-tool","marker-tool","clear-board","text-new","text-edit"])if(el(id).disabled!==(readonly||busy))el(id).disabled=readonly||busy;
     const canTransform=editMode==="select"&&selected!==null&&Boolean(bridge.objectState(selected)?.visible);
     el("delete-selected").disabled=busy||readonly||!canTransform;
     for(const id of transformIds){el(id).disabled=busy||readonly||!canTransform;el(id).title=canTransform?"":"Сначала нажмите «Выделить» и выберите объект";}
@@ -439,7 +439,7 @@ try{
         let pending=mask;
         for(let i=history.undo.length-1;i>=0&&pending;i--){
           const prev=history.undo[i];
-          if(!overlap(prev,{target,mask:pending,segment}))continue;
+          if(prev.kind==="text"||!overlap(prev,{target,mask:pending,segment}))continue;
           const shared=bridge.ownedFields(target,prev.operation,prev.mask&pending,segment);
           if(shared){predecessors.push({operation:prev.operation,mask:shared});pending&=~shared;}
         }
@@ -454,7 +454,7 @@ try{
         let pending=mask;
         for(let i=updated.length-1;i>=0&&pending;i--){
           const prev=updated[i];
-          if(!overlap(prev,{...item,mask:pending}))continue;
+          if(prev.kind==="text"||!overlap(prev,{...item,mask:pending}))continue;
           const linked=(item.predecessors??[]).filter(p=>sameTarget(p.operation,prev.operation)).reduce((m,p)=>m|p.mask,0);
           const shared=prev.mask&pending&linked;
           if(!shared)continue;
@@ -514,9 +514,64 @@ try{
       }while(group&&history[direction].at(-1)?.group===group);
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
   }
+  async function commitText(value,transition=null){
+    if(editingBlocked()||saving||importing||active!==null||erasing||drag||(!transition&&replayingHistory))return false;
+    saving=true;updateEditControls();
+    try{
+      const before=bridge.textWinner(value.object);
+      const packet=bridge.prepareText(value),after=decodeText(packet),operation=after.operation;
+      let next;
+      if(transition){
+        const {direction,item}=transition;
+        const remaining=history[direction].slice(0,-1);
+        // Restore ownership of the preceding local edit only when it was the actual predecessor.
+        const prev=remaining.findLastIndex(p=>p.kind==="text"&&keyText(p.operation)===keyText(item.predecessor));
+        if(prev>=0)remaining[prev]={...remaining[prev],operation};
+        const moved={...item,operation};
+        next=direction==="undo"?{undo:remaining,redo:[...history.redo,moved]}:{undo:[...history.undo,moved],redo:remaining};
+      }else{
+        next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
+      }
+      const merged=mergeHistory(next);await persist(db,packet,merged);bridge.restore(packet);recordPacket(packet);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+    }catch(error){report("Текст: "+error.message);return false;}
+    finally{saving=false;notifyWrites();updateEditControls();}
+  }
+  const keyText=value=>value?Array.from(new Uint8Array(value)).join(","):"";
+  let textDraft=null;
+  el("text-new").onclick=()=>{
+    if(pageBusy()||editingBlocked())return;
+    const page=new ArrayBuffer(16),v=new DataView(page),id=BigInt("0x"+currentPage);v.setBigUint64(0,BigInt.asUintN(64,id),true);v.setBigUint64(8,id>>64n,true);
+    textDraft={object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,x:40,y:40,size:24,text:""};
+    el("text-content").value="";el("text-size").value="24";el("text-x").value="40";el("text-y").value="40";el("text-dialog").showModal();
+  };
+  el("text-edit").onclick=()=>{
+    if(pageBusy()||editingBlocked())return;
+    const values=[...bridge.textPackets()].map(decodeText),list=el("text-list");
+    list.replaceChildren(...values.map((t,i)=>{const o=document.createElement("option");o.value=String(i);o.textContent=t.text.slice(0,80);return o;}));
+    if(!values.length){report("На листе нет текста");return;}
+    el("text-list-dialog").showModal();
+    el("text-list-open").onclick=()=>{const t=values[Number(list.value)];if(!t)return;textDraft=t;el("text-content").value=t.text;el("text-size").value=t.size;el("text-x").value=t.x;el("text-y").value=t.y;el("text-list-dialog").close();el("text-dialog").showModal();};
+  };
+  el("text-save").onclick=async()=>{
+    if(!textDraft)return;
+    const current=bridge.textWinner(textDraft.object);
+    if(textDraft.operation&&keyText(current?.operation)!==keyText(textDraft.operation)){report("Текст изменён другим участником; откройте его заново");el("text-dialog").close();return;}
+    const value={...textDraft,text:el("text-content").value.replace(/\r\n?/g,"\n"),size:Number(el("text-size").value),x:Number(el("text-x").value),y:Number(el("text-y").value)};
+    if(await commitText(value))el("text-dialog").close();
+  };
+  el("text-delete").onclick=async()=>{if(textDraft?.operation&&keyText(bridge.textWinner(textDraft.object)?.operation)===keyText(textDraft.operation)&&await commitText({...textDraft,visible:false}))el("text-dialog").close();};
+  el("text-cancel").onclick=()=>el("text-dialog").close();
+  el("text-list-close").onclick=()=>el("text-list-dialog").close();
   async function replayHistoryItem(direction){
     if(saving||importing||active!==null||erasing||drag||editingBlocked())return;
     const item=history[direction].at(-1);if(!item)return;
+    if(item.kind==="text"){
+      const current=bridge.textWinner(item.after.object);
+      if(keyText(current?.operation)!==keyText(item.operation)){
+        const next={...history,[direction]:history[direction].slice(0,-1)},merged=mergeHistory(next);await saveHistory(db,merged);acceptHistory(next,merged);report("Текст уже изменён другим действием");return;
+      }
+      await commitText(direction==="undo"?item.before:item.after,{direction,item});return;
+    }
     const mask=bridge.ownedFields(item.target,item.operation,item.mask,item.segment);
     if(!mask){
       saving=true;updateEditControls();
@@ -532,8 +587,10 @@ try{
     if(!confirm("Очистить текущий лист на всех подключённых устройствах?"))return;
     saving=true;updateEditControls();
     try{
+      const texts=[...bridge.textPackets()].map(decodeText);
+      const textPackets=texts.map(t=>bridge.prepareText({...t,visible:false}));
       const packets=bridge.prepareClear();
-      if(!packets.length)return;
+      if(!packets.length&&!textPackets.length)return;
       const group=crypto.randomUUID();
       const entries=packets.map(packet=>{
         const target=packet.slice(34,50),before=bridge.objectState(target),operation=opId(packet);
@@ -541,18 +598,21 @@ try{
         const predecessors=[];
         for(let i=history.undo.length-1;i>=0;i--){
           const prev=history.undo[i];
-          if(!(prev.mask&1)||!new Uint8Array(prev.target).every((v,j)=>v===new Uint8Array(target)[j]))continue;
+          if(prev.kind==="text"||!(prev.mask&1)||!new Uint8Array(prev.target).every((v,j)=>v===new Uint8Array(target)[j]))continue;
           if(bridge.ownedFields(target,prev.operation,1,0)){predecessors.push({operation:prev.operation,mask:1});break;}
         }
         return {target,before,after:{...before,visible:false},mask:1,segment:0,operation,predecessors,group,page:currentPage};
       });
+      entries.push(...textPackets.map((packet,i)=>({kind:"text",before:texts[i],after:decodeText(packet),operation:opId(packet),predecessor:texts[i].operation,group,page:currentPage})));
       // Keep the entire clear action undoable, even on a large page.
       const nextHistory={undo:[...history.undo.slice(-Math.max(1,historyLimit-entries.length)),...entries],redo:[]};
       const merged=mergeHistory(nextHistory);
       renderer.invalidate();
-      await persistBatch(db,packets,merged);
-      bridge.confirmEraser();acceptHistory(nextHistory,merged);
-      for(const packet of packets)recordPacket(packet);
+      await persistBatch(db,[...packets,...textPackets],merged);
+      if(packets.length)bridge.confirmEraser();
+      for(const packet of textPackets)bridge.restore(packet);
+      acceptHistory(nextHistory,merged);
+      for(const packet of [...packets,...textPackets])recordPacket(packet);
       selected=null;renderer.selection=null;renderer.invalidate();
       void connection.pump().catch(()=>connection.interrupt());
       report("Лист очищен");

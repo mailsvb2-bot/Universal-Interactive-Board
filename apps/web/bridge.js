@@ -1,3 +1,11 @@
+// Wire projection only; Rust owns validation, ordering and persistence.
+export function decodeText(packet){
+  const v=new DataView(packet);
+  if(v.byteLength!==8337||v.getUint8(0)!==1||v.getUint8(1)!==10)throw new Error("Text packet");
+  const len=v.getUint32(99,true);
+  if(len>8192)throw new Error("Text length");
+  return {operation:packet.slice(18,34),object:packet.slice(34,50),page:packet.slice(50,66),visible:v.getUint8(74)===1,x:v.getFloat64(75,true),y:v.getFloat64(83,true),size:v.getFloat64(91,true),text:new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(packet,103,len))};
+}
 export class BoardBridge {
   constructor(wasm,module=null){this.w=wasm;this.module=module;}
   async emptyReplica(){if(!this.module)throw new Error("WASM module unavailable");return new BoardBridge((await WebAssembly.instantiate(this.module,{})).exports,this.module);}
@@ -104,6 +112,19 @@ export class BoardBridge {
   clearPreviews(){this.w.clear_remote_previews();}
   remoteCount(){return this.w.remote_preview_count();}
   renderRemote(index){const n=this.w.render_remote_preview(index);return n===0?null:this.read(n);}
+  *textPackets(){for(let i=0,n=this.w.text_count();i<n;i++)yield this.read(this.w.text_packet(i));}
+  textWinner(object){const v=new DataView(object),n=this.w.text_winner(v.getBigUint64(8,true),v.getBigUint64(0,true));return n===0?null:decodeText(this.read(n));}
+  prepareText(value){
+    const text=new TextEncoder().encode(value.text);
+    if(text.length>8192)throw new Error("Текст превышает 8192 байта");
+    const packet=new ArrayBuffer(8337),v=new DataView(packet),bytes=new Uint8Array(packet);
+    bytes[0]=1;bytes[1]=10;bytes[2]=1;
+    bytes.set(crypto.getRandomValues(new Uint8Array(16)),18);
+    bytes.set(new Uint8Array(value.object),34);bytes.set(new Uint8Array(value.page),50);
+    v.setBigUint64(66,1n,true);bytes[74]=value.visible?1:0;
+    v.setFloat64(75,value.x,true);v.setFloat64(83,value.y,true);v.setFloat64(91,value.size,true);v.setUint32(99,text.length,true);bytes.set(text,103);
+    this.write(packet);return this.read(this.w.prepare_text());
+  }
   count(){return this.w.stroke_count();}
   *displayPackets(){const n=this.w.begin_display();try{for(let i=0;i<n;i++)yield this.read(this.w.display_packet(i));}finally{this.w.end_display();}}
   renderLocalPreview(){const n=this.w.render_local_preview();return n===0?null:this.read(n);}

@@ -180,7 +180,7 @@ export class RoomConnection {
     }
     // Historical recovery must never create a transient drawing animation.
     if((kind>=3&&kind<=5)||kind===9){if(!this.synchronizing)this.preview(data);return;}
-    if(kind!==1&&kind!==6&&kind!==7&&kind!==8)throw new Error("Packet");
+    if(kind!==1&&kind!==6&&kind!==7&&kind!==8&&kind!==10)throw new Error("Packet");
     this.serverReady=false;this.replayCaughtUp=false;this.replayReceived=true;this.progress();
     if(this.synchronizing){this.initialStarted=Date.now();this.initialDeadline=this.initialStarted+45000;}
     this.inbound.push(data);

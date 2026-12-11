@@ -150,7 +150,8 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::PageBegin { room, .. }
+            Message::Text { room, .. }
+            | Message::PageBegin { room, .. }
             | Message::PageStroke { room, .. }
             | Message::Page { room, .. }
             | Message::Edit { room, .. }
@@ -164,13 +165,14 @@ impl RoomRuntime {
             return Err(RuntimeError::Sync(SyncError::WrongRoom));
         }
         let committed_id = match &message {
+            Message::Text { edit, .. } => Some(edit.id),
             Message::Page { edit, .. } => Some(edit.id),
             Message::Edit { edit, .. } => Some(edit.id),
             Message::Stroke { stroke, .. } | Message::PageStroke { stroke, .. } => Some(stroke.id),
             _ => None,
         };
         let completed = match &message {
-            Message::Page { .. } | Message::Edit { .. } => {
+            Message::Text { .. } | Message::Page { .. } | Message::Edit { .. } => {
                 self.authorize(grant, true, now)?;
                 None
             }

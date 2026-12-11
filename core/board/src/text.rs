@@ -1,0 +1,86 @@
+//! Bounded Unicode text operations, owned by the canonical document.
+use crate::protocol::CodecError;
+use crate::Point;
+
+pub const MAX_TEXT_BYTES: usize = 8192;
+pub const MAX_TEXT_OPERATIONS: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEdit {
+    pub id: u128,
+    pub object: u128,
+    pub page: u128,
+    pub clock: u64,
+    pub visible: bool,
+    pub origin: Point,
+    pub size: f64,
+    pub text: String,
+}
+
+impl TextEdit {
+    pub fn valid(&self) -> bool {
+        self.id != 0
+            && self.object != 0
+            && self.page != 0
+            && self.clock != 0
+            && self.origin.x.is_finite()
+            && self.origin.y.is_finite()
+            && self.origin.x.abs() <= 1e6
+            && self.origin.y.abs() <= 1e6
+            && (8. ..=96.).contains(&self.size)
+            && self.text.len() <= MAX_TEXT_BYTES
+            && self.text.lines().count() <= 128
+            && (!self.visible || !self.text.trim().is_empty())
+            && !self.text.chars().any(|c| c.is_control() && c != '\n')
+    }
+}
+
+// Fixed padded length modulo 16 = 15, distinct from legacy journal records.
+pub(crate) const RECORD_SIZE: usize = 8319;
+
+pub(crate) fn encode(edit: &TextEdit) -> Result<Vec<u8>, CodecError> {
+    if !edit.valid() {
+        return Err(CodecError::InvalidRecord);
+    }
+    let mut b = vec![0; RECORD_SIZE];
+    b[..16].copy_from_slice(&edit.id.to_le_bytes());
+    b[16..32].copy_from_slice(&edit.object.to_le_bytes());
+    b[32..48].copy_from_slice(&edit.page.to_le_bytes());
+    b[48..56].copy_from_slice(&edit.clock.to_le_bytes());
+    b[56] = u8::from(edit.visible);
+    b[57..65].copy_from_slice(&edit.origin.x.to_le_bytes());
+    b[65..73].copy_from_slice(&edit.origin.y.to_le_bytes());
+    b[73..81].copy_from_slice(&edit.size.to_le_bytes());
+    b[81..85].copy_from_slice(&(edit.text.len() as u32).to_le_bytes());
+    b[85..85 + edit.text.len()].copy_from_slice(edit.text.as_bytes());
+    Ok(b)
+}
+
+pub(crate) fn decode(b: &[u8]) -> Result<TextEdit, CodecError> {
+    if b.len() != RECORD_SIZE || b[56] > 1 {
+        return Err(CodecError::InvalidRecord);
+    }
+    let len = u32::from_le_bytes(b[81..85].try_into().unwrap()) as usize;
+    if len > MAX_TEXT_BYTES || b[85 + len..].iter().any(|v| *v != 0) {
+        return Err(CodecError::InvalidRecord);
+    }
+    let edit = TextEdit {
+        id: u128::from_le_bytes(b[..16].try_into().unwrap()),
+        object: u128::from_le_bytes(b[16..32].try_into().unwrap()),
+        page: u128::from_le_bytes(b[32..48].try_into().unwrap()),
+        clock: u64::from_le_bytes(b[48..56].try_into().unwrap()),
+        visible: b[56] == 1,
+        origin: Point {
+            x: f64::from_le_bytes(b[57..65].try_into().unwrap()),
+            y: f64::from_le_bytes(b[65..73].try_into().unwrap()),
+        },
+        size: f64::from_le_bytes(b[73..81].try_into().unwrap()),
+        text: std::str::from_utf8(&b[85..85 + len])
+            .map_err(|_| CodecError::InvalidRecord)?
+            .into(),
+    };
+    if !edit.valid() {
+        return Err(CodecError::InvalidRecord);
+    }
+    Ok(edit)
+}
