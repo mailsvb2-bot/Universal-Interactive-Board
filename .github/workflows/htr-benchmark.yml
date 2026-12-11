@@ -1,0 +1,63 @@
+name: HTR exploratory Russian benchmark
+on:
+  pull_request:
+    paths:
+      - 'tools/*htr*'
+      - 'tools/handwriting_metrics.py'
+      - 'apps/web/handwriting*'
+      - '.github/workflows/htr-benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [ppocr, cyrillic, trocr]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install huggingface_hub==0.34.4 onnx==1.18.0 onnxruntime==1.22.1 numpy==2.2.6 PyYAML==6.0.2 playwright==1.56.0
+      - run: bash tools/install_htr_browser.sh
+      - run: |
+          mkdir -p dist/web
+          cp apps/web/handwriting-model.js apps/web/handwriting-pack.js dist/web/
+          python tools/package_htr_runtime.py
+          python tools/prepare_htr_corpus.py "$RUNNER_TEMP/corpus.jsonl"
+      - name: Prepare model
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          REVISION=$(python -c 'import sys; sys.path.insert(0,"tools"); from prepare_htr_pack import SOURCES; from huggingface_hub import HfApi; import os; print(HfApi().model_info(SOURCES[os.environ["MODEL"]][0]).sha)')
+          python tools/prepare_htr_pack.py "$MODEL" --revision "$REVISION" --output "$RUNNER_TEMP/model-pack"
+      - name: Real recorded ink benchmark
+        env:
+          MODEL: ${{ matrix.model }}
+        run: python tools/htr_browser_smoke.py "$RUNNER_TEMP/model-pack" --corpus "$RUNNER_TEMP/corpus.jsonl" --exploratory --report "$RUNNER_TEMP/$MODEL.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: htr-report-${{ matrix.model }}
+          path: ${{ runner.temp }}/${{ matrix.model }}.json
+  compare:
+    runs-on: ubuntu-24.04
+    needs: benchmark
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: htr-report-*
+          merge-multiple: true
+          path: reports
+      - run: python tools/compare_htr_reports.py --russian-only reports/ppocr.json reports/cyrillic.json reports/trocr.json | tee comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: htr-comparison
+          path: comparison.json

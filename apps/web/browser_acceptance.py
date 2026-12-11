@@ -113,6 +113,17 @@ def run():
                                 if host.poll() is not None:raise
                                 time.sleep(.1)
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        # Every static ES module in the release must be served by the host.
+                        for module in sorted((ROOT/"dist/web").glob("*.js")):
+                            response=pc.request.get(ORIGIN+"/"+module.name)
+                            assert response.ok, f"Missing browser module: {module.name}"
+                            assert "javascript" in response.headers.get("content-type",""), module.name
+                            assert response.body()==module.read_bytes(), module.name
+                        expect(pc.locator("#handwriting-model")).to_have_value("glyph")
+                        pc.locator("#handwriting-model-next").click()
+                        expect(pc.locator("#handwriting-model")).to_have_value("sequence")
+                        pc.locator("#handwriting-model-next").click()
+                        expect(pc.locator("#handwriting-model")).to_have_value("glyph")
                         # Adaptive input uses the existing persistent operation and history path.
                         ink_ctx=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
                         ink=ink_ctx.new_page()

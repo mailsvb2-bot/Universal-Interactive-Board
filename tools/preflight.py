@@ -19,7 +19,8 @@ GATES = {
         ["rustup", "show"],
         ["cargo", "clippy", "--locked", "-p", "uib-web", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"],
         ["sh", "apps/web/build.sh"],
-        ["node", "--test", "apps/web/wasm.test.mjs", "apps/web/network.test.mjs"],
+        [sys.executable, "tools/package_htr_runtime.py"],
+        ["node", "--test", "apps/web/wasm.test.mjs", "apps/web/network.test.mjs", "apps/web/handwriting-model.test.mjs"],
     ],
     "stand": [
         ["npm", "ci", "--prefix", "apps/web"],
