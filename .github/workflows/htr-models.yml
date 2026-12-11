@@ -30,6 +30,8 @@ jobs:
           mkdir -p dist/web
           cp apps/web/handwriting-model.js apps/web/handwriting-pack.js dist/web/
           python tools/package_htr_runtime.py
+      - name: Positional specialization regression tests
+        run: python tools/test_htr_specialization.py
       - name: Prepare exact upstream revision
         env:
           MODEL: ${{ matrix.model }}

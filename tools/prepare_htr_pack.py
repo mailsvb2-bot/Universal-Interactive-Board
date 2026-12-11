@@ -41,83 +41,152 @@ def single(values):
 
 
 def freeze_positional_resize(model, image_shape):
-    """Specialize only the positional interpolation to the packaged image size.
-
-    Evaluate its upstream dependency subgraph with the ONNX reference evaluator,
-    not ORT's restricted cubic kernel. Reject any pixel-dependent interpolation.
-    """
+    """Fold only pixel-independent positional interpolation at fixed image size."""
     from onnx.reference import ReferenceEvaluator
     from onnx import numpy_helper, helper
 
     graph = model.graph
-    for dim, value in zip(graph.input[0].type.tensor_type.shape.dim, image_shape):
+    if len(graph.input) != 1 or image_shape is None:
+        raise ValueError("Expected fixed-size single-input encoder")
+    image = graph.input[0]
+    if len(image.type.tensor_type.shape.dim) != len(image_shape):
+        raise ValueError("Unexpected image rank")
+    for dim, value in zip(image.type.tensor_type.shape.dim, image_shape):
+        if dim.HasField("dim_value") and dim.dim_value != value:
+            raise ValueError("Fixed image size contradicts encoder contract")
         dim.dim_value = value
     inferred = onnx.shape_inference.infer_shapes(model, data_prop=True)
     shapes = {}
     for value in list(inferred.graph.input)+list(inferred.graph.value_info)+list(inferred.graph.output):
         dims = value.type.tensor_type.shape.dim
         if dims and all(dim.HasField("dim_value") for dim in dims):
-            shapes[value.name] = [dim.dim_value for dim in dims]
-    shapes[graph.input[0].name] = image_shape
-    matches = [node for node in graph.node
-               if node.op_type == "Resize" and node.name == "/embeddings/Resize"]
-    if len(matches) != 1 or image_shape is None:
-        raise ValueError("Expected one fixed-size positional interpolation")
-    target = matches[0]
-    producer = {output: node for node in graph.node for output in node.output}
+            shapes[value.name] = tuple(dim.dim_value for dim in dims)
+    shapes[image.name] = tuple(image_shape)
     initializers = {v.name: v for v in graph.initializer}
-    inputs = {v.name for v in graph.input}
-    if len(inputs) != 1:
-        raise ValueError("Unexpected encoder inputs")
-    required = set()
-    constants = set()
-    shape_nodes = set()
+    shapes.update({k: tuple(v.dims) for k,v in initializers.items()})
+    producer = {output: node for node in graph.node for output in node.output if output}
+    matches = [node for node in graph.node if node.op_type == "Resize" and node.name == "/embeddings/Resize"]
+    if len(matches) != 1:
+        raise ValueError("Expected one positional interpolation")
+    target = matches[0]
+    values = {}
+    evaluating = set()
+    shape_evaluating = set()
 
-    def visit(name):
-        if not name or name in constants:
-            return
-        if name in initializers:
-            constants.add(name)
-            return
-        if name in inputs:
-            raise ValueError("Positional interpolation depends on pixel values")
-        node = producer[name]
-        if node.name in required:
-            return
-        if node.op_type == "Shape" and node.input[0] in shapes:
-            shape_nodes.add(node.name)
-        else:
-            for value in node.input:
-                visit(value)
-        required.add(node.name)
+    def evaluate(node, arrays):
+        # Build a tiny graph with constant inputs. The original operator and
+        # attributes are unchanged, including cubic interpolation semantics.
+        tensors = [numpy_helper.from_array(v, name) for name,v in arrays.items()]
+        outputs = [helper.make_empty_tensor_value_info(name) for name in node.output if name]
+        sub = helper.make_model(helper.make_graph([node], "fold", [], outputs, tensors),
+                                opset_imports=list(model.opset_import))
+        sub.ir_version = model.ir_version
+        return ReferenceEvaluator(sub).run(None, {})
 
-    for name in target.input:
-        visit(name)
-    nodes = []
-    for node in graph.node:
-        if node.name not in required:
-            continue
-        if node.name in shape_nodes:
+    def shape(name):
+        if name in shapes:
+            return shapes[name]
+        if name in shape_evaluating:
+            raise ValueError("Cyclic shape dependency: "+name)
+        shape_evaluating.add(name)
+        try:
+            node = producer[name]
             attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
-            dims = np.asarray(shapes[node.input[0]], dtype=np.int64)[attrs.get("start",0):attrs.get("end",len(image_shape))]
-            nodes.append(helper.make_node("Constant", [], list(node.output),
-                         value=numpy_helper.from_array(dims)))
-        else:
-            nodes.append(node)
-    nodes.append(target)
-    sub = helper.make_model(helper.make_graph(nodes, "position_grid", [],
-        [helper.make_tensor_value_info(target.output[0], onnx.TensorProto.FLOAT, None)],
-        [initializers[name] for name in sorted(constants)]),
-        opset_imports=list(model.opset_import))
-    sub.ir_version = model.ir_version
-    result = ReferenceEvaluator(sub).run(None, {})[0]
-    if result.dtype != np.float32 or not np.isfinite(result).all() or result.nbytes > 32*1024*1024:
+            op = node.op_type
+            # Explicit, value-independent shape propagation for DINOv2's
+            # patch embedding path, including exported dynamic Reshape.
+            if op in {"Identity","Cast","Relu","Gelu","Erf","Sqrt","LayerNormalization","Softmax","Neg","Abs"}:
+                result = shape(node.input[0])
+            elif op == "Transpose":
+                src = shape(node.input[0])
+                result = tuple(src[i] for i in attrs.get("perm",list(reversed(range(len(src))))))
+            elif op == "Conv":
+                src,weights = shape(node.input[0]),shape(node.input[1])
+                n = len(src)-2
+                strides = attrs.get("strides",[1]*n)
+                dilation = attrs.get("dilations",[1]*n)
+                pads = attrs.get("pads",[0]*(2*n))
+                auto = attrs.get("auto_pad",b"NOTSET")
+                if auto in (b"SAME_UPPER",b"SAME_LOWER"):
+                    spatial = [(src[i+2]+strides[i]-1)//strides[i] for i in range(n)]
+                elif auto in (b"NOTSET",b"VALID"):
+                    spatial = [(src[i+2]+pads[i]+pads[i+n]-dilation[i]*(weights[i+2]-1)-1)//strides[i]+1 for i in range(n)]
+                else:
+                    raise ValueError("Unknown Conv padding")
+                result = (src[0],weights[0],*spatial)
+            elif op == "Reshape":
+                src = shape(node.input[0])
+                dims = [int(x) for x in constant(node.input[1]).reshape(-1)]
+                if not attrs.get("allowzero",0):
+                    dims = [src[i] if x==0 else x for i,x in enumerate(dims)]
+                if dims.count(-1)>1 or any(x< -1 for x in dims):
+                    raise ValueError("Invalid Reshape")
+                count = int(np.prod(src,dtype=np.int64))
+                known = int(np.prod([x for x in dims if x!=-1],dtype=np.int64))
+                if -1 in dims:
+                    if not known or count%known:
+                        raise ValueError("Invalid inferred Reshape")
+                    dims[dims.index(-1)] = count//known
+                if int(np.prod(dims,dtype=np.int64))!=count:
+                    raise ValueError("Reshape changes element count")
+                result = tuple(dims)
+            elif op == "Flatten":
+                src=shape(node.input[0])
+                axis=attrs.get("axis",1)
+                if axis<0:
+                    axis+=len(src)
+                result=(int(np.prod(src[:axis])),int(np.prod(src[axis:])))
+            elif op in {"Add","Sub","Mul","Div","Pow","Where","Equal","Less","Greater"}:
+                result = np.broadcast_shapes(*(shape(v) for v in node.input if v))
+            elif op == "Concat":
+                parts=[shape(v) for v in node.input]
+                axis=attrs["axis"]%len(parts[0])
+                if any(len(p)!=len(parts[0]) or any(p[i]!=parts[0][i] for i in range(len(p)) if i!=axis) for p in parts):
+                    raise ValueError("Invalid Concat shape")
+                result=tuple(sum(p[i] for p in parts) if i==axis else parts[0][i] for i in range(len(parts[0])))
+            else:
+                result=constant(name).shape
+            shapes[name]=tuple(result)
+            return shapes[name]
+        finally:
+            shape_evaluating.remove(name)
+
+    def constant(name):
+        if name in values:
+            return values[name]
+        if name in initializers:
+            return numpy_helper.to_array(initializers[name])
+        if name==image.name:
+            raise ValueError("Positional interpolation depends on pixel values: "+name)
+        if name in evaluating:
+            raise ValueError("Cyclic constant dependency: "+name)
+        evaluating.add(name)
+        try:
+            node=producer[name]
+            attrs={a.name:helper.get_attribute_value(a) for a in node.attribute}
+            if node.op_type=="Shape":
+                dims=shape(node.input[0])
+                result=np.asarray(dims[attrs.get("start",0):attrs.get("end",len(dims))],dtype=np.int64)
+                values[name]=result
+            elif node.op_type=="Size":
+                values[name]=np.asarray(np.prod(shape(node.input[0])),dtype=np.int64)
+            else:
+                arrays={v:constant(v) for v in node.input if v}
+                result=evaluate(node,arrays)
+                values.update(zip([v for v in node.output if v],result))
+            return values[name]
+        except Exception as exc:
+            raise ValueError(f"Cannot prove constant {name} via {producer[name].op_type}") from exc
+        finally:
+            evaluating.remove(name)
+
+    result=constant(target.output[0])
+    if result.dtype!=np.float32 or not np.isfinite(result).all() or result.nbytes>32*1024*1024:
         raise ValueError("Invalid positional interpolation result")
-    graph.initializer.append(numpy_helper.from_array(result, target.output[0]))
+    graph.initializer.append(numpy_helper.from_array(result,target.output[0]))
     graph.node.remove(target)
-    # Remove dead ancestors so unsupported dynamic shape paths cannot execute.
-    needed = {value.name for value in graph.output}
-    live = []
+    needed={value.name for value in graph.output}
+    live=[]
     for node in reversed(graph.node):
         if any(value in needed for value in node.output):
             live.append(node)
