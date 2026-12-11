@@ -1378,7 +1378,7 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
         let Some(count) = take_u32(&mut data) else {
             return -1;
         };
-        if !(1..=32).contains(&count) {
+        if !(1..=128).contains(&count) {
             return -1;
         }
         let mut strokes = Vec::new();
@@ -1387,8 +1387,11 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
             let Some(n) = take_u32(&mut data) else {
                 return -1;
             };
+            if n == 0 || n > 8192 - total {
+                return -1;
+            }
             total += n;
-            if n == 0 || total > 8192 {
+            if total > 8192 {
                 return -1;
             }
             let Some((bytes, tail)) = data.split_at_checked(n * 16) else {
@@ -1397,7 +1400,9 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
             data = tail;
             strokes.push(
                 bytes
-                    .chunks_exact(16)
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
                     .map(|p| Point {
                         x: f64::from_le_bytes(p[..8].try_into().unwrap()),
                         y: f64::from_le_bytes(p[8..].try_into().unwrap()),
@@ -1407,6 +1412,32 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
         }
         if !data.is_empty() {
             return -1;
+        }
+        if alphabet == 100 {
+            let Some(lines) = uib_board::handwriting::segment(&strokes) else {
+                return -1;
+            };
+            state.buffer = lines
+                .iter()
+                .map(|line| {
+                    line.iter()
+                        .map(|group| {
+                            group.iter().map(usize::to_string).collect::<Vec<_>>().join(",")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(";")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_bytes();
+            return state.buffer.len() as i32;
+        }
+        if alphabet == 101 {
+            let Some(descriptor) = uib_board::handwriting::descriptor(&strokes) else {
+                return 0;
+            };
+            state.buffer = descriptor.to_vec();
+            return 32;
         }
         let result = uib_board::handwriting::recognize_glyph(&strokes, alphabet);
         state.buffer = result
@@ -1460,5 +1491,17 @@ pub extern "C" fn prepare_hide() -> i32 {
         }
         state.staged_eraser = edits;
         state.buffer.len() as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn handwriting_distance() -> f64 {
+    STATE.with_borrow(|state| {
+        if state.buffer.len() != 64 {
+            return f64::INFINITY;
+        }
+        let a = state.buffer[..32].try_into().unwrap();
+        let b = state.buffer[32..].try_into().unwrap();
+        uib_board::handwriting::descriptor_distance(a, b)
     })
 }

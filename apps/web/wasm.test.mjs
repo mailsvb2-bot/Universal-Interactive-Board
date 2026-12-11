@@ -505,3 +505,11 @@ test("selected ink hide reuses canonical visibility batch and leaves other ink u
   assert.equal(b.count(),1);assert.equal(b.objectState(targets[0]).visible,false);
   assert.equal(b.objectState(targets[1]).visible,true);
 });
+
+test("automatic spatial segmentation and local descriptor use the canonical recognizer",async()=>{
+  const b=await board(),a=[{x:0,y:0},{x:0,y:40}],c=[{x:50,y:0},{x:50,y:40}],d=[{x:0,y:100},{x:0,y:140}];
+  assert.deepEqual(b.segmentHandwriting([a,c,d]),[[[0],[1]],[[2]]]);
+  const feature=b.handwritingDescriptor([a]);assert.equal(feature.length,32);
+  assert.equal(b.handwritingDistance(feature,feature),0);
+  assert.equal(b.recognizeDigit([[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]],3)[0],"Α");
+});

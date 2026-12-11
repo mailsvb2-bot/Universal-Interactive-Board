@@ -568,6 +568,25 @@ try{
     el("handwriting-start").disabled=Boolean(handwriting)||pageBusy()||editingBlocked();
     for(const id of ["handwriting-next","handwriting-space","handwriting-line","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||pageBusy()||editingBlocked();
   }
+  // Opt-in local profile: bounded normalized descriptors, no raw trajectories.
+  const profileKey="uib-handwriting-profile-v1";
+  function readHandwritingProfile(){
+    try{
+      const data=JSON.parse(localStorage.getItem(profileKey)??"[]");
+      return Array.isArray(data)?data.filter(v=>typeof v.label==="string"&&v.label.length<=64&&Array.isArray(v.feature)&&v.feature.length===32&&v.feature.every(n=>Number.isInteger(n)&&n>=0&&n<=255)).slice(-128):[];
+    }catch{return [];}
+  }
+  function handwritingCandidate(strokes,alphabet){
+    const feature=bridge.handwritingDescriptor(strokes);
+    let candidates=bridge.recognizeDigit(strokes,alphabet);
+    if(feature&&el("handwriting-learn").checked){
+      const samples=readHandwritingProfile().filter(v=>v.alphabet===alphabet);
+      const ranked=samples.map(v=>({label:v.label,score:bridge.handwritingDistance(feature,v.feature)})).sort((a,b)=>a.score-b.score);
+      if(ranked[0]?.score<=0.8)candidates=[ranked[0].label,...candidates.filter(v=>v!==ranked[0].label)];
+    }
+    return {feature,candidates};
+  }
+  el("handwriting-reset").onclick=()=>{localStorage.removeItem(profileKey);report("Персональные образцы удалены");};
   function handwritingGroup(){
     if(!handwriting||!handwriting.pending.length)return false;
     const strokes=[];
@@ -578,17 +597,34 @@ try{
       for(let i=0;i<n;i++)points.push({x:v.getFloat64(50+i*16,true),y:v.getFloat64(58+i*16,true)});
       strokes.push(points);
     }
-    const candidates=bridge.recognizeDigit(strokes,Number(el("handwriting-alphabet").value));
+    const alphabet=Number(el("handwriting-alphabet").value);
+    const auto=el("handwriting-auto").checked;
+    const lines=auto?bridge.segmentHandwriting(strokes):[[strokes.map((_,i)=>i)]];
+    let candidates=[];
+    const features=[];
+    const output=lines.map(line=>{
+      let right=null;
+      return line.map(indices=>{
+        const group=indices.map(i=>strokes[i]),points=group.flat();
+        const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
+        const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
+        const gap=right!==null&&left-right>height*.55?" ":"";right=end;
+        const result=handwritingCandidate(group,alphabet);candidates.push(...result.candidates);
+        const label=result.candidates[0]??"?";features.push({feature:result.feature,label,alphabet});
+        return gap+label;
+      }).join("");
+    }).join("\n");
+    handwriting.features.push(...features);
     const ink=handwriting.pending.map(target=>({target,state:bridge.objectState(target),fragments:inkFingerprint(target)}));
     if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
     handwriting.ink.push(...ink);
-    handwriting.groups.push(candidates[0]??"?");handwriting.pending=[];
+    handwriting.groups.push(output);handwriting.pending=[];
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
   }
   el("handwriting-start").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting)return;
-    handwriting={page:currentPage,pending:[],groups:[],ink:[]};
+    handwriting={page:currentPage,pending:[],groups:[],ink:[],features:[]};
     el("pen-tool").click();
     report("Напишите один символ, затем нажмите «Следующий символ»");handwritingControls();
   };
@@ -639,7 +675,20 @@ try{
     const current=bridge.textWinner(textDraft.object);
     if(textDraft.operation&&keyText(current?.operation)!==keyText(textDraft.operation)){report("Текст изменён другим участником; откройте его заново");el("text-dialog").close();return;}
     const value={...textDraft,text:el("text-content").value.replace(/\r\n?/g,"\n"),size:Number(el("text-size").value),x:Number(el("text-x").value),y:Number(el("text-y").value)};
-    if(await commitText(value,null,el("handwriting-replace").checked?handwritingSource:null)){handwritingSource=null;el("text-dialog").close();}
+    if(await commitText(value,null,el("handwriting-replace").checked?handwritingSource:null)){
+      if(handwritingSource&&el("handwriting-learn").checked){
+        const features=handwritingSource.features,labels=Array.from(value.text).filter(c=>! /\s/u.test(c));
+        // Never learn uncertain alignment. Explicitly corrected, same-length
+        // glyph sequences only; a single manual group may teach a whole word.
+        const samples=features.length===1?[value.text.trim()]:labels;
+        if(samples.length===features.length){
+          const profile=readHandwritingProfile();
+          features.forEach((v,i)=>{if(v.feature&&samples[i]&&samples[i]!=="?"&&samples[i].length<=64&&samples[i]!==v.label)profile.push({alphabet:v.alphabet,feature:v.feature,label:samples[i]});});
+          try{localStorage.setItem(profileKey,JSON.stringify(profile.slice(-128)));}catch{report("Текст сохранён; профиль обучения недоступен");}
+        }
+      }
+      handwritingSource=null;el("text-dialog").close();
+    }
   };
   el("text-delete").onclick=async()=>{if(textDraft?.operation&&keyText(bridge.textWinner(textDraft.object)?.operation)===keyText(textDraft.operation)&&await commitText({...textDraft,visible:false}))el("text-dialog").close();};
   el("text-cancel").onclick=()=>el("text-dialog").close();

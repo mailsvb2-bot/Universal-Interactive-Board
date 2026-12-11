@@ -3,6 +3,7 @@
 use crate::Point;
 
 const GRID: usize = 16;
+pub const MAX_DOCUMENT_STROKES: usize = 128;
 const MAX_INPUT: usize = 8192;
 const MAX_STROKES: usize = 32;
 
@@ -169,6 +170,33 @@ const CYRILLIC: [(&str, &str); 33] = [
     ("Я", "8,10 8,0 3,0 0,2 0,4 3,5 8,5;4,5 0,10"),
 ];
 
+const GREEK: [(&str, &str); 24] = [
+    ("Α", "0,10 4,0 8,10;2,6 6,6"),
+    ("Β", "0,10 0,0 5,0 8,2 5,5 0,5;5,5 8,7 6,10 0,10"),
+    ("Γ", "8,0 0,0 0,10"),
+    ("Δ", "0,10 4,0 8,10 0,10"),
+    ("Ε", "8,0 0,0 0,10 8,10;0,5 6,5"),
+    ("Ζ", "0,0 8,0 0,10 8,10"),
+    ("Η", "0,0 0,10;8,0 8,10;0,5 8,5"),
+    ("Θ", "2,0 6,0 8,2 8,8 6,10 2,10 0,8 0,2 2,0;2,5 6,5"),
+    ("Ι", "0,0 8,0;4,0 4,10;0,10 8,10"),
+    ("Κ", "0,0 0,10;8,0 0,5 8,10"),
+    ("Λ", "0,10 4,0 8,10"),
+    ("Μ", "0,10 0,0 4,6 8,0 8,10"),
+    ("Ν", "0,10 0,0 8,10 8,0"),
+    ("Ξ", "0,0 8,0;1,5 7,5;0,10 8,10"),
+    ("Ο", "2,0 6,0 8,2 8,8 6,10 2,10 0,8 0,2 2,0"),
+    ("Π", "0,10 0,0 8,0 8,10"),
+    ("Ρ", "0,10 0,0 5,0 8,2 8,4 5,5 0,5"),
+    ("Σ", "8,0 0,0 5,5 0,10 8,10"),
+    ("Τ", "0,0 8,0;4,0 4,10"),
+    ("Υ", "0,0 4,5 8,0;4,5 4,10"),
+    ("Φ", "4,0 4,10;4,2 0,3 0,7 4,8 8,7 8,3 4,2"),
+    ("Χ", "0,0 8,10;8,0 0,10"),
+    ("Ψ", "0,0 0,5 4,7 8,5 8,0;4,0 4,10"),
+    ("Ω", "0,10 2,10 0,6 1,2 4,0 7,2 8,6 6,10 8,10"),
+];
+
 fn prototype(s: &str) -> Vec<Vec<Point>> {
     s.split(';')
         .map(|stroke| {
@@ -201,6 +229,7 @@ pub fn recognize_glyph(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> 
         0 => &DIGITS,
         1 => &LATIN,
         2 => &CYRILLIC,
+        3 => &GREEK,
         _ => return Vec::new(),
     };
     let mut results: Vec<_> = templates
@@ -217,6 +246,119 @@ pub fn recognize_glyph(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> 
     results.sort_by(|a, b| a.score.total_cmp(&b.score));
     results.truncate(3);
     results
+}
+
+/// Normalized feature descriptor, not raw coordinates. Personal samples use
+/// the same raster and distance as the built-in classifier.
+pub fn descriptor(strokes: &[Vec<Point>]) -> Option<[u8; 32]> {
+    let grid = raster(strokes)?;
+    let mut bytes = [0; 32];
+    for (i, bit) in grid.iter().enumerate() {
+        if *bit {
+            bytes[i / 8] |= 1 << (i % 8);
+        }
+    }
+    Some(bytes)
+}
+
+pub fn descriptor_distance(a: &[u8; 32], b: &[u8; 32]) -> f64 {
+    let unpack = |bytes: &[u8; 32]| {
+        std::array::from_fn(|i| bytes[i / 8] & (1 << (i % 8)) != 0)
+    };
+    distance(&unpack(a), &unpack(b))
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+}
+
+impl Bounds {
+    fn from_stroke(stroke: &[Point]) -> Option<Self> {
+        let p = stroke.first()?;
+        let mut b = Self {
+            left: p.x,
+            right: p.x,
+            top: p.y,
+            bottom: p.y,
+        };
+        for p in stroke {
+            if !p.x.is_finite() || !p.y.is_finite() || p.x.abs() > 1e6 || p.y.abs() > 1e6 {
+                return None;
+            }
+            b.left = b.left.min(p.x);
+            b.right = b.right.max(p.x);
+            b.top = b.top.min(p.y);
+            b.bottom = b.bottom.max(p.y);
+        }
+        Some(b)
+    }
+
+    fn merge(self, b: Self) -> Self {
+        Self {
+            left: self.left.min(b.left),
+            right: self.right.max(b.right),
+            top: self.top.min(b.top),
+            bottom: self.bottom.max(b.bottom),
+        }
+    }
+
+    fn height(self) -> f64 {
+        self.bottom - self.top
+    }
+}
+
+/// Spatial grouping, conservative for isolated print and touching strokes.
+/// Each group contains original stroke indices; no source ink is mutated.
+pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
+    if strokes.is_empty()
+        || strokes.len() > MAX_DOCUMENT_STROKES
+        || strokes.iter().map(Vec::len).sum::<usize>() > MAX_INPUT
+    {
+        return None;
+    }
+    let bounds: Vec<_> = strokes
+        .iter()
+        .map(|s| Bounds::from_stroke(s))
+        .collect::<Option<_>>()?;
+    let mut heights: Vec<_> = bounds.iter().map(|b| b.height()).filter(|h| *h > 1.).collect();
+    heights.sort_by(f64::total_cmp);
+    let height = heights.get(heights.len() / 2).copied().unwrap_or(12.).max(8.);
+    let mut order: Vec<_> = (0..strokes.len()).collect();
+    order.sort_by(|&a, &b| bounds[a].top.total_cmp(&bounds[b].top));
+    let mut lines: Vec<(Bounds, Vec<usize>)> = Vec::new();
+    for i in order {
+        let b = bounds[i];
+        if let Some((line, ids)) = lines.iter_mut().find(|(line, _)| {
+            b.top <= line.bottom + height * 0.3 && b.bottom >= line.top - height * 0.3
+        }) {
+            *line = line.merge(b);
+            ids.push(i);
+        } else {
+            lines.push((b, vec![i]));
+        }
+    }
+    let mut result = Vec::new();
+    for (_, mut ids) in lines {
+        ids.sort_by(|&a, &b| bounds[a].left.total_cmp(&bounds[b].left));
+        let mut groups: Vec<(Bounds, Vec<usize>)> = Vec::new();
+        for i in ids {
+            let b = bounds[i];
+            if let Some((previous, group)) = groups.last_mut().filter(|(previous, _)| {
+                b.left <= previous.right + height * 0.08
+            }) {
+                *previous = previous.merge(b);
+                group.push(i);
+            } else {
+                groups.push((b, vec![i]));
+            }
+        }
+        result.push(groups.into_iter().map(|(_, ids)| ids).collect());
+    }
+    Some(result)
 }
 
 #[cfg(test)]
