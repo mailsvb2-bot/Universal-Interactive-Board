@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {inkFeatures,decodeCTC} from "./handwriting-model.js";
+import {inkFeatures,decodeCTC,ctcCandidates} from "./handwriting-model.js";
 
 test("CTC blank separates repeated symbols",()=>{
-  assert.deepEqual(decodeCTC(new Float32Array([0,-3,-3,0,0,-3]),3,["a"]),[{label:"aa",score:0}]);
+  assert.equal(decodeCTC(new Float32Array([0,-3,-3,0,0,-3]),3,["a"])[0].label,"aa");
 });
 test("stroke feature adapter bounds input and marks stroke starts",()=>{
   const data=inkFeatures([[{x:0,y:0},{x:0,y:10}],[{x:2,y:0},{x:2,y:10}]],2);
@@ -40,8 +40,8 @@ test("failed inference never silently switches models",async()=>{
 import {decodeImageCTC,decodeAutoregressive,imageTensor,MODEL_SPECS,inkLayout} from "./handwriting-pack.js";
 
 test("image CTC supports first and last blank",()=>{
-  assert.equal(decodeImageCTC([0,1,1,0,0,1],3,["Я"],0),"ЯЯ");
-  assert.equal(decodeImageCTC([1,0,0,1,1,0],3,["Я"],1),"ЯЯ");
+  assert.equal(decodeImageCTC([-12,12,12,-12,-12,12],3,["Я"],0),"ЯЯ");
+  assert.equal(decodeImageCTC([12,-12,-12,12,12,-12],3,["Я"],1),"ЯЯ");
 });
 test("autoregressive decoder stops at EOS and rejects truncation",async()=>{
   assert.equal(await decodeAutoregressive(async ids=>ids.length===1?[0,2,0]:[0,0,2],ids=>ids.join(","),0,2),"1");
@@ -66,4 +66,101 @@ test("ink layout preserves aspect ratio and reserves full pen radius",()=>{
 test("CTC right padding is zero after normalization, not white",()=>{
   const image={width:2,height:1,contentWidth:1,data:new Uint8Array([255,255,255,255,255,255,255,255])};
   assert.deepEqual(Array.from(imageTensor(image,[.5,.5,.5],[.5,.5,.5])),[1,0,1,0,1,0]);
+});
+
+
+import {HandwritingProfile} from "./handwriting-model.js";
+function profileFixture(){
+  const storage=new Map();
+  const profile=new HandwritingProfile({getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},(a,b)=>Math.abs(a[0]-b[0])/10);
+  return {profile,storage};
+}
+const feature=n=>[n,...Array(31).fill(1)];
+test("explicit correction improves repeated personal recognition and survives reload",()=>{
+  const {profile,storage}=profileFixture(),f=feature(10),base=[{label:"ошибка",score:0}];
+  assert.equal(profile.suggest(f,2,"line",base)[0].label,"ошибка");
+  assert.equal(profile.learn([{feature:f,alphabet:2,scope:"line",label:"ошибка"}],"привет"),1);
+  assert.equal(profile.suggest(f,2,"line",base)[0].label,"привет");
+  const restored=new HandwritingProfile({getItem:k=>storage.get(k)},(a,b)=>Math.abs(a[0]-b[0])/10);
+  assert.equal(restored.suggest(f,2,"line",base)[0].label,"привет");
+  assert.equal(restored.suggest(f,1,"line",base)[0].label,"ошибка");
+  assert.equal(restored.suggest(f,2,"glyph",base)[0].label,"ошибка");
+});
+test("conflicting nearby personal samples do not override model",()=>{
+  const {profile}=profileFixture();
+  profile.learn([{feature:feature(10),alphabet:2,scope:"glyph",label:"Б"}],"А");
+  profile.learn([{feature:feature(12),alphabet:2,scope:"glyph",label:"А"}],"Б");
+  const base=[{label:"В",score:0}];
+  assert.deepEqual(profile.suggest(feature(11),2,"glyph",base),base);
+  profile.reset();assert.equal(profile.count(),0);
+});
+test("profile rejects ambiguous alignment and unsafe labels",()=>{
+  const {profile}=profileFixture(),v={feature:feature(10),alphabet:2,scope:"word",label:"нет"};
+  assert.equal(profile.learn([v,v],"два слова"),0);
+  assert.equal(profile.learn([v],"да;нет"),0);
+  assert.equal(profile.learn([v],"да\nнет"),0);
+  assert.equal(profile.count(),0);
+});
+test("same descriptor correction supersedes obsolete label",()=>{
+  const {profile}=profileFixture(),v={feature:feature(10),alphabet:2,scope:"word",label:"нет"};
+  profile.learn([v],"да");profile.learn([{...v,label:"да"}],"мир");
+  assert.equal(profile.count(),1);
+  assert.equal(profile.suggest(v.feature,2,"word",[])[0].label,"мир");
+});
+
+
+test("CTC sums alignments rather than selecting individual greedy symbols",()=>{
+  // Each frame prefers blank, yet P(a)=.64 exceeds P(empty)=.36.
+  const result=ctcCandidates([.6,.4,.6,.4],2,["a"],0,{format:"probabilities"});
+  assert.equal(result[0].label,"a");
+  assert.ok(Math.abs(result[0].score+Math.log(.64))<1e-10);
+});
+test("CTC prefix beam agrees with exhaustive path probability",()=>{
+  const rows=[[.25,.5,.25],[.5,.25,.25],[.25,.25,.5]];
+  const sums=new Map();
+  for(let a=0;a<3;a++)for(let b=0;b<3;b++)for(let c=0;c<3;c++){
+    const ids=[a,b,c],label=ids.filter((v,i)=>v!==0&&(i===0||v!==ids[i-1])).map(v=>["","a","b"][v]).join("");
+    sums.set(label,(sums.get(label)??0)+rows[0][a]*rows[1][b]*rows[2][c]);
+  }
+  const expected=[...sums].filter(([s])=>s).sort((a,b)=>b[1]-a[1]);
+  const actual=ctcCandidates(rows.flat(),3,["a","b"],0,{format:"probabilities",beamWidth:16});
+  assert.equal(actual[0].label,expected[0][0]);
+  for(const candidate of actual)assert.ok(Math.abs(Math.exp(-candidate.score)-sums.get(candidate.label))<1e-10);
+});
+test("blank-dominant CTC abstains and malformed probabilities fail",()=>{
+  assert.deepEqual(ctcCandidates([.99,.01],1,["a"],0,{format:"probabilities"}),[]);
+  assert.throws(()=>ctcCandidates([1.2,-.2],1,["a"],0,{format:"probabilities"}));
+});
+
+
+import {agreeCandidates} from "./handwriting-model.js";
+test("model agreement uses rank not incompatible scores and preserves primary on disagreement",()=>{
+  const primary=[{label:"тир",score:0},{label:"мир",score:100}];
+  assert.equal(agreeCandidates(primary,[{label:"МИР",score:0}])[0].label,"мир");
+  assert.equal(agreeCandidates(primary,[{label:"дом",score:-100}])[0].label,"тир");
+  assert.equal(agreeCandidates([],primary)[0].label,"тир");
+});
+test("optional verifier runs once, same alphabet, within pinned operation",async()=>{
+  let calls=0;
+  const models=new HandwritingProviders([
+    {id:"ppocr",label:"P",scope:"line",alphabet:2,ready:()=>true,recognize:()=>[{label:"тир",score:0},{label:"мир",score:1}]},
+    {id:"trocr",label:"T",scope:"line",alphabet:2,ready:()=>true,recognize:()=>{calls++;return [{label:"мир",score:0}];}},
+    {id:"en",label:"E",scope:"line",alphabet:1,ready:()=>true,recognize:()=>{throw Error("wrong language");}}
+  ],"ppocr");
+  await models.run(async recognize=>{
+    assert.equal((await recognize([],2))[0].label,"мир");
+    assert.equal((await recognize([],2))[0].label,"тир");
+  },{verify:true});
+  assert.equal(calls,1);
+  assert.equal(models.selected,"ppocr");
+});
+test("verifier failure preserves primary and reports degraded execution",async()=>{
+  const events=[];
+  const models=new HandwritingProviders([
+    {id:"ppocr",label:"P",scope:"line",alphabet:2,ready:()=>true,recognize:()=>[{label:"текст",score:0}]},
+    {id:"trocr",label:"T",scope:"line",alphabet:2,ready:()=>true,recognize:()=>{throw Error("failed");}}
+  ],"ppocr");
+  const result=await models.run(recognize=>recognize([],2),{verify:true,onVerification:e=>events.push(e.status)});
+  assert.equal(result[0].label,"текст");
+  assert.deepEqual(events,["running","failed"]);
 });
