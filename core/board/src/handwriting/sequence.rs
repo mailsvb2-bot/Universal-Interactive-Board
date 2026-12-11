@@ -14,17 +14,58 @@ struct Path {
 }
 
 const ENGLISH: &[&str] = &[
-    "A", "I", "AM", "AN", "AND", "ARE", "AT", "BE", "BOARD", "BY", "CAN", "DAY", "DO",
-    "FOR", "FROM", "GOOD", "HAVE", "HELLO", "HERE", "HOW", "IN", "IS", "IT", "LEARN",
-    "LINE", "MY", "NO", "NOT", "OF", "ON", "ONE", "OR", "OUR", "READ", "SEE", "SO",
-    "TEXT", "THAT", "THE", "THIS", "TO", "TWO", "WE", "WITH", "WORD", "WORLD", "WRITE",
-    "YES", "YOU", "YOUR",
+    "A", "I", "AM", "AN", "AND", "ARE", "AT", "BE", "BOARD", "BY", "CAN", "DAY", "DO", "FOR",
+    "FROM", "GOOD", "HAVE", "HELLO", "HERE", "HOW", "IN", "IS", "IT", "LEARN", "LINE", "MY", "NO",
+    "NOT", "OF", "ON", "ONE", "OR", "OUR", "READ", "SEE", "SO", "TEXT", "THAT", "THE", "THIS",
+    "TO", "TWO", "WE", "WITH", "WORD", "WORLD", "WRITE", "YES", "YOU", "YOUR",
 ];
 const RUSSIAN: &[&str] = &[
-    "А", "БЫ", "БЫЛ", "БЫТЬ", "В", "ВАМ", "ВЫ", "ГДЕ", "ДА", "ДЕНЬ", "ДЛЯ", "ДО",
-    "ДОСКА", "ДРУГ", "ЕСТЬ", "ЗА", "И", "ИЗ", "К", "КАК", "КОТ", "КТО", "МЫ", "НА",
-    "НЕ", "НЕТ", "НО", "О", "ОДИН", "ОН", "ОНА", "ОТ", "ПРИВЕТ", "ПРО", "С", "СЛОВО",
-    "ТАК", "ТЕКСТ", "ТО", "У", "УРОК", "УЧИТЬ", "ХОРОШО", "ЧТО", "ЭТО", "Я",
+    "А",
+    "БЫ",
+    "БЫЛ",
+    "БЫТЬ",
+    "В",
+    "ВАМ",
+    "ВЫ",
+    "ГДЕ",
+    "ДА",
+    "ДЕНЬ",
+    "ДЛЯ",
+    "ДО",
+    "ДОСКА",
+    "ДРУГ",
+    "ЕСТЬ",
+    "ЗА",
+    "И",
+    "ИЗ",
+    "К",
+    "КАК",
+    "КОТ",
+    "КТО",
+    "МЫ",
+    "НА",
+    "НЕ",
+    "НЕТ",
+    "НО",
+    "О",
+    "ОДИН",
+    "ОН",
+    "ОНА",
+    "ОТ",
+    "ПРИВЕТ",
+    "ПРО",
+    "С",
+    "СЛОВО",
+    "ТАК",
+    "ТЕКСТ",
+    "ТО",
+    "У",
+    "УРОК",
+    "УЧИТЬ",
+    "ХОРОШО",
+    "ЧТО",
+    "ЭТО",
+    "Я",
 ];
 
 fn words(alphabet: u32) -> &'static [&'static str] {
@@ -56,12 +97,20 @@ fn transition_cost(previous: &str, next: &str, alphabet: u32) -> f64 {
     match alphabet {
         1 if matches!(
             pair,
-            ("HELLO", "WORLD") | ("HOW", "ARE") | ("ARE", "YOU") | ("I", "AM")
-                | ("THIS", "IS") | ("THE", "BOARD") | ("READ", "TEXT")
-        ) => -0.3,
+            ("HELLO", "WORLD")
+                | ("HOW", "ARE")
+                | ("ARE", "YOU")
+                | ("I", "AM")
+                | ("THIS", "IS")
+                | ("THE", "BOARD")
+                | ("READ", "TEXT")
+        ) =>
+        {
+            -0.3
+        }
         2 if matches!(
             pair,
-            ("КАК", "ДЕЛА") | ("ЭТО", "ТЕКСТ") | ("Я", "УЧУ") | ("ДОБРЫЙ", "ДЕНЬ")
+            ("КАК", "ДЕЛА")
                 | ("ПРИВЕТ", "МИР")
         ) => -0.3,
         _ => 0.,
@@ -167,7 +216,7 @@ pub fn recognize_word(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> {
         if previous.is_empty() {
             continue;
         }
-        for j in i + 1..=columns {
+        for (j, destination) in lattice.iter_mut().enumerate().skip(i + 1) {
             let span = (j - i) as f64 * step / height;
             if span > 1.4 {
                 break;
@@ -189,7 +238,7 @@ pub fn recognize_word(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> {
                     let text = format!("{}{}", old.text, candidate.label);
                     let cost = old.cost + candidate.score + 0.32 + prefix_cost(&text, alphabet);
                     insert(
-                        &mut lattice[j],
+                        destination,
                         Path {
                             text,
                             cost,
