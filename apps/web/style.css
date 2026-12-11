@@ -86,31 +86,53 @@ body.forced-landscape footer{display:none}
 body.forced-landscape #viewport{position:relative}
 body.forced-landscape #landscape{display:none}
 
-/* One scroll owner for mobile controls. Page controls never overlay primary tools. */
-body.touch-board{display:grid;grid-template-columns:104px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;overscroll-behavior:none}
+/* Compact mobile rail + one independent drawer. No duplicated controls.
+   The drawer overlays the viewport, so opening it never changes ink scale. */
+.tool-symbol{font-size:1.2rem;line-height:1}
+.tool-caption{font-size:.72rem}
+.quick-tools button{display:inline-flex;align-items:center;justify-content:center;gap:4px}
+#mobile-menu,#mobile-menu-close,.drawer-heading{display:none}
+.tool-drawer{min-width:0}
+.drawing-tools,.handwriting-settings,.handwriting-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.handwriting-tools{margin:5px 0}
+.handwriting-tools summary{cursor:pointer;font-size:.85rem;color:#475569}
+.handwriting-settings{padding:5px 0}
+.handwriting-actions:has(#handwriting-finish:disabled){display:none}
+body.touch-board{display:grid;grid-template-columns:52px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;overscroll-behavior:none;position:relative}
 body.touch-board header,body.touch-board footer{display:none}
-body.touch-board .tools{grid-column:1;grid-row:1;min-height:0;max-height:none;overflow:auto;padding:4px;border-right:1px solid #dbe3ee;overscroll-behavior:contain}
-body.touch-board .quick-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;overflow:visible;padding:0}
-body.touch-board .quick-tools>*{min-width:0;white-space:normal}
-body.touch-board .quick-tools button{padding:3px 1px;min-height:36px;font-size:10px;line-height:1.15;overflow-wrap:anywhere}
-body.touch-board #pen-tool,body.touch-board #marker-tool{font-size:23px}
-body.touch-board .shape-picker,body.touch-board #pair-create,body.touch-board #network-status,body.touch-board #reconnect-now{grid-column:1/-1}
-body.touch-board .shape-picker{display:block;font-size:0}
-body.touch-board .shape-picker select{font-size:11px;width:100%;max-width:none;padding:5px 1px}
-body.touch-board .quick-tools label:not(.shape-picker){font-size:0;justify-content:center}
-body.touch-board #color{width:36px;height:32px}
-body.touch-board #landscape{display:block}
-body.touch-board .advanced summary{font-size:11px}
-body.touch-board .advanced-tools{display:flex;flex-direction:column;align-items:stretch}
-body.touch-board .advanced-tools>*{max-width:100%;flex-wrap:wrap}
-body.touch-board .page-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:3px 0;gap:3px;overflow:visible}
-body.touch-board .page-tools label{grid-column:1/-1;display:block;font-size:0}
-body.touch-board .page-tools select{width:100%;max-width:none;font-size:11px;padding:4px 1px}
-body.touch-board .page-tools button{font-size:11px;padding:4px 1px;min-height:30px}
+body.touch-board .tools{grid-column:1;grid-row:1;min-height:0;max-height:none;overflow:visible;padding:3px;border-right:1px solid #dbe3ee;overscroll-behavior:contain}
+body.touch-board .quick-tools{display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:3px;height:100%;overflow-y:auto;overflow-x:hidden;padding:0;scrollbar-width:none}
+body.touch-board .quick-tools button{flex:none;min-height:44px;width:44px;padding:0;font-size:1.1rem;line-height:1;box-shadow:none}
+body.touch-board .quick-tools .tool-symbol{font-size:22px}
+body.touch-board .quick-tools .tool-caption{display:none}
+body.touch-board #mobile-menu{display:flex;order:-1;position:sticky;top:0;z-index:1;background:#e2e8f0}
+body.touch-board #mobile-menu[aria-expanded="true"]{background:#1d4ed8;color:#fff}
+body.touch-board .tool-drawer{display:none;position:absolute;left:52px;top:4px;bottom:4px;width:min(330px,calc(100% - 60px));z-index:10;background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:10px;overflow:auto;overscroll-behavior:contain;box-shadow:0 6px 24px #17255433}
+body.touch-board.menu-open .tool-drawer{display:block}
+body.touch-board .drawer-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+body.touch-board #mobile-menu-close{display:block}
+body.touch-board .tool-drawer button,body.touch-board .tool-drawer select,body.touch-board .tool-drawer summary{min-height:44px;font-size:14px}
+body.touch-board .tool-drawer summary{display:flex;align-items:center}
+body.touch-board .tool-drawer summary::before{content:"▸";margin-right:8px}
+body.touch-board .tool-drawer details[open]>summary::before{content:"▾"}
+body.touch-board .drawing-tools,body.touch-board .handwriting-settings,body.touch-board .advanced-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+body.touch-board .tool-drawer label{font-size:14px;max-width:100%;flex-wrap:wrap}
+body.touch-board .tool-drawer input,body.touch-board .tool-drawer select{max-width:100%;min-width:0}
+body.touch-board .tool-drawer input[type="checkbox"]{width:20px;height:20px}
+body.touch-board .page-tools{display:flex;flex-wrap:wrap;gap:6px;overflow:visible;padding:8px 0;border-top:1px solid #dbe3ee;border-bottom:1px solid #dbe3ee}
+body.touch-board .page-tools label{flex-basis:100%}
+body.touch-board .page-tools select{max-width:100%;flex:1}
+body.touch-board .page-tools button{min-width:44px}
+body.touch-board .handwriting-actions{position:absolute;z-index:5;left:58px;right:6px;bottom:6px;flex-wrap:nowrap;overflow-x:auto;background:#fff;padding:5px;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 3px 12px #17255422}
+body.touch-board .handwriting-actions button{flex:none;min-height:44px}
 body.touch-board #viewport{grid-column:2;grid-row:1;min-width:0;min-height:0;padding:2px;position:relative;overflow:hidden}
-body.touch-board #network-status{font-size:10px;overflow-wrap:anywhere}
 body.touch-board #board{border-radius:0}
-
+body.touch-board #landscape{display:block}
+/* Preserve four essential tools in a 280px landscape view. Remaining
+   rail actions scroll, with the menu always reachable at the top. */
+@media(max-height:320px){body.touch-board .quick-tools{gap:1px}}
+body.forced-landscape.touch-board{position:fixed;left:100dvw;top:0;width:100dvh;height:100dvw}
+body.forced-landscape.touch-board #landscape{display:none}
 #viewport[data-sync="pending"]:not(:has(#board.restoring))::after{content:"Локальная копия · обновление…";position:absolute;top:6px;right:8px;padding:4px 8px;background:#fff;color:#475569;border:1px solid #cbd5e1;border-radius:4px;font-size:12px;pointer-events:none;z-index:2}
 
 #library-dialog{max-width:min(36rem,90vw);max-height:85vh;overflow:auto;}
