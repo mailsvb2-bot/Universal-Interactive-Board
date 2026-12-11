@@ -27,7 +27,7 @@ impl TextEdit {
             && self.origin.y.is_finite()
             && self.origin.x.abs() <= 1e6
             && self.origin.y.abs() <= 1e6
-            && (8. ..=96.).contains(&self.size)
+            && (8. ..=1600.).contains(&self.size)
             && self.text.len() <= MAX_TEXT_BYTES
             && self.text.lines().count() <= 128
             && (!self.visible || !self.text.trim().is_empty())

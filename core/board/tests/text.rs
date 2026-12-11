@@ -42,3 +42,19 @@ fn unicode_text_roundtrip_and_convergence() {
     assert_eq!(left.visible_text().next(), Some(&b));
     assert_eq!(left.apply_text(a).unwrap(), Outcome::Duplicate);
 }
+
+#[test]
+fn large_ink_text_preserves_size_in_wire_format() {
+    let edit = TextEdit {
+        id: 1,
+        object: 2,
+        page: 1,
+        clock: 1,
+        visible: true,
+        origin: Point { x: 100., y: 200. },
+        size: 420.,
+        text: "5".into(),
+    };
+    let message = Message::Text { room: 1, edit };
+    assert_eq!(Message::decode(&message.encode().unwrap()).unwrap(), message);
+}

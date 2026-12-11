@@ -18,6 +18,21 @@ export function layoutText(t,measure){
   }
   return rows.map((line,i)=>({line,x:t.x,y:t.y+i*t.size*1.35,direction:/^[\s\p{P}\p{N}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(line)?"rtl":"ltr"}));
 }
+export function fitInkText(ctx,text,points){
+  if(!text.trim()||text.includes("\n")||!points.length||points.some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)))return null;
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  for(const p of points){left=Math.min(left,p.x);top=Math.min(top,p.y);right=Math.max(right,p.x);bottom=Math.max(bottom,p.y);}
+  if(bottom-top<4)return null;
+  ctx.save();
+  try{
+    ctx.font="100px sans-serif";ctx.textBaseline="top";ctx.textAlign="left";ctx.direction="ltr";
+    const m=ctx.measureText(text),height=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;
+    if(!(height>0))return null;
+    const size=Math.max(8,Math.min(1600,(bottom-top)*100/height));
+    const scale=size/100;
+    return {size,x:Math.max(0,Math.min(PAGE_WIDTH,(left+right)/2-(m.actualBoundingBoxRight-m.actualBoundingBoxLeft)*scale/2)),y:Math.max(0,Math.min(PAGE_HEIGHT,top+m.actualBoundingBoxAscent*scale))};
+  }finally{ctx.restore();}
+}
 function textRows(ctx,t){
   ctx.font=t.size+"px sans-serif";
   return layoutText(t,line=>ctx.measureText(line).width);

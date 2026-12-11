@@ -3,7 +3,7 @@ import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
 import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
-import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf} from "./renderer.js";
+import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf,fitInkText} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
@@ -542,8 +542,10 @@ try{
     if(editingBlocked()||saving||importing||active!==null||erasing||drag||(!transition&&replayingHistory))return false;
     saving=true;updateEditControls();
     try{
-      const before=bridge.textWinner(value.object);
-      const packet=bridge.prepareText(value),after=decodeText(packet),operation=after.operation;
+      const values=Array.isArray(value)?value:[value];
+      if(!values.length||values.length>128||(!source&&values.length!==1)||new Set(values.map(v=>keyText(v.object))).size!==values.length)throw Error("Некорректная группа текста");
+      const before=bridge.textWinner(values[0].object);
+      const packets=values.map(v=>bridge.prepareText(v)),afters=packets.map(decodeText),after=afters[0],operation=after.operation;
       let next,hidden=[];
       if(source&&!transition){
         if(source.page!==currentPage||source.ink.length>512)throw new Error("Исходная рукопись недоступна");
@@ -561,7 +563,7 @@ try{
         });
         hidden=bridge.prepareHide(entries.map(e=>e.target));
         entries.forEach((entry,i)=>entry.operation=opId(hidden[i]));
-        entries.push({kind:"text",before:{...after,visible:false},after,operation,predecessor:null,group,page:currentPage});
+        for(const text of afters)entries.push({kind:"text",before:{...text,visible:false},after:text,operation:text.operation,predecessor:null,group,page:currentPage});
         next={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
       }else if(transition){
         const {direction,item}=transition;
@@ -574,7 +576,7 @@ try{
       }else{
         next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
       }
-      const merged=mergeHistory(next);await persistBatch(db,[...hidden,packet],merged);if(hidden.length)bridge.confirmEraser();bridge.restore(packet);for(const p of [...hidden,packet])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+      const merged=mergeHistory(next);await persistBatch(db,[...hidden,...packets],merged);if(hidden.length)bridge.confirmEraser();for(const packet of packets)bridge.restore(packet);for(const p of [...hidden,...packets])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
     }catch(error){bridge.cancelEraser();report("Текст: "+error.message);return false;}
     finally{saving=false;notifyWrites();updateEditControls();}
   }
@@ -695,7 +697,7 @@ try{
     const uncertain=[];
     let candidates=[];
     const features=[];
-    const outputs=[];
+    const outputs=[], replacements=[];
     for(const line of lines){
       let right=null;
       const pieces=[];
@@ -706,7 +708,7 @@ try{
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
         const scope=MODEL_SPECS[providerId]?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
         const result=await handwritingCandidate(group,alphabet,recognize,scope);candidates.push(...result.candidates);
-        pieces.push({gap,result});
+        pieces.push({gap,result,indices,points});
       }
       // Only word-sized groups participate in contextual ranking; isolated
       // characters are not misrepresented as separate words.
@@ -721,10 +723,12 @@ try{
         const label=labels[i]??"?";
         const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
         // Template distances are not calibrated probabilities.
-        if(!best||label==="?"||(providerId==="glyph"&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))||(providerId==="mnist"&&!best.personal&&(best.score>0.7||(second&&second.score-best.score<.35)))){
+        const accepted=Boolean(best&&label!=="?"&&!(providerId==="glyph"&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))&&!(providerId==="mnist"&&!best.personal&&(best.score>0.7||(second&&second.score-best.score<.35))));
+        if(!accepted){
           confident=false;
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
         }
+        if(accepted)replacements.push({label,indices:p.indices,points:p.points});
         features.push({feature:p.result.feature,label,alphabet,scope:p.result.scope});
         return p.gap+label;
       }).join(""));
@@ -734,6 +738,7 @@ try{
     if(ink.some(v=>!v.state?.visible||JSON.stringify(bridge.objectState(v.target))!==JSON.stringify(v.state)||inkFingerprint(v.target)!==v.fragments))throw Error("Исходные штрихи изменены во время распознавания");
     if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
     handwriting.bounds=bounds;handwriting.confident=confident;handwriting.uncertain=uncertain;
+    if(source.automatic)source.replacements=replacements;
     handwriting.features.push(...features);
     handwriting.ink.push(...ink);
     handwriting.groups.push(output);handwriting.pending=[];
@@ -755,17 +760,21 @@ try{
     try{
       await handwritingGroup();
       if(epoch!==smartEpoch||handwriting!==source||!smartWriting||pageBusy()||editingBlocked())return;
-      const text=source.groups.join("");
-      if(!source.confident||!text.trim()||text.includes("?")||!source.bounds){
-        el("smart-writing-status").textContent="Не уверен в распознавании"+(source.uncertain?.length?" ("+source.uncertain.slice(0,4).join(", ")+")":"")+" · рукопись сохранена";return;
-      }
-      const {x,y,bottom}=source.bounds;
-      const size=Math.max(8,Math.min(96,(bottom-y)*1.25));
       const page=new ArrayBuffer(16),view=new DataView(page),id=BigInt("0x"+currentPage);
       view.setBigUint64(0,BigInt.asUintN(64,id),true);view.setBigUint64(8,id>>64n,true);
-      const value={object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,x:Math.max(0,Math.min(PAGE_WIDTH,x)),y:Math.max(0,Math.min(PAGE_HEIGHT,y)),size,text};
-      if(await commitText(value,null,source)){
-        el("smart-writing-status").textContent="Распознано: "+text+" · ↶ отменить";
+      const values=[],selected=[];
+      for(const proposal of (source.replacements??[]).slice(0,128)){
+        const geometry=fitInkText(renderer.ctx,proposal.label,proposal.points);
+        if(!geometry)continue;
+        values.push({object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,...geometry,text:proposal.label});
+        selected.push(...proposal.indices.map(i=>source.ink[i]));
+      }
+      if(!values.length){
+        el("smart-writing-status").textContent="Не уверен в распознавании"+(source.uncertain?.length?" ("+source.uncertain.slice(0,4).join(", ")+")":"")+" · рукопись сохранена";return;
+      }
+      const text=values.map(v=>v.text).join(" ");
+      if(await commitText(values,null,{...source,ink:selected})){
+        el("smart-writing-status").textContent="Распознано: "+text+(selected.length<source.ink.length?" · остальная рукопись сохранена":"")+" · ↶ отменить";
         report("Умное письмо: "+text);
       }else el("smart-writing-status").textContent="Рукопись сохранена · преобразование не выполнено";
     }catch(error){if(epoch===smartEpoch&&handwriting===source){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}

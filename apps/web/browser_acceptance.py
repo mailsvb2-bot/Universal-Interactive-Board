@@ -193,6 +193,19 @@ def run():
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
                         assert len(journal(smart))==10
+                        # Independent spatial groups must not collapse into one text object.
+                        smart.locator("#smart-writing").click()
+                        smart.locator("#smart-writing").click()
+                        smart.locator("#handwriting-model").select_option("glyph")
+                        box=smart.locator("#board").bounding_box()
+                        smart_glyph([(1,3),(4,0),(4,10)],offset=-140)
+                        smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=140)
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1 5",timeout=15000)
+                        count_local(smart,16)
+                        smart.locator("#undo-edit").click()
+                        count_local(smart,20)
+                        smart.locator("#redo-edit").click()
+                        count_local(smart,24)
                         smart_ctx.close()
                         # Real native MediaRecorder on Chromium's synthetic microphone.
                         voice_ctx=browser.new_context(ignore_https_errors=True,permissions=["microphone"],viewport={"width":1440,"height":900})
