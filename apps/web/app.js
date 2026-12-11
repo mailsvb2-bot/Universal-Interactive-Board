@@ -1,4 +1,4 @@
-import {HandwritingProviders} from "./handwriting-model.js";
+import {HandwritingProviders,HandwritingProfile} from "./handwriting-model.js";
 import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
@@ -610,30 +610,25 @@ try{
   }
   function handwritingControls(){
     const busy=modelInstalling||handwritingProviders.busy||pageBusy()||editingBlocked();
-    for(const id of ["handwriting-model","handwriting-model-next","handwriting-pack","handwriting-connected","handwriting-alphabet","handwriting-auto","handwriting-learn"])el(id).disabled=Boolean(handwriting)||busy;
+    for(const id of ["handwriting-model","handwriting-model-next","handwriting-pack","handwriting-connected","handwriting-alphabet","handwriting-auto","handwriting-learn","handwriting-reset"])el(id).disabled=Boolean(handwriting)||busy;
     el("handwriting-start").disabled=Boolean(handwriting)||busy;
     for(const id of ["handwriting-next","handwriting-space","handwriting-line","handwriting-finish","handwriting-cancel"])el(id).disabled=!handwriting||busy;
   }
-  // Opt-in local profile: bounded normalized descriptors, no raw trajectories.
-  const profileKey="uib-handwriting-profile-v1";
-  function readHandwritingProfile(){
-    try{
-      const data=JSON.parse(localStorage.getItem(profileKey)??"[]");
-      return Array.isArray(data)?data.filter(v=>typeof v.label==="string"&&v.label.length<=64&&Array.isArray(v.feature)&&v.feature.length===32&&v.feature.every(n=>Number.isInteger(n)&&n>=0&&n<=255)).slice(-128):[];
-    }catch{return [];}
-  }
-  async function handwritingCandidate(strokes,alphabet,recognize){
+  // One local profile owner, using the existing canonical WASM metric.
+  const profileStorage={getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value),removeItem:key=>localStorage.removeItem(key)};
+  const handwritingProfile=new HandwritingProfile(profileStorage,(a,b)=>bridge.handwritingDistance(a,b));
+  function refreshProfileCount(){el("handwriting-profile-count").textContent="Образцов: "+handwritingProfile.count();}
+  refreshProfileCount();
+  async function handwritingCandidate(strokes,alphabet,recognize,scope){
     const feature=bridge.handwritingDescriptor(strokes);
     let rankedCandidates=await recognize(strokes,alphabet);
-    let candidates=rankedCandidates.map(c=>c.label);
-    if(feature&&el("handwriting-learn").checked){
-      const samples=readHandwritingProfile().filter(v=>v.alphabet===alphabet);
-      const ranked=samples.map(v=>({label:v.label,score:bridge.handwritingDistance(feature,v.feature)})).sort((a,b)=>a.score-b.score);
-      if(ranked[0]?.score<=0.8){rankedCandidates=[{label:ranked[0].label,score:ranked[0].score},...rankedCandidates.filter(v=>v.label!==ranked[0].label)].slice(0,3);candidates=rankedCandidates.map(c=>c.label);}
-    }
-    return {feature,candidates,rankedCandidates};
+    if(feature&&el("handwriting-learn").checked)rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
+    return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope};
   }
-  el("handwriting-reset").onclick=()=>{localStorage.removeItem(profileKey);report("Персональные образцы удалены");};
+  el("handwriting-reset").onclick=()=>{
+    try{handwritingProfile.reset();refreshProfileCount();report("Персональные образцы удалены");}
+    catch{report("Не удалось удалить локальный профиль");}
+  };
   async function handwritingGroup(){
     if(!handwriting||!handwriting.pending.length)return false;
     const source=handwriting,pending=source.pending.slice();
@@ -662,16 +657,17 @@ try{
         const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
         const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
-        const result=await handwritingCandidate(group,alphabet,recognize);candidates.push(...result.candidates);
+        const scope=MODEL_SPECS[providerId]?"line":providerId==="glyph"?"glyph":"word";
+        const result=await handwritingCandidate(group,alphabet,recognize,scope);candidates.push(...result.candidates);
         pieces.push({gap,result});
       }
       // Only word-sized groups participate in contextual ranking; isolated
       // characters are not misrepresented as separate words.
       const connected=providerId!=="glyph";
-      const contextual=connected&&pieces.every((p,i)=>i===0||p.gap===" ");
+      const contextual=connected&&!MODEL_SPECS[providerId]&&pieces.every((p,i)=>i===0||p.gap===" ")&&!pieces.some(p=>p.result.rankedCandidates[0]?.personal);
       const labels=contextual?bridge.handwritingContext(pieces.map(p=>p.result.rankedCandidates),alphabet):pieces.map(p=>p.result.candidates[0]??"?");
       outputs.push(pieces.map((p,i)=>{
-        const label=labels[i]??"?";features.push({feature:p.result.feature,label,alphabet});
+        const label=labels[i]??"?";features.push({feature:p.result.feature,label,alphabet,scope:p.result.scope});
         return p.gap+label;
       }).join(""));
     }
@@ -714,7 +710,7 @@ try{
       if(textDraft&&el("text-dialog").open){
         handwritingSource=source;
         el("handwriting-replace-label").hidden=false;
-        el("handwriting-replace").checked=true;
+        el("handwriting-replace").checked=false;
         el("text-content").value=proposal;
         report("Проверьте результат. Замена рукописи обратима через отмену.");
       }
@@ -743,15 +739,11 @@ try{
     const value={...textDraft,text:el("text-content").value.replace(/\r\n?/g,"\n"),size:Number(el("text-size").value),x:Number(el("text-x").value),y:Number(el("text-y").value)};
     if(await commitText(value,null,el("handwriting-replace").checked?handwritingSource:null)){
       if(handwritingSource&&el("handwriting-learn").checked){
-        const features=handwritingSource.features,labels=Array.from(value.text).filter(c=>! /\s/u.test(c));
-        // Never learn uncertain alignment. Explicitly corrected, same-length
-        // glyph sequences only; a single manual group may teach a whole word.
-        const samples=features.length===1?[value.text.trim()]:labels;
-        if(samples.length===features.length){
-          const profile=readHandwritingProfile();
-          features.forEach((v,i)=>{if(v.feature&&samples[i]&&samples[i]!=="?"&&samples[i].length<=64&&samples[i]!==v.label)profile.push({alphabet:v.alphabet,feature:v.feature,label:samples[i]});});
-          try{localStorage.setItem(profileKey,JSON.stringify(profile.slice(-128)));}catch{report("Текст сохранён; профиль обучения недоступен");}
-        }
+        try{
+          const added=handwritingProfile.learn(handwritingSource.features,value.text);
+          refreshProfileCount();
+          if(added)report("Текст сохранён · персональных исправлений: "+added);
+        }catch{report("Текст сохранён; профиль обучения недоступен");}
       }
       handwritingSource=null;el("text-dialog").close();
     }

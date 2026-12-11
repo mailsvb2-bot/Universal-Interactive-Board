@@ -67,3 +67,43 @@ test("CTC right padding is zero after normalization, not white",()=>{
   const image={width:2,height:1,contentWidth:1,data:new Uint8Array([255,255,255,255,255,255,255,255])};
   assert.deepEqual(Array.from(imageTensor(image,[.5,.5,.5],[.5,.5,.5])),[1,0,1,0,1,0]);
 });
+
+
+import {HandwritingProfile} from "./handwriting-model.js";
+function profileFixture(){
+  const storage=new Map();
+  const profile=new HandwritingProfile({getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},(a,b)=>Math.abs(a[0]-b[0])/10);
+  return {profile,storage};
+}
+const feature=n=>[n,...Array(31).fill(1)];
+test("explicit correction improves repeated personal recognition and survives reload",()=>{
+  const {profile,storage}=profileFixture(),f=feature(10),base=[{label:"ошибка",score:0}];
+  assert.equal(profile.suggest(f,2,"line",base)[0].label,"ошибка");
+  assert.equal(profile.learn([{feature:f,alphabet:2,scope:"line",label:"ошибка"}],"привет"),1);
+  assert.equal(profile.suggest(f,2,"line",base)[0].label,"привет");
+  const restored=new HandwritingProfile({getItem:k=>storage.get(k)},(a,b)=>Math.abs(a[0]-b[0])/10);
+  assert.equal(restored.suggest(f,2,"line",base)[0].label,"привет");
+  assert.equal(restored.suggest(f,1,"line",base)[0].label,"ошибка");
+  assert.equal(restored.suggest(f,2,"glyph",base)[0].label,"ошибка");
+});
+test("conflicting nearby personal samples do not override model",()=>{
+  const {profile}=profileFixture();
+  profile.learn([{feature:feature(10),alphabet:2,scope:"glyph",label:"Б"}],"А");
+  profile.learn([{feature:feature(12),alphabet:2,scope:"glyph",label:"А"}],"Б");
+  const base=[{label:"В",score:0}];
+  assert.deepEqual(profile.suggest(feature(11),2,"glyph",base),base);
+  profile.reset();assert.equal(profile.count(),0);
+});
+test("profile rejects ambiguous alignment and unsafe labels",()=>{
+  const {profile}=profileFixture(),v={feature:feature(10),alphabet:2,scope:"word",label:"нет"};
+  assert.equal(profile.learn([v,v],"два слова"),0);
+  assert.equal(profile.learn([v],"да;нет"),0);
+  assert.equal(profile.learn([v],"да\nнет"),0);
+  assert.equal(profile.count(),0);
+});
+test("same descriptor correction supersedes obsolete label",()=>{
+  const {profile}=profileFixture(),v={feature:feature(10),alphabet:2,scope:"word",label:"нет"};
+  profile.learn([v],"да");profile.learn([{...v,label:"да"}],"мир");
+  assert.equal(profile.count(),1);
+  assert.equal(profile.suggest(v.feature,2,"word",[])[0].label,"мир");
+});

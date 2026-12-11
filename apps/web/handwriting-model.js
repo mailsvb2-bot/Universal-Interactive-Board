@@ -119,3 +119,75 @@ export class HandwritingProviders {
     }finally{this.#busy=false;}
   }
 }
+
+
+// Personalization policy uses the canonical Rust descriptor and distance.
+// Model scores are not calibrated across providers: never compare them to
+// descriptor distances. A strong unambiguous personal match is a preference,
+// not an authorization to replace ink.
+const PROFILE_LIMIT=128;
+const PROFILE_KEY="uib-handwriting-profile-v1";
+const safeLabel=label=>typeof label==="string"&&label.trim()===label&&label.length>0&&label!=="?"&&new TextEncoder().encode(label).length<=64&&!/[\t\r\n;]/u.test(label);
+const validFeature=feature=>Array.isArray(feature)&&feature.length===32&&feature.some(n=>n!==0)&&feature.every(n=>Number.isInteger(n)&&n>=0&&n<=255);
+const validAlphabet=a=>Number.isInteger(a)&&a>=0&&a<=3;
+const validScope=s=>s==="glyph"||s==="word"||s==="line";
+const featureKey=f=>f.join(",");
+export class HandwritingProfile{
+  constructor(storage,distance){this.storage=storage;this.distance=distance;}
+  read(){
+    try{
+      const data=JSON.parse(this.storage.getItem(PROFILE_KEY)??"[]");
+      if(!Array.isArray(data))return [];
+      return data.filter(v=>v&&validFeature(v.feature)&&safeLabel(v.label)&&validAlphabet(v.alphabet)&&validScope(v.scope??(Array.from(v.label).length===1?"glyph":"word")))
+        .slice(-PROFILE_LIMIT).map(v=>({...v,scope:v.scope??(Array.from(v.label).length===1?"glyph":"word")}));
+    }catch{return [];}
+  }
+  count(){return this.read().length;}
+  reset(){this.storage.removeItem(PROFILE_KEY);}
+  suggest(feature,alphabet,scope,candidates){
+    if(!validFeature(feature)||!validAlphabet(alphabet)||!validScope(scope))return candidates;
+    const matches=new Map();
+    for(const sample of this.read()){
+      if(sample.alphabet!==alphabet||sample.scope!==scope)continue;
+      const d=this.distance(feature,sample.feature);
+      if(!Number.isFinite(d)||d<0)continue;
+      const prior=matches.get(sample.label);
+      if(!prior||d<prior.distance)matches.set(sample.label,{label:sample.label,distance:d});
+    }
+    const ranked=[...matches.values()].sort((a,b)=>a.distance-b.distance);
+    const best=ranked[0],other=ranked[1];
+    // Fail closed on ambiguous personal examples; require a stricter
+    // distance for word/line rasters because 16x16 loses fine detail.
+    const threshold=scope==="glyph"?.65:.35;
+    if(!best||best.distance>threshold||(other&&other.distance-best.distance<.20))return candidates;
+    // Keep alternative model candidates for confirmation. Use rank only,
+    // never claim neural-network confidence from a descriptor.
+    return [{label:best.label,score:0,personal:true},...candidates.filter(c=>c.label!==best.label).map((c,i)=>({...c,score:Math.max(.25+i*.2,c.score)}))].slice(0,3);
+  }
+  learn(features,corrected){
+    if(!Array.isArray(features)||!features.length||typeof corrected!=="string")return 0;
+    // Only align entire single group, or an exact-length glyph sequence.
+    // Mixed groups and multiple line/word segments cannot safely be aligned
+    // from an edited final string without an explicit group editor.
+    let labels;
+    if(features.length===1)labels=[corrected.trim()];
+    else if(features.every(v=>v.scope==="glyph")){
+      labels=Array.from(corrected).filter(c=>!/\s/u.test(c));
+      if(labels.length!==features.length)return 0;
+    }else return 0;
+    const profile=this.read();
+    let added=0;
+    for(let i=0;i<features.length;i++){
+      const v=features[i],label=labels[i];
+      if(!validFeature(v.feature)||!safeLabel(label)||!validAlphabet(v.alphabet)||!validScope(v.scope)||label===v.label||(v.scope==="glyph"&&Array.from(label).length!==1))continue;
+      const key=featureKey(v.feature);
+      // The newest explicit correction supersedes the same exact descriptor.
+      // Similar but distinct descriptors remain independent evidence.
+      for(let j=profile.length-1;j>=0;j--)if(profile[j].alphabet===v.alphabet&&profile[j].scope===v.scope&&featureKey(profile[j].feature)===key)profile.splice(j,1);
+      profile.push({alphabet:v.alphabet,scope:v.scope,feature:[...v.feature],label});
+      added++;
+    }
+    if(added)this.storage.setItem(PROFILE_KEY,JSON.stringify(profile.slice(-PROFILE_LIMIT)));
+    return added;
+  }
+}
