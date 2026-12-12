@@ -766,7 +766,7 @@ try{
     handwritingControls();
     try{return await operation;}finally{handwritingControls();}
   }
-  async function finishSmartWriting(epoch){
+  async function finishSmartWriting(epoch,forced=false){
     if(epoch!==smartEpoch||!smartWriting||!handwriting?.automatic)return;
     const source=handwriting;
     if(source.page!==currentPage||editingBlocked()){cancelSmartPending();handwritingControls();return;}
@@ -775,6 +775,17 @@ try{
     try{
       await handwritingGroup();
       if(epoch!==smartEpoch||handwriting!==source||!smartWriting||pageBusy()||editingBlocked())return;
+      // Ambiguous or incomplete symbols may receive another stroke. Keep the
+      // same durable ink group open for one bounded grace interval, then abstain.
+      if(!forced&&el("handwriting-delay").value==="auto"&&!source.graceUsed&&!source.confident&&!source.singleModel){
+        source.graceUsed=true;
+        source.pending=source.ink.map(entry=>entry.target);
+        source.ink=[];source.groups=[];source.features=[];source.replacements=[];
+        const nextEpoch=++smartEpoch;
+        smartTimer=setTimeout(()=>void finishSmartWriting(nextEpoch),Math.min(1800,Math.max(800,source.delay??1400)));
+        el("smart-writing-status").textContent="Уточнение рукописи · можно дописать";
+        return;
+      }
       const page=new ArrayBuffer(16),view=new DataView(page),id=BigInt("0x"+currentPage);
       view.setBigUint64(0,BigInt.asUintN(64,id),true);view.setBigUint64(8,id>>64n,true);
       const values=[],selected=[],samples=[];
@@ -800,7 +811,7 @@ try{
         report("Умное письмо: "+text);
       }else el("smart-writing-status").textContent="Рукопись сохранена · преобразование не выполнено";
     }catch(error){if(epoch===smartEpoch&&handwriting===source){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}
-    finally{if(handwriting===source){handwriting=null;handwritingControls();}}
+    finally{if(handwriting===source){if(!source.pending.length||!source.graceUsed||epoch===smartEpoch)handwriting=null;handwritingControls();}}
   }
   el("smart-writing").onclick=()=>{
     if(smartWriting){stopSmartWriting();handwritingControls();return;}
@@ -839,7 +850,7 @@ try{
   el("handwriting-cancel").onclick=()=>{cancelSmartPending();handwriting=null;handwritingControls();report("Распознавание сброшено; штрихи сохранены");};
   el("handwriting-finish").onclick=async()=>{
     if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
-    if(handwriting.automatic){clearTimeout(smartTimer);await finishSmartWriting(smartEpoch);return;}
+    if(handwriting.automatic){clearTimeout(smartTimer);await finishSmartWriting(smartEpoch,true);return;}
     try{
       await handwritingGroup();
       if(!handwriting?.groups.length)return;
