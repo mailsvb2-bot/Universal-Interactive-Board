@@ -119,6 +119,7 @@ def run():
                             assert response.ok, f"Missing browser module: {module.name}"
                             assert "javascript" in response.headers.get("content-type",""), module.name
                             assert response.body()==module.read_bytes(), module.name
+                        pc.locator(".handwriting-tools > summary").click()
                         expect(pc.locator("#handwriting-model")).to_have_value("glyph")
                         pc.locator("#handwriting-model-next").click()
                         expect(pc.locator("#handwriting-model")).to_have_value("mnist")
@@ -156,6 +157,7 @@ def run():
                         smart.on("pageerror",lambda error: errors.append(str(error)))
                         smart.goto(ORIGIN)
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        smart.locator(".handwriting-tools > summary").click()
                         smart.locator("#handwriting-alphabet").select_option("0")
                         smart.locator("#smart-writing").click()
                         expect(smart.locator("#handwriting-model")).to_have_value("mnist")
@@ -193,10 +195,12 @@ def run():
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
                         assert len(journal(smart))==10
+                        # Explicit smart mode survives reload; settings remain collapsed.
+                        expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
+                        smart.locator(".handwriting-tools > summary").click()
                         # Independent spatial groups must not collapse into one text object.
                         smart.locator("#handwriting-learn").check()
                         smart.locator("#color").fill("#bc1234")
-                        smart.locator("#smart-writing").click()
                         expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
                         smart.locator("#handwriting-model").select_option("glyph")
                         box=smart.locator("#board").bounding_box()
@@ -248,9 +252,10 @@ def run():
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
                         expect(smart.locator("#handwriting-profile-count")).to_have_text("Образцов: 1")
+                        expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
+                        smart.locator(".handwriting-tools > summary").click()
                         smart.locator("#handwriting-learn").check()
                         smart.locator("#handwriting-alphabet").select_option("2")
-                        smart.locator("#smart-writing").click()
                         box=smart.locator("#board").bounding_box()
                         smart_glyph([(0,10),(4,0),(8,10)])
                         smart.wait_for_function("() => !document.getElementById('text-edit').disabled")
@@ -640,6 +645,7 @@ def run():
                         n=converge(pc,phone,n+2)
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        expect(phone.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
                         converge(pc,phone,n)
                         pc.close()
                         phone.reload()
