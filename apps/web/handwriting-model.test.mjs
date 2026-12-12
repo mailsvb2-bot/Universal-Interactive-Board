@@ -206,3 +206,25 @@ test("a failed verifier cannot authorize later groups in the same operation",asy
   assert.equal(calls,1);
   assert.equal((await models.run(recognize=>recognize([],2))).verificationRejected,undefined);
 });
+
+test("pending correction evidence survives reload and is consumed or cleared",()=>{
+  const {profile,storage}=profileFixture();
+  const key=Array(16).fill(1).join(",");
+  const sample={feature:feature(10),label:"А",alphabet:2,scope:"glyph"};
+  profile.remember(key,sample);
+  profile.remember("invalid",sample);
+  const restored=new HandwritingProfile({getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},()=>0);
+  assert.deepEqual(restored.sample(key),sample);
+  assert.equal(restored.pending().size,1);
+  assert.equal(restored.learn([restored.sample(key)],"Л"),1);
+  restored.forget(key);
+  assert.equal(profile.sample(key),undefined);
+  profile.remember(key,sample);
+  restored.clearPending();
+  assert.equal(profile.pending().size,0);
+  assert.equal(profile.count(),1);
+  profile.remember(key,sample);
+  restored.reset();
+  assert.equal(profile.pending().size,0);
+  assert.equal(profile.count(),0);
+});
