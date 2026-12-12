@@ -1619,7 +1619,7 @@ try{
   let restoreSmart=false;
   try{restoreSmart=sessionStorage.getItem(smartPreference)==="1";}catch{}
   if(restoreSmart){
-    const restore=()=>{if(editingBlocked()||pageBusy())return;observer.disconnect();el("smart-writing").click();};
+    const restore=()=>{if(editingBlocked()||pageBusy())return;observer.disconnect();const previous=status.textContent;el("smart-writing").click();report(previous);};
     const observer=new MutationObserver(restore);
     observer.observe(el("smart-writing"),{attributes:true,attributeFilter:["disabled"]});
     restore();
