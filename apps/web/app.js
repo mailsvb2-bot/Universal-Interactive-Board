@@ -269,9 +269,8 @@ try{
       if(dialog.open&&invitedPeer){
         const joined=data.participants.find(p=>p.id===invitedPeer&&p.online===true);
         if(joined){
-          dialog.close();
-          report(joined.ready?"Телефон синхронизирован":"Телефон подключён · восстановление доски продолжается");
-          return;
+          if(joined.ready){dialog.close();report("Телефон подключён · синхронизировано");return;}
+          el("pair-feedback").textContent="Телефон подключён · восстановление доски продолжается";
         }
       }
       const list=el("participants");list.replaceChildren();
@@ -821,7 +820,7 @@ try{
     refreshHandwritingModels();
     smartWriting=true;el("smart-writing").setAttribute("aria-pressed","true");
     el("smart-writing-status").hidden=false;
-    el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent+" · пишите";
+    el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent+" · пишите на этом устройстве";
     handwritingControls();
   };
   el("handwriting-alphabet").addEventListener("change",()=>{
@@ -1532,7 +1531,12 @@ try{
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
     if(smartWriting){
       clearTimeout(smartTimer);smartEpoch++;
-      if(handwritingProviders.busy)cancelSmartPending();
+      if(handwritingProviders.busy&&handwriting?.automatic){
+        // The input device owns recognition. Keep its unresolved durable ink
+        // when a new stroke interrupts inference; invalidate only the proposal.
+        const source=handwriting;
+        handwriting={automatic:true,page:source.page,pending:source.pending.slice(),groups:[],ink:[],features:[],ended:source.ended,delay:source.delay};
+      }
       if(handwriting?.automatic)handwriting.gap=Math.max(1,Math.round(performance.now()-handwriting.ended));
     }
     active=e.pointerId;recognizeGesture=!smartWriting&&!handwriting&&el("adaptive-geometry").checked&&el("tool").value==="0";invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();updateEditControls();renderer.request();

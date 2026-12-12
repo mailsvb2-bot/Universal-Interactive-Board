@@ -105,7 +105,8 @@ body.touch-board .quick-tools{display:flex;flex-direction:column;flex-wrap:nowra
 body.touch-board .quick-tools button{flex:none;min-height:44px;width:44px;padding:0;font-size:1.1rem;line-height:1;box-shadow:none}
 body.touch-board .quick-tools .tool-symbol{font-size:22px}
 body.touch-board .quick-tools .tool-caption{display:none}
-body.touch-board #mobile-menu{display:flex;order:-1;position:sticky;top:0;z-index:1;background:#e2e8f0}
+body.touch-board #smart-writing{order:-1}
+body.touch-board #mobile-menu{display:flex;order:-2;position:sticky;top:0;z-index:1;background:#e2e8f0}
 body.touch-board #mobile-menu[aria-expanded="true"]{background:#1d4ed8;color:#fff}
 body.touch-board .tool-drawer{display:none;position:absolute;left:52px;top:4px;bottom:4px;width:min(330px,calc(100% - 60px));z-index:10;background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:10px;overflow:auto;overscroll-behavior:contain;box-shadow:0 6px 24px #17255433}
 body.touch-board.menu-open .tool-drawer{display:block}
