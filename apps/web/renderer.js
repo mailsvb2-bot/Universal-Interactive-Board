@@ -1,7 +1,7 @@
 import {decodeText} from "./bridge.js";
 // A single layout projection is shared by Canvas, PNG, SVG and PDF.
 export function layoutText(t,measure){
-  const maxWidth=Math.max(t.size,PAGE_WIDTH-t.x-24),rows=[];
+  const maxWidth=t.ink?.width?Infinity:Math.max(t.size,PAGE_WIDTH-t.x-24),rows=[];
   const segmenter=new Intl.Segmenter(undefined,{granularity:"grapheme"});
   for(const paragraph of t.text.split("\n")){
     let line="";
@@ -18,16 +18,48 @@ export function layoutText(t,measure){
   }
   return rows.map((line,i)=>({line,x:t.x,y:t.y+i*t.size*1.35,direction:/^[\s\p{P}\p{N}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(line)?"rtl":"ltr"}));
 }
+export function fitInkText(ctx,text,points){
+  if(!text.trim()||text.includes("\n")||!points.length||points.some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)))return null;
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  for(const p of points){left=Math.min(left,p.x);top=Math.min(top,p.y);right=Math.max(right,p.x);bottom=Math.max(bottom,p.y);}
+  if(bottom-top<4)return null;
+  ctx.save();
+  try{
+    ctx.font="100px sans-serif";ctx.textBaseline="top";ctx.textAlign="left";ctx.direction="ltr";
+    const m=ctx.measureText(text),height=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;
+    if(!(height>0))return null;
+    const size=Math.max(8,Math.min(1600,(bottom-top)*100/height));
+    ctx.font=size+"px sans-serif";
+    const actual=ctx.measureText(text),width=right-left;
+    if(!(actual.actualBoundingBoxLeft+actual.actualBoundingBoxRight>0))return null;
+    return {size,x:width?left:left-(actual.actualBoundingBoxRight-actual.actualBoundingBoxLeft)/2,
+      y:top+actual.actualBoundingBoxAscent,width};
+  }finally{ctx.restore();}
+}
 function textRows(ctx,t){
   ctx.font=t.size+"px sans-serif";
-  return layoutText(t,line=>ctx.measureText(line).width);
+  ctx.textAlign="left";ctx.textBaseline="top";
+  return layoutText(t,line=>ctx.measureText(line).width).map(row=>{
+    ctx.direction=row.direction;
+    const m=ctx.measureText(row.line),span=m.actualBoundingBoxLeft+m.actualBoundingBoxRight;
+    const stretch=t.ink?.width&&span>0?t.ink.width/span:1;
+    return {...row,x:row.x+(t.ink?.width?m.actualBoundingBoxLeft*stretch:0),stretch};
+  });
 }
-// Layout uses the browser's Unicode shaping and bidirectional text engine.
+function textColor(t){
+  return t.ink?"#"+t.ink.rgba.toString(16).padStart(8,"0"):"#172554";
+}
+// Keep the same font metrics at every zoom and export scale.
 export function drawText(ctx,packet,scale){
-  const t=decodeText(packet);ctx.save();ctx.fillStyle="#172554";ctx.textBaseline="top";ctx.textAlign="left";
-  const rows=textRows(ctx,t);ctx.font=(t.size*scale)+"px sans-serif";
-  for(const row of rows){ctx.direction=row.direction;ctx.fillText(row.line,row.x*scale,row.y*scale);}
-  ctx.restore();
+  const t=decodeText(packet);ctx.save();
+  try{
+    ctx.fillStyle=textColor(t);
+    ctx.scale(scale,scale);
+    for(const row of textRows(ctx,t)){
+      ctx.save();ctx.direction=row.direction;ctx.translate(row.x,row.y);
+      ctx.scale(row.stretch,1);ctx.fillText(row.line,0,0);ctx.restore();
+    }
+  }finally{ctx.restore();}
 }
 // Display-only decoding of the canonical stroke wire format. No document mutation.
 export function drawPacket(ctx,packet,scale){
@@ -148,7 +180,13 @@ export function exportPageSvg(bridge){
   };
   for(const packet of bridge.displayPackets())drawPacket(sink,packet,1);
   const escape=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
-  for(const packet of bridge.textPackets()){const t=decodeText(packet),ctx=document.createElement("canvas").getContext("2d");for(const row of textRows(ctx,t))add('<text x="'+number(row.x)+'" y="'+number(row.y+t.size*.9)+'" font-size="'+number(t.size)+'" font-family="sans-serif" fill="#172554" direction="'+row.direction+'" unicode-bidi="embed" text-anchor="'+(row.direction==="rtl"?"end":"start")+'" xml:space="preserve">'+escape(row.line)+'</text>');}
+  for(const packet of bridge.textPackets()){
+    const t=decodeText(packet),ctx=document.createElement("canvas").getContext("2d");
+    for(const row of textRows(ctx,t)){
+      const transform='translate('+number(row.x)+' '+number(row.y)+') scale('+row.stretch+' 1)';
+      add('<text transform="'+transform+'" y="'+number(t.size*.9)+'" font-size="'+number(t.size)+'" font-family="sans-serif" fill="'+textColor(t)+'" direction="'+row.direction+'" unicode-bidi="embed" text-anchor="'+(row.direction==="rtl"?"end":"start")+'" xml:space="preserve">'+escape(row.line)+'</text>');
+    }
+  }
   return '<svg xmlns="http://www.w3.org/2000/svg" width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'" viewBox="0 0 '+PAGE_WIDTH+' '+PAGE_HEIGHT+'"><defs><clipPath id="page"><rect width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'"/></clipPath></defs><rect width="100%" height="100%" fill="white"/><g clip-path="url(#page)">'+elements.join("")+'</g></svg>';
 }
 export async function exportPagePng(bridge){

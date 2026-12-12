@@ -97,7 +97,7 @@ body.forced-landscape #landscape{display:none}
 .handwriting-tools{margin:5px 0}
 .handwriting-tools summary{cursor:pointer;font-size:.85rem;color:#475569}
 .handwriting-settings{padding:5px 0}
-.handwriting-actions:has(#handwriting-finish:disabled){display:none}
+.handwriting-actions[data-active="false"],.handwriting-actions:not([data-active]){display:none}
 body.touch-board{display:grid;grid-template-columns:52px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;overscroll-behavior:none;position:relative}
 body.touch-board header,body.touch-board footer{display:none}
 body.touch-board .tools{grid-column:1;grid-row:1;min-height:0;max-height:none;overflow:visible;padding:3px;border-right:1px solid #dbe3ee;overscroll-behavior:contain}

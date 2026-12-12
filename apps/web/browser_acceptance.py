@@ -193,6 +193,71 @@ def run():
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
                         assert len(journal(smart))==10
+                        # Independent spatial groups must not collapse into one text object.
+                        smart.locator("#handwriting-learn").check()
+                        smart.locator("#color").fill("#bc1234")
+                        smart.locator("#smart-writing").click()
+                        expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
+                        smart.locator("#handwriting-model").select_option("glyph")
+                        box=smart.locator("#board").bounding_box()
+                        smart_glyph([(1,3),(4,0),(4,10)],offset=-65)
+                        count_local(smart,11)
+                        smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=65)
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1 5",timeout=15000)
+                        count_local(smart,16)
+                        styled=[p for p in journal(smart) if p[1]==10 and p[8296:8300]==[188,18,52,255]]
+                        assert len(styled)==2
+                        metrics=smart.evaluate("""async packets=>{
+                          const {drawText,exportPageSvg}=await import("./renderer.js");
+                          const {decodeText}=await import("./bridge.js");
+                          const buffers=packets.map(bytes=>new Uint8Array(bytes).buffer);
+                          const svg=exportPageSvg({displayPackets:()=>[],textPackets:()=>buffers});
+                          if(!svg.includes("#bc1234ff"))throw Error("SVG lost color");
+                          return buffers.map(packet=>{
+                            const canvas=document.createElement("canvas");
+                            canvas.width=1600;canvas.height=1200;
+                            const ctx=canvas.getContext("2d",{willReadFrequently:true});
+                            drawText(ctx,packet,1);
+                            const data=ctx.getImageData(0,0,1600,1200).data;
+                            let left=1600,right=-1;
+                            for(let i=3;i<data.length;i+=4)if(data[i]>32){
+                              const x=(i>>2)%1600;left=Math.min(left,x);right=Math.max(right,x);
+                            }
+                            const t=decodeText(packet);
+                            return [t.ink.width,right-left+1,left-t.x];
+                          });
+                        }""",styled)
+                        for width,actual,offset in metrics:
+                            assert width>0 and abs(actual-width)<=3 and abs(offset)<=3, metrics
+                        smart.locator("#undo-edit").click()
+                        count_local(smart,20)
+                        smart.locator("#redo-edit").click()
+                        count_local(smart,24)
+                        smart.locator("#handwriting-alphabet").select_option("2")
+                        expect(smart.locator("#handwriting-model")).to_have_value("sequence")
+                        smart_glyph([(0,10),(4,0),(8,10)])
+                        smart.wait_for_function("() => !document.getElementById('text-edit').disabled")
+                        smart_glyph([(2,6),(6,6)])
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: А",timeout=15000)
+                        smart.locator("#text-edit").click()
+                        smart.locator("#text-list").select_option(label="А")
+                        smart.locator("#text-list-open").click()
+                        smart.locator("#text-content").fill("Л")
+                        smart.locator("#text-save").click()
+                        expect(smart.locator("#handwriting-profile-count")).to_have_text("Образцов: 1")
+                        smart.reload()
+                        expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        expect(smart.locator("#handwriting-profile-count")).to_have_text("Образцов: 1")
+                        smart.locator("#handwriting-learn").check()
+                        smart.locator("#handwriting-alphabet").select_option("2")
+                        smart.locator("#smart-writing").click()
+                        box=smart.locator("#board").bounding_box()
+                        smart_glyph([(0,10),(4,0),(8,10)])
+                        smart.wait_for_function("() => !document.getElementById('text-edit').disabled")
+                        smart_glyph([(2,6),(6,6)])
+                        expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: Л",timeout=15000)
+                        smart.locator("#handwriting-reset").click()
+                        expect(smart.locator("#handwriting-profile-count")).to_have_text("Образцов: 0")
                         smart_ctx.close()
                         # Real native MediaRecorder on Chromium's synthetic microphone.
                         voice_ctx=browser.new_context(ignore_https_errors=True,permissions=["microphone"],viewport={"width":1440,"height":900})

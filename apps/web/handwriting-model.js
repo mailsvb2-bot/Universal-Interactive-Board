@@ -122,16 +122,21 @@ export class LocalHandwritingModel{
 
 // Single selected provider per recognition operation. Unavailable providers
 // cannot silently fall back. The lease pins the selection during inference.
+// Retain manual alternatives, but never silently authorize automatic ink replacement.
+function verificationRejected(candidates){
+  return Object.assign(candidates.slice(),{verificationRejected:true});
+}
 export function agreeCandidates(primary,secondary){
-  if(!primary.length)return secondary.slice(0,3);
-  if(!secondary.length)return primary.slice(0,3);
+  if(!primary.length)return verificationRejected(secondary.slice(0,3));
+  if(!secondary.length)return verificationRejected(primary.slice(0,3));
   const key=s=>s.normalize("NFC").toLowerCase();
   const second=new Map(secondary.map((c,i)=>[key(c.label),i]));
   const shared=primary.map((c,i)=>({c,i,j:second.get(key(c.label))})).filter(v=>v.j!==undefined);
   shared.sort((a,b)=>a.i+a.j-b.i-b.j||a.i-b.i);
   const best=shared[0]?.c??primary[0];
   const ordered=[best,...primary,...secondary],seen=new Set();
-  return ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
+  const ranked=ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
+  return key(primary[0].label)===key(secondary[0].label)?ranked:verificationRejected(ranked);
 }
 
 export class HandwritingProviders {
@@ -163,13 +168,18 @@ export class HandwritingProviders {
     if(!available.length)throw Error("Нет доступных моделей");
     return this.select(available[(index+1)%available.length].id);
   }
+  smartModel(alphabet){
+    const available=[...this.#providers.values()].filter(p=>p.alphabet===alphabet&&p.ready());
+    return available.find(p=>p.id===this.#selected)?.id??
+      available.find(p=>p.id==="ppocr")?.id??available[0]?.id??(alphabet===0?"glyph":"sequence");
+  }
   async run(operation,{verify=false,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
     this.#busy=true;
     try{
-      let verificationUsed=false;
+      let verificationFailed=false;
       const recognize=async(p,strokes,alphabet)=>{
         const result=await p.recognize(strokes,alphabet);
         if(!Array.isArray(result))throw Error("Некорректный ответ модели");
@@ -177,19 +187,24 @@ export class HandwritingProviders {
       };
       return await operation(async(strokes,alphabet)=>{
         const primary=await recognize(provider,strokes,alphabet);
-        if(!verify||verificationUsed||provider.alphabet!==alphabet||provider.scope!=="line")return primary;
+        if(!verify)return primary;
+        if(verificationFailed)return verificationRejected(primary);
+        if(provider.alphabet!==alphabet||provider.scope!=="line"){
+          onVerification({status:"unavailable"});return verificationRejected(primary);
+        }
         const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
           [...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
-        if(!verifier)return primary;
-        verificationUsed=true;
+        if(!verifier){onVerification({status:"unavailable"});return verificationRejected(primary);}
         onVerification({id:verifier.id,status:"running"});
         try{
           const secondary=await recognize(verifier,strokes,alphabet);
+          if(!secondary.length)throw Error("Нет второго результата");
           onVerification({id:verifier.id,status:"completed"});
           return agreeCandidates(primary,secondary);
         }catch(error){
+          verificationFailed=true;
           onVerification({id:verifier.id,status:"failed",error:String(error)});
-          return primary;
+          return verificationRejected(primary);
         }
       },provider.id);
     }finally{this.#busy=false;}
@@ -203,6 +218,9 @@ export class HandwritingProviders {
 // not an authorization to replace ink.
 const PROFILE_LIMIT=128;
 const PROFILE_KEY="uib-handwriting-profile-v1";
+const PENDING_KEY="uib-handwriting-pending-v1";
+const validOperation=k=>typeof k==="string"&&k.split(",").length===16&&k.split(",").every(v=>/^(0|[1-9][0-9]{0,2})$/.test(v)&&Number(v)<=255);
+const validSample=v=>v&&validFeature(v.feature)&&safeLabel(v.label)&&validAlphabet(v.alphabet)&&validScope(v.scope);
 const safeLabel=label=>typeof label==="string"&&label.trim()===label&&label.length>0&&label!=="?"&&new TextEncoder().encode(label).length<=64&&!/[\t\r\n;]/u.test(label);
 const validFeature=feature=>Array.isArray(feature)&&feature.length===32&&feature.some(n=>n!==0)&&feature.every(n=>Number.isInteger(n)&&n>=0&&n<=255);
 const validAlphabet=a=>Number.isInteger(a)&&a>=0&&a<=3;
@@ -219,7 +237,23 @@ export class HandwritingProfile{
     }catch{return [];}
   }
   count(){return this.read().length;}
-  reset(){this.storage.removeItem(PROFILE_KEY);}
+  reset(){this.storage.removeItem(PROFILE_KEY);this.clearPending();}
+  pending(){
+    try{
+      const rows=JSON.parse(this.storage.getItem(PENDING_KEY)??"[]");
+      return new Map(Array.isArray(rows)?rows.filter(row=>Array.isArray(row)&&row.length===2&&validOperation(row[0])&&validSample(row[1])).slice(-PROFILE_LIMIT):[]);
+    }catch{return new Map();}
+  }
+  remember(operation,sample){
+    if(!validOperation(operation)||!validSample(sample))return;
+    const rows=this.pending();rows.delete(operation);rows.set(operation,sample);
+    this.storage.setItem(PENDING_KEY,JSON.stringify([...rows].slice(-PROFILE_LIMIT)));
+  }
+  sample(operation){return this.pending().get(operation);}
+  forget(operation){
+    const rows=this.pending();if(rows.delete(operation))this.storage.setItem(PENDING_KEY,JSON.stringify([...rows]));
+  }
+  clearPending(){this.storage.removeItem(PENDING_KEY);}
   suggest(feature,alphabet,scope,candidates){
     if(!validFeature(feature)||!validAlphabet(alphabet)||!validScope(scope))return candidates;
     const matches=new Map();

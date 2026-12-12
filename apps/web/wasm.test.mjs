@@ -520,3 +520,32 @@ test("sequence context ranks only visually supplied alternatives",async()=>{
   const a=[[{x:0,y:100},{x:40,y:0},{x:80,y:100}],[{x:20,y:60},{x:60,y:60}]];
   assert.equal(b.recognizeWord(a,1)[0].label,"A");
 });
+
+test("ink geometry and color survive remote replay and document import",async()=>{
+  const b=await board(),page=new ArrayBuffer(16);
+  new DataView(page).setBigUint64(0,1n,true);
+  const object=crypto.getRandomValues(new Uint8Array(16)).buffer;
+  const ink={rgba:0x0344aaff,width:192.25};
+  const value={object,page,visible:true,x:80,y:50,size:120,text:"Привет",ink};
+  const packet=b.prepareText(value);
+  const replay=new JournalPlayback(b,decodeDocument(encodeDocument([packet])));
+  const replica=await replay.seek(1);
+  assert.deepEqual(replica.textWinner(object).ink,ink);
+  assert.throws(()=>b.prepareText({...value,ink:{...ink,width:-1}}));
+  assert.throws(()=>b.prepareText({...value,ink:{...ink,rgba:0}}));
+  assert.equal(b.handwritingDelay(0,0,false),1400);
+  assert.ok(b.handwritingDelay(100,1400,true)<b.handwritingDelay(1000,1400,true));
+});
+
+test("word spacing distinguishes МИР from a separate following letter",async()=>{
+  const b=await board();
+  const strokes=[
+    [[0,10],[0,0],[4,6],[8,0],[8,10]],
+    [[10,0],[10,10],[18,0],[18,10]],
+    [[20,10],[20,0],[25,0],[28,2],[28,4],[25,5],[20,5]],
+    [[40,0],[40,10],[48,0],[48,10]]
+  ].map(s=>s.map(([x,y])=>({x,y})));
+  assert.deepEqual(b.segmentHandwriting(strokes,true),[[[0,1,2],[3]]]);
+  assert.equal(b.recognizeWord(strokes.slice(0,3),2)[0].label,"МИР");
+  assert.equal(b.recognizeWord(strokes.slice(3),2)[0].label,"И");
+});

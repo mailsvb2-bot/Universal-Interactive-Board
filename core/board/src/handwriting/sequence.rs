@@ -245,13 +245,27 @@ pub fn recognize_word(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> {
     else {
         return Vec::new();
     };
+    // Clear whitespace gives stronger boundaries than cuts through glyphs.
+    // Use the same candidate beam as connected ink, preserving alternatives.
+    let lines = super::segment(strokes).unwrap_or_default();
+    let groups = match lines.as_slice() {
+        [groups] if (2..=MAX_LETTERS).contains(&groups.len()) => Some(groups),
+        _ => None,
+    };
     let width = bounds.right - bounds.left;
     let height = bounds.height().max(1.);
-    let mut direct = recognize_glyph(strokes, alphabet);
-    if width < height * 1.15 {
+    let mut direct = if groups.is_none() {
+        recognize_glyph(strokes, alphabet)
+    } else {
+        Vec::new()
+    };
+    if groups.is_none() && width < height * 1.15 {
         return direct;
     }
-    let columns = ((width / height * 5.).ceil() as usize).clamp(2, MAX_COLUMNS);
+    let columns = groups.map_or_else(
+        || ((width / height * 5.).ceil() as usize).clamp(2, MAX_COLUMNS),
+        Vec::len,
+    );
     let step = width / columns as f64;
     let mut lattice = vec![Vec::<Path>::new(); columns + 1];
     lattice[0].push(Path {
@@ -265,26 +279,38 @@ pub fn recognize_word(strokes: &[Vec<Point>], alphabet: u32) -> Vec<Candidate> {
             continue;
         }
         for (j, destination) in lattice.iter_mut().enumerate().skip(i + 1) {
-            let span = (j - i) as f64 * step / height;
-            if span > 1.4 {
-                break;
-            }
-            if span < 0.18 {
-                continue;
-            }
-            let part = clip(
-                strokes,
-                bounds.left + i as f64 * step,
-                bounds.left + j as f64 * step,
-            );
+            let (part, limit, cut_cost) = if let Some(g) = groups {
+                if j != i + 1 {
+                    break;
+                }
+                (
+                    g[i].iter().map(|&index| strokes[index].clone()).collect(),
+                    1.25,
+                    0.,
+                )
+            } else {
+                let span = (j - i) as f64 * step / height;
+                if span > 1.4 {
+                    break;
+                }
+                if span < 0.18 {
+                    continue;
+                }
+                let part = clip(
+                    strokes,
+                    bounds.left + i as f64 * step,
+                    bounds.left + j as f64 * step,
+                );
+                (part, 1.45, 0.32)
+            };
             let candidates = recognize_glyph(&part, alphabet);
             for old in &previous {
                 if old.letters >= MAX_LETTERS {
                     continue;
                 }
-                for candidate in candidates.iter().filter(|c| c.score <= 1.45) {
+                for candidate in candidates.iter().filter(|c| c.score <= limit) {
                     let text = format!("{}{}", old.text, candidate.label);
-                    let cost = old.cost + candidate.score + 0.32 + prefix_cost(&text, alphabet);
+                    let cost = old.cost + candidate.score + cut_cost + prefix_cost(&text, alphabet);
                     insert(
                         destination,
                         Path {
