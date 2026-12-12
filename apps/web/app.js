@@ -586,7 +586,7 @@ try{
   let smartWriting=false,smartTimer=null,smartEpoch=0;
   let modelInstalling=false;
   // Only consented, local, still-current edits can teach the profile.
-  const smartSamples=new Map();
+  const smartCadence=new Map();
   const modelPacks=new ModelPacks(async()=>{
     // Only the administrator-installed same-origin runtime can supply code.
     const runtime=await import("./htr-runtime.js").catch(()=>{throw Error("Локальный runtime моделей не установлен");});
@@ -676,9 +676,9 @@ try{
     if(feature&&el("handwriting-learn").checked)rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
     return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope,verificationRejected};
   }
-  el("handwriting-learn").onchange=()=>{if(!el("handwriting-learn").checked)smartSamples.clear();};
+  el("handwriting-learn").onchange=()=>{if(!el("handwriting-learn").checked)try{handwritingProfile.clearPending();}catch{report("Не удалось удалить локальные образцы");}};
   el("handwriting-reset").onclick=()=>{
-    try{handwritingProfile.reset();smartSamples.clear();refreshProfileCount();report("Персональные образцы удалены");}
+    try{handwritingProfile.reset();refreshProfileCount();report("Персональные образцы удалены");}
     catch{report("Не удалось удалить локальный профиль");}
   };
   async function handwritingGroup(){
@@ -794,8 +794,7 @@ try{
         if(el("handwriting-learn").checked)values.forEach((v,i)=>{
           const current=bridge.textWinner(v.object);
           if(!current||!samples[i].feature)return;
-          smartSamples.set(keyText(current.operation),samples[i]);
-          if(smartSamples.size>128)smartSamples.delete(smartSamples.keys().next().value);
+          try{handwritingProfile.remember(keyText(current.operation),samples[i]);}catch{report("Текст сохранён; профиль обучения недоступен");}
         });
         el("smart-writing-status").textContent="Распознано: "+text+(source.singleModel?" · без второй модели":"")+(selected.length<source.ink.length?" · остальная рукопись сохранена":"")+" · ↶ отменить";
         report("Умное письмо: "+text);
@@ -878,11 +877,12 @@ try{
     if(textDraft.operation&&keyText(current?.operation)!==keyText(textDraft.operation)){report("Текст изменён другим участником; откройте его заново");el("text-dialog").close();return;}
     const value={...textDraft,text:el("text-content").value.replace(/\r\n?/g,"\n"),size:Number(el("text-size").value),x:Number(el("text-x").value),y:Number(el("text-y").value)};
     if(value.ink&&(value.text.includes("\n")||value.size!==textDraft.size))value.ink={...value.ink,width:0};
-    const sample=smartSamples.get(keyText(textDraft.operation));
+    const sample=handwritingProfile.sample(keyText(textDraft.operation));
     if(await commitText(value,null,el("handwriting-replace").checked?handwritingSource:null)){
       if((handwritingSource||sample)&&el("handwriting-learn").checked){
         try{
           const added=handwritingProfile.learn(handwritingSource?.features??[sample],value.text);
+          if(sample)handwritingProfile.forget(keyText(textDraft.operation));
           refreshProfileCount();
           if(added)report("Текст сохранён · персональных исправлений: "+added);
         }catch{report("Текст сохранён; профиль обучения недоступен");}
@@ -1566,7 +1566,10 @@ try{
       const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
       const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(smartWriting&&el("tool").value==="0"){if(!handwriting)handwriting={automatic:true,page:currentPage,pending:[],groups:[],ink:[],features:[]};}if(handwriting?.page===currentPage&&el("tool").value==="0"){handwriting.pending.push(target);if(handwriting.automatic){
         handwriting.ended=performance.now();
-        handwriting.delay=bridge.handwritingDelay(handwriting.gap??0,handwriting.delay??0,el("handwriting-alphabet").value!=="0");
+        const alphabet=el("handwriting-alphabet").value;
+        if(handwriting.gap)smartCadence.set(alphabet,bridge.handwritingDelay(handwriting.gap,smartCadence.get(alphabet)??0,alphabet!=="0"));
+        handwriting.delay=smartCadence.get(alphabet)??bridge.handwritingDelay(0,0,alphabet!=="0");
+        handwriting.gap=0;
         scheduleSmartWriting();
       }}const recognized=recognizeGesture&&await recognizeCommitted(target);renderer.invalidate();if(renderer.resizePending)resizeBoard();else fitIfIdle();lockedTools();void connection.pump().catch(()=>connection.interrupt());report(recognized?"Фигура распознана · отмена вернёт исходный штрих":boardId?(connection.paired?"Сохранено · отправка":"Сохранено локально · нет связи"):"Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
