@@ -122,16 +122,21 @@ export class LocalHandwritingModel{
 
 // Single selected provider per recognition operation. Unavailable providers
 // cannot silently fall back. The lease pins the selection during inference.
+// Retain manual alternatives, but never silently authorize automatic ink replacement.
+function verificationRejected(candidates){
+  return Object.assign(candidates.slice(),{verificationRejected:true});
+}
 export function agreeCandidates(primary,secondary){
-  if(!primary.length)return secondary.slice(0,3);
-  if(!secondary.length)return primary.slice(0,3);
+  if(!primary.length)return verificationRejected(secondary.slice(0,3));
+  if(!secondary.length)return verificationRejected(primary.slice(0,3));
   const key=s=>s.normalize("NFC").toLowerCase();
   const second=new Map(secondary.map((c,i)=>[key(c.label),i]));
   const shared=primary.map((c,i)=>({c,i,j:second.get(key(c.label))})).filter(v=>v.j!==undefined);
   shared.sort((a,b)=>a.i+a.j-b.i-b.j||a.i-b.i);
   const best=shared[0]?.c??primary[0];
   const ordered=[best,...primary,...secondary],seen=new Set();
-  return ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
+  const ranked=ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
+  return key(primary[0].label)===key(secondary[0].label)?ranked:verificationRejected(ranked);
 }
 
 export class HandwritingProviders {
