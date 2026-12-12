@@ -162,6 +162,7 @@ test("verifier failure preserves primary and reports degraded execution",async()
   ],"ppocr");
   const result=await models.run(recognize=>recognize([],2),{verify:true,onVerification:e=>events.push(e.status)});
   assert.equal(result[0].label,"текст");
+  assert.equal(result.verificationRejected,true);
   assert.deepEqual(events,["running","failed"]);
 });
 
@@ -180,6 +181,7 @@ test("smart model respects language and installed packs, with explicit single-mo
   const events=[];
   const result=await models.run(r=>r([],2),{verify:true,onVerification:e=>events.push(e.status)});
   assert.equal(result[0].label,"дом");
+  assert.equal(result.verificationRejected,true);
   assert.deepEqual(events,["unavailable"]);
 });
 
@@ -189,4 +191,18 @@ test("smart model respects language and installed packs, with explicit single-mo
   assert.equal(agreeCandidates(a,[{label:"тир",score:0},{label:"мир",score:1}]).verificationRejected,true);
   assert.equal(agreeCandidates(a,[]).verificationRejected,true);
   assert.equal(agreeCandidates([],a).verificationRejected,true);
+});
+
+test("a failed verifier cannot authorize later groups in the same operation",async()=>{
+  let calls=0;
+  const models=new HandwritingProviders([
+    {id:"a",alphabet:2,scope:"line",ready:()=>true,recognize:()=>[{label:"мир",score:0}]},
+    {id:"b",alphabet:2,scope:"line",ready:()=>true,recognize:()=>{calls++;return [];}}
+  ],"a");
+  await models.run(async recognize=>{
+    assert.equal((await recognize([],2)).verificationRejected,true);
+    assert.equal((await recognize([],2)).verificationRejected,true);
+  },{verify:true});
+  assert.equal(calls,1);
+  assert.equal((await models.run(recognize=>recognize([],2))).verificationRejected,undefined);
 });
