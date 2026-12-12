@@ -177,3 +177,21 @@ test("foreground recovery fences a cancelled timer and revocation prevents autom
   c.setOnline(false);c.setOnline(true);c.wake();
   assert.equal(c.retryTimer,null);assert.equal(c.wanted,false);
 });
+
+
+test("ink transport requires editor readiness, returns a single response and cancels on disconnect",async()=>{
+  const sent=[],socket={readyState:1,bufferedAmount:0,send:v=>sent.push(v),close(){}};
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));
+  await c.message(socket,"paired-editor",c.generation);
+  await assert.rejects(c.recognizeInk({}));
+  c.probeInk();assert.equal(sent.at(-1),"ink-status");
+  await c.message(socket,"ink-ready",c.generation);
+  const pending=c.recognizeInk({language:"ru",strokes:[]});
+  assert.ok(sent.at(-1).startsWith("ink-request:"));
+  await assert.rejects(c.recognizeInk({}));
+  await c.message(socket,'ink-result:{"manual_only":true,"candidates":[]}',c.generation);
+  assert.deepEqual(await pending,{manual_only:true,candidates:[]});
+  const interrupted=c.recognizeInk({});
+  c.close();await assert.rejects(interrupted);assert.equal(c.inkReady,false);
+});
