@@ -672,8 +672,9 @@ try{
   async function handwritingCandidate(strokes,alphabet,recognize,scope){
     const feature=bridge.handwritingDescriptor(strokes);
     let rankedCandidates=await recognize(strokes,alphabet);
+    const verificationRejected=rankedCandidates.verificationRejected===true;
     if(feature&&el("handwriting-learn").checked)rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
-    return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope};
+    return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope,verificationRejected};
   }
   el("handwriting-learn").onchange=()=>{if(!el("handwriting-learn").checked)smartSamples.clear();};
   el("handwriting-reset").onclick=()=>{
@@ -732,7 +733,7 @@ try{
         const label=labels[i]??"?";
         const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
         // Template distances are not calibrated probabilities.
-        const accepted=Boolean(best&&label!=="?"&&!((providerId==="glyph"||providerId==="sequence"&&Array.from(label).length===1)&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))&&!(providerId==="mnist"&&!best.personal&&(best.score>0.7||(second&&second.score-best.score<.35))));
+        const accepted=Boolean(best&&(!source.automatic||!p.result.verificationRejected)&&label!=="?"&&!((providerId==="glyph"||providerId==="sequence"&&Array.from(label).length===1)&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))&&!(providerId==="mnist"&&!best.personal&&(best.score>0.7||(second&&second.score-best.score<.35))));
         if(!accepted){
           confident=false;
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
