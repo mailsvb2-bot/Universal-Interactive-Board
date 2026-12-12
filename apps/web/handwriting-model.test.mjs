@@ -182,3 +182,11 @@ test("smart model respects language and installed packs, with explicit single-mo
   assert.equal(result[0].label,"дом");
   assert.deepEqual(events,["unavailable"]);
 });
+
+ test("automatic verification requires matching top predictions, even when alternatives overlap",()=>{
+  const a=[{label:"мир",score:0},{label:"тир",score:1}];
+  assert.equal(agreeCandidates(a,[{label:"МИР",score:0}]).verificationRejected,undefined);
+  assert.equal(agreeCandidates(a,[{label:"тир",score:0},{label:"мир",score:1}]).verificationRejected,true);
+  assert.equal(agreeCandidates(a,[]).verificationRejected,true);
+  assert.equal(agreeCandidates([],a).verificationRejected,true);
+});
