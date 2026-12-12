@@ -49,7 +49,7 @@ try{
   const placePageTools=()=>{
     setMenu(false);
     if(touchBoard.matches){advanced.before(pageTools);handwritingTools.open=false;}
-    else{canvas.parentElement.before(pageTools);handwritingTools.open=true;}
+    else{canvas.parentElement.before(pageTools);handwritingTools.open=false;}
   };
   el("mobile-menu").onclick=()=>setMenu(!document.body.classList.contains("menu-open"));
   el("mobile-menu-close").onclick=()=>{setMenu(false);el("mobile-menu").focus();};
@@ -583,6 +583,8 @@ try{
   let textDraft=null;
   let handwriting=null,handwritingSource=null;
   let smartWriting=false,smartTimer=null,smartEpoch=0;
+  const smartPreference="uib-smart-writing-v1";
+  function rememberSmartWriting(enabled){try{sessionStorage.setItem(smartPreference,enabled?"1":"0");}catch{}}
   let modelInstalling=false;
   // Only consented, local, still-current edits can teach the profile.
   const smartCadence=new Map();
@@ -641,7 +643,7 @@ try{
     if(handwriting?.automatic)handwriting=null;
   }
   function stopSmartWriting(){
-    cancelSmartPending();smartWriting=false;
+    cancelSmartPending();smartWriting=false;rememberSmartWriting(false);
     el("smart-writing").setAttribute("aria-pressed","false");
     el("smart-writing-status").hidden=true;
   }
@@ -768,12 +770,21 @@ try{
   async function finishSmartWriting(epoch,forced=false){
     if(epoch!==smartEpoch||!smartWriting||!handwriting?.automatic)return;
     const source=handwriting;
-    if(source.page!==currentPage||editingBlocked()){cancelSmartPending();handwritingControls();return;}
+    if(source.page!==currentPage){cancelSmartPending();handwritingControls();return;}
+    if(editingBlocked()){
+      el("smart-writing-status").textContent="Рукопись сохранена · ожидание связи для преобразования";
+      scheduleSmartWriting();return;
+    }
     if(pageBusy()||handwritingProviders.busy){scheduleSmartWriting();return;}
-    if(document.querySelector("dialog[open]")){cancelSmartPending();handwritingControls();return;}
+    if(document.querySelector("dialog[open]")){scheduleSmartWriting();return;}
     try{
       await handwritingGroup();
-      if(epoch!==smartEpoch||handwriting!==source||!smartWriting||pageBusy()||editingBlocked())return;
+      if(epoch!==smartEpoch||handwriting!==source||!smartWriting)return;
+      if(pageBusy()||editingBlocked()||document.querySelector("dialog[open]")){
+        source.pending=source.ink.map(entry=>entry.target);
+        source.ink=[];source.groups=[];source.features=[];source.replacements=[];
+        scheduleSmartWriting();return;
+      }
       // Ambiguous or incomplete symbols may receive another stroke. Keep the
       // same durable ink group open for one bounded grace interval, then abstain.
       if(!forced&&el("handwriting-delay").value==="auto"&&!source.graceUsed&&!source.confident&&!source.singleModel){
@@ -810,7 +821,7 @@ try{
         report("Умное письмо: "+text);
       }else el("smart-writing-status").textContent="Рукопись сохранена · преобразование не выполнено";
     }catch(error){if(epoch===smartEpoch&&handwriting===source){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}
-    finally{if(handwriting===source){if(!source.pending.length||!source.graceUsed||epoch===smartEpoch)handwriting=null;handwritingControls();}}
+    finally{if(handwriting===source){if(epoch===smartEpoch)handwriting=null;handwritingControls();}}
   }
   el("smart-writing").onclick=()=>{
     if(smartWriting){stopSmartWriting();handwritingControls();return;}
@@ -818,7 +829,7 @@ try{
     el("pen-tool").click();
     handwritingProviders.select(handwritingProviders.smartModel(Number(el("handwriting-alphabet").value)));
     refreshHandwritingModels();
-    smartWriting=true;el("smart-writing").setAttribute("aria-pressed","true");
+    smartWriting=true;rememberSmartWriting(true);el("smart-writing").setAttribute("aria-pressed","true");
     el("smart-writing-status").hidden=false;
     el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent+" · пишите на этом устройстве";
     handwritingControls();
@@ -1603,6 +1614,16 @@ try{
   const applyResourceProfile=()=>{const low=el("low").checked,budget=bridge.configureResources(low);renderer.renderFps=budget.renderFps;connection.setResourceBudget(budget);renderer.request();};
   applyResourceProfile();
   el("low").onchange=()=>{applyResourceProfile();report(el("low").checked?"Экономия энергии включена":"Обычный режим энергии");};
+  // Restore explicit writing mode only on the originating device, after
+  // the existing editor readiness barrier has been satisfied.
+  let restoreSmart=false;
+  try{restoreSmart=sessionStorage.getItem(smartPreference)==="1";}catch{}
+  if(restoreSmart){
+    const restore=()=>{if(editingBlocked()||pageBusy())return;observer.disconnect();el("smart-writing").click();};
+    const observer=new MutationObserver(restore);
+    observer.observe(el("smart-writing"),{attributes:true,attributeFilter:["disabled"]});
+    restore();
+  }
   if(boardId&&fragment){
     try{
       connection.connect(await transportToken("join",fragment),{preserveRole:true});
