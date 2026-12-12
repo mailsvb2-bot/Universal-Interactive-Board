@@ -312,6 +312,15 @@ impl Bounds {
 /// Spatial grouping, conservative for isolated print and touching strokes.
 /// Each group contains original stroke indices; no source ink is mutated.
 pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
+    segment_with_gap(strokes, 0.08)
+}
+
+/// Keep inter-letter gaps within a word, retaining larger spaces and new lines.
+pub fn segment_words(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
+    segment_with_gap(strokes, 0.55)
+}
+
+fn segment_with_gap(strokes: &[Vec<Point>], gap: f64) -> Option<Vec<Vec<Vec<usize>>>> {
     if strokes.is_empty()
         || strokes.len() > MAX_DOCUMENT_STROKES
         || strokes.iter().map(Vec::len).sum::<usize>() > MAX_INPUT
@@ -355,7 +364,7 @@ pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
             let b = bounds[i];
             if let Some((previous, group)) = groups
                 .last_mut()
-                .filter(|(previous, _)| b.left <= previous.right + height * 0.08)
+                .filter(|(previous, _)| b.left <= previous.right + height * gap)
             {
                 *previous = previous.merge(b);
                 group.push(i);
@@ -373,9 +382,35 @@ pub fn segment(strokes: &[Vec<Point>]) -> Option<Vec<Vec<Vec<usize>>>> {
 /// Not a trained neural handwriting model.
 pub mod sequence;
 
+/// Estimate an idle window from the writer's recent inter-stroke pauses.
+/// A lone stroke has no cadence evidence. Keep enough time for dots and bars.
+pub fn completion_delay(gap_ms: u32, previous_ms: u32, letters: bool) -> u32 {
+    let floor = if letters { 1100 } else { 750 };
+    let initial = if letters { 1700 } else { 1400 };
+    if gap_ms == 0 || gap_ms > 3000 {
+        return initial;
+    }
+    let previous = if previous_ms == 0 {
+        initial
+    } else {
+        previous_ms.clamp(floor, 3000)
+    };
+    let target = (gap_ms * 2 + 300).clamp(floor, 3000);
+    ((previous + target) / 2).max(gap_ms + 250).min(3000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cadence_is_bounded_and_resets() {
+        assert_eq!(completion_delay(0, 0, false), 1400);
+        assert!(completion_delay(100, 1400, false) < 1400);
+        assert!(completion_delay(900, 1400, true) > 1400);
+        assert_eq!(completion_delay(u32::MAX, 1400, true), 1700);
+        assert_eq!(completion_delay(3000, 0, true), 3000);
+    }
 
     #[test]
     fn exact_templates_survive_translation_and_scale() {

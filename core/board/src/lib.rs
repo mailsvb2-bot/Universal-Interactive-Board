@@ -96,6 +96,10 @@ impl Board {
             .filter(|edit| edit.visible && self.active_page.is_none_or(|page| page == edit.page))
     }
 
+    pub fn remaining_text_capacity(&self) -> usize {
+        text::MAX_TEXT_OPERATIONS.saturating_sub(self.text_operations.len())
+    }
+
     pub fn validate_text(&self, edit: &text::TextEdit) -> Result<Outcome, ApplyError> {
         if !edit.valid() {
             return Err(ApplyError::InvalidStroke);
@@ -113,7 +117,7 @@ impl Board {
                 Err(ApplyError::ConflictingId)
             };
         }
-        if self.text_operations.len() >= text::MAX_TEXT_OPERATIONS {
+        if self.remaining_text_capacity() == 0 {
             return Err(ApplyError::Capacity);
         }
         Ok(Outcome::Applied)

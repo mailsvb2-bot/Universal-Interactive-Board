@@ -4,7 +4,8 @@ export function decodeText(packet){
   if(v.byteLength!==8337||v.getUint8(0)!==1||v.getUint8(1)!==10)throw new Error("Text packet");
   const len=v.getUint32(99,true);
   if(len>8192)throw new Error("Text length");
-  return {operation:packet.slice(18,34),object:packet.slice(34,50),page:packet.slice(50,66),visible:v.getUint8(74)===1,x:v.getFloat64(75,true),y:v.getFloat64(83,true),size:v.getFloat64(91,true),text:new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(packet,103,len))};
+  const ink=v.getUint8(8295)===1?{rgba:v.getUint32(8296),width:v.getFloat64(8300,true)}:null;
+  return {ink,operation:packet.slice(18,34),object:packet.slice(34,50),page:packet.slice(50,66),visible:v.getUint8(74)===1,x:v.getFloat64(75,true),y:v.getFloat64(83,true),size:v.getFloat64(91,true),text:new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(packet,103,len))};
 }
 export class BoardBridge {
   constructor(wasm,module=null){this.w=wasm;this.module=module;}
@@ -149,11 +150,16 @@ export class BoardBridge {
     if(n<0)throw new Error("Некорректный контекст");
     return n?new TextDecoder().decode(this.read(n)).split("\n"):[];
   }
-  segmentHandwriting(strokes){const bytes=this.handwritingInput(strokes,100);return bytes?new TextDecoder().decode(bytes).split("\n").map(line=>line.split(";").map(group=>group.split(",").map(Number))):[];}
+  handwritingDelay(gap,previous,letters){return this.w.handwriting_delay(gap,previous,Number(letters));}
+  segmentHandwriting(strokes,words=false){const bytes=this.handwritingInput(strokes,words?102:100);return bytes?new TextDecoder().decode(bytes).split("\n").map(line=>line.split(";").map(group=>group.split(",").map(Number))):[];}
   handwritingDescriptor(strokes){const bytes=this.handwritingInput(strokes,101);return bytes?Array.from(new Uint8Array(bytes)):null;}
   handwritingDistance(a,b){if(a.length!==32||b.length!==32)return Infinity;this.write(Uint8Array.from([...a,...b]).buffer);return this.w.handwriting_distance();
   }
   textWinner(object){const v=new DataView(object),n=this.w.text_winner(v.getBigUint64(8,true),v.getBigUint64(0,true));return n===0?null:decodeText(this.read(n));}
+  prepareTexts(values){
+    if(values.length>this.w.text_capacity())throw Error("Превышен лимит текстовых операций");
+    return values.map(v=>this.prepareText(v));
+  }
   prepareText(value){
     const text=new TextEncoder().encode(value.text);
     if(text.length>8192)throw new Error("Текст превышает 8192 байта");
@@ -163,6 +169,9 @@ export class BoardBridge {
     bytes.set(new Uint8Array(value.object),34);bytes.set(new Uint8Array(value.page),50);
     v.setBigUint64(66,1n,true);bytes[74]=value.visible?1:0;
     v.setFloat64(75,value.x,true);v.setFloat64(83,value.y,true);v.setFloat64(91,value.size,true);v.setUint32(99,text.length,true);bytes.set(text,103);
+    if(value.ink){
+      bytes[8295]=1;v.setUint32(8296,value.ink.rgba);v.setFloat64(8300,value.ink.width,true);
+    }
     this.write(packet);return this.read(this.w.prepare_text());
   }
   count(){return this.w.stroke_count();}

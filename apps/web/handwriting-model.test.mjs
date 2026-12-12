@@ -140,7 +140,7 @@ test("model agreement uses rank not incompatible scores and preserves primary on
   assert.equal(agreeCandidates(primary,[{label:"дом",score:-100}])[0].label,"тир");
   assert.equal(agreeCandidates([],primary)[0].label,"тир");
 });
-test("optional verifier runs once, same alphabet, within pinned operation",async()=>{
+test("optional verifier runs for each line, same alphabet, within pinned operation",async()=>{
   let calls=0;
   const models=new HandwritingProviders([
     {id:"ppocr",label:"P",scope:"line",alphabet:2,ready:()=>true,recognize:()=>[{label:"тир",score:0},{label:"мир",score:1}]},
@@ -149,9 +149,9 @@ test("optional verifier runs once, same alphabet, within pinned operation",async
   ],"ppocr");
   await models.run(async recognize=>{
     assert.equal((await recognize([],2))[0].label,"мир");
-    assert.equal((await recognize([],2))[0].label,"тир");
+    assert.equal((await recognize([],2))[0].label,"мир");
   },{verify:true});
-  assert.equal(calls,1);
+  assert.equal(calls,2);
   assert.equal(models.selected,"ppocr");
 });
 test("verifier failure preserves primary and reports degraded execution",async()=>{
@@ -163,4 +163,22 @@ test("verifier failure preserves primary and reports degraded execution",async()
   const result=await models.run(recognize=>recognize([],2),{verify:true,onVerification:e=>events.push(e.status)});
   assert.equal(result[0].label,"текст");
   assert.deepEqual(events,["running","failed"]);
+});
+
+test("smart model respects language and installed packs, with explicit single-model fallback",async()=>{
+  let ready=false;
+  const models=new HandwritingProviders(["glyph","sequence","mnist","ppocr"].map(id=>({
+    id,ready:()=>id!=="ppocr"||ready,alphabet:({mnist:0,ppocr:2})[id],
+    scope:id==="ppocr"?"line":"glyph",recognize:()=>[{label:"дом",score:0}]
+  })),"glyph");
+  assert.equal(models.smartModel(0),"mnist");
+  assert.equal(models.smartModel(2),"sequence");
+  ready=true;
+  assert.equal(models.smartModel(1),"sequence");
+  models.select(models.smartModel(2));
+  assert.equal(models.selected,"ppocr");
+  const events=[];
+  const result=await models.run(r=>r([],2),{verify:true,onVerification:e=>events.push(e.status)});
+  assert.equal(result[0].label,"дом");
+  assert.deepEqual(events,["unavailable"]);
 });

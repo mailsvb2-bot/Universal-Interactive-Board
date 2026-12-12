@@ -163,13 +163,18 @@ export class HandwritingProviders {
     if(!available.length)throw Error("Нет доступных моделей");
     return this.select(available[(index+1)%available.length].id);
   }
+  smartModel(alphabet){
+    const available=[...this.#providers.values()].filter(p=>p.alphabet===alphabet&&p.ready());
+    return available.find(p=>p.id===this.#selected)?.id??
+      available.find(p=>p.id==="ppocr")?.id??available[0]?.id??(alphabet===0?"glyph":"sequence");
+  }
   async run(operation,{verify=false,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
     this.#busy=true;
     try{
-      let verificationUsed=false;
+      let verificationFailed=false;
       const recognize=async(p,strokes,alphabet)=>{
         const result=await p.recognize(strokes,alphabet);
         if(!Array.isArray(result))throw Error("Некорректный ответ модели");
@@ -177,17 +182,21 @@ export class HandwritingProviders {
       };
       return await operation(async(strokes,alphabet)=>{
         const primary=await recognize(provider,strokes,alphabet);
-        if(!verify||verificationUsed||provider.alphabet!==alphabet||provider.scope!=="line")return primary;
+        if(!verify||verificationFailed)return primary;
+        if(provider.alphabet!==alphabet||provider.scope!=="line"){
+          onVerification({status:"unavailable"});return primary;
+        }
         const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
           [...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
-        if(!verifier)return primary;
-        verificationUsed=true;
+        if(!verifier){onVerification({status:"unavailable"});return primary;}
         onVerification({id:verifier.id,status:"running"});
         try{
           const secondary=await recognize(verifier,strokes,alphabet);
+          if(!secondary.length)throw Error("Нет второго результата");
           onVerification({id:verifier.id,status:"completed"});
           return agreeCandidates(primary,secondary);
         }catch(error){
+          verificationFailed=true;
           onVerification({id:verifier.id,status:"failed",error:String(error)});
           return primary;
         }

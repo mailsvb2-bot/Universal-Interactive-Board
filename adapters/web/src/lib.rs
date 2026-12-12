@@ -1303,6 +1303,11 @@ pub extern "C" fn prepare_page(
 }
 
 #[no_mangle]
+pub extern "C" fn text_capacity() -> u32 {
+    STATE.with_borrow(|state| state.board.remaining_text_capacity() as u32)
+}
+
+#[no_mangle]
 pub extern "C" fn text_count() -> u32 {
     STATE.with_borrow(|state| state.board.visible_text().count() as u32)
 }
@@ -1413,8 +1418,13 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
         if !data.is_empty() {
             return -1;
         }
-        if alphabet == 100 {
-            let Some(lines) = uib_board::handwriting::segment(&strokes) else {
+        if matches!(alphabet, 100 | 102) {
+            let segment = if alphabet == 102 {
+                uib_board::handwriting::segment_words
+            } else {
+                uib_board::handwriting::segment
+            };
+            let Some(lines) = segment(&strokes) else {
                 return -1;
             };
             state.buffer = lines
@@ -1570,4 +1580,9 @@ pub extern "C" fn handwriting_context(alphabet: u32) -> i32 {
             .into_bytes();
         state.buffer.len() as i32
     })
+}
+
+#[no_mangle]
+pub extern "C" fn handwriting_delay(gap: u32, previous: u32, letters: u32) -> u32 {
+    uib_board::handwriting::completion_delay(gap, previous, letters != 0)
 }
