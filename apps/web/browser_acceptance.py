@@ -599,6 +599,48 @@ def run():
                         phone.reload()
                         expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
                         converge(pc,phone,n)
+                        # The writing device owns recognition; the other peer
+                        # must display the canonical text without re-recognizing.
+                        phone.set_viewport_size({"width":844,"height":390})
+                        expect(phone.locator("#smart-writing")).to_be_in_viewport(ratio=1)
+                        phone.locator("#smart-writing").click()
+                        expect(phone.locator("#handwriting-model")).to_have_value("mnist")
+                        # Use the pinned deterministic glyph fixture for exact
+                        # transaction assertions, independently of model accuracy.
+                        phone.locator("#mobile-menu").click()
+                        phone.locator(".handwriting-tools > summary").click()
+                        phone.locator("#handwriting-model").select_option("glyph")
+                        phone.locator("#color").fill("#bc1234")
+                        phone.locator("#mobile-menu-close").click()
+                        box=phone.locator("#board").bounding_box()
+                        unit=min(box["width"],box["height"])*.012
+                        x=box["x"]+box["width"]*.43
+                        y=box["y"]+box["height"]*.35
+                        cdp=phone.context.new_cdp_session(phone)
+                        try:
+                            cdp.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x+unit,"y":y+3*unit}]})
+                            for ax,ay,bx,by in [(1,3,4,0),(4,0,4,10)]:
+                                for i in range(1,9):
+                                    cdp.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x+(ax+(bx-ax)*i/8)*unit,"y":y+(ay+(by-ay)*i/8)*unit}]})
+                            cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+                        finally:
+                            cdp.detach()
+                        expect(phone.locator("#smart-writing-status")).to_contain_text("Распознано: 1",timeout=20000)
+                        before_smart=n
+                        n=converge(pc,phone,n+3)
+                        assert n==before_smart+3, "duplicate recognition or missing hide/text operation"
+                        styled=[p for p in journal(pc) if p[1]==10 and p[8296:8300]==[188,18,52,255]]
+                        assert len(styled)==1 and bytes(styled[0][103:104])==b"1", styled
+                        pc.locator("#text-edit").click()
+                        expect(pc.locator("#text-list option").filter(has_text="1")).to_have_count(1)
+                        pc.locator("#text-list-close").click()
+                        phone.locator("#undo-edit").click()
+                        n=converge(pc,phone,n+2)
+                        phone.locator("#redo-edit").click()
+                        n=converge(pc,phone,n+2)
+                        phone.reload()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        converge(pc,phone,n)
                         pc.close()
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
