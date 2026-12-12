@@ -187,13 +187,14 @@ export class HandwritingProviders {
       };
       return await operation(async(strokes,alphabet)=>{
         const primary=await recognize(provider,strokes,alphabet);
-        if(!verify||verificationFailed)return primary;
+        if(!verify)return primary;
+        if(verificationFailed)return verificationRejected(primary);
         if(provider.alphabet!==alphabet||provider.scope!=="line"){
-          onVerification({status:"unavailable"});return primary;
+          onVerification({status:"unavailable"});return verificationRejected(primary);
         }
         const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
           [...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
-        if(!verifier){onVerification({status:"unavailable"});return primary;}
+        if(!verifier){onVerification({status:"unavailable"});return verificationRejected(primary);}
         onVerification({id:verifier.id,status:"running"});
         try{
           const secondary=await recognize(verifier,strokes,alphabet);
@@ -203,7 +204,7 @@ export class HandwritingProviders {
         }catch(error){
           verificationFailed=true;
           onVerification({id:verifier.id,status:"failed",error:String(error)});
-          return primary;
+          return verificationRejected(primary);
         }
       },provider.id);
     }finally{this.#busy=false;}
