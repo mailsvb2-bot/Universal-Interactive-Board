@@ -123,3 +123,6 @@ P2, partial. Isolated Waydroid/Android experiment: ML Kit 19.0.0 downloaded en-U
 Candidate transport reuses authenticated editor WebSocket, explicitly consented per browser session, optional administrator Unix socket (disabled without configuration). No production socket bridge, licensing clearance or physical browser acceptance yet. CI must validate candidate.
 
 Isolated live host-to-Android Unix socket experiment: HOST_ANDROID_BRIDGE_OK, synthetic 5/CAT/Ж and two invalid requests; host round trips 4.80–10.91 ms for successful recognition. Socket is root-only and production UIB not connected. Added Rust framed transport and browser lifecycle regression tests; candidate CI not yet verified. No physical device or complete Rust-to-live-Android E2E claim.
+
+
+Manual existing-ink integration: use the current canonical display projection, deduplicate targets, cap at 128 strokes, and open the existing editable confirmation directly. Preserve the single-line geometry and uniform color when measurable. Server-ranked labels bypass the local lexical reranker; rank remains manual-only. Browser and real-device acceptance pending; no claim of automatic replacement.

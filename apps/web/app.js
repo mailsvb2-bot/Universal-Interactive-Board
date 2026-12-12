@@ -748,7 +748,7 @@ try{
       const prior=outputs.length===0?source.groups.join("").split("\n").at(-1)?.trim():"";
       const last=prior?.split(/\s+/u).at(-1);
       const prefix=last&&new TextEncoder().encode(last).length<=64&&!/[\t\r\n;]/u.test(last)?[[{label:last,score:0}]]:[];
-      const labels=contextual?bridge.handwritingContext([...prefix,...evidence],alphabet).slice(prefix.length):pieces.map(p=>p.result.candidates[0]??"?");
+      const labels=contextual&&!serverInkIds.includes(providerId)?bridge.handwritingContext([...prefix,...evidence],alphabet).slice(prefix.length):pieces.map(p=>p.result.candidates[0]??"?");
       outputs.push(pieces.map((p,i)=>{
         const label=labels[i]??"?";
         const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
@@ -862,9 +862,20 @@ try{
   });
   el("handwriting-start").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting)return;
-    handwriting={page:currentPage,pending:[],groups:[],ink:[],features:[]};
-    el("pen-tool").click();
-    report("Пишите на доске. Для связного почерка включите режим слов; затем нажмите «В текст»");handwritingControls();
+    // The canonical projection supplies only visible strokes on the current page.
+    const pending=[],seen=new Set();
+    for(const packet of bridge.displayPackets()){
+      const v=new DataView(packet);
+      if(v.byteLength<66||v.getUint8(1)!==1)continue;
+      const target=opId(packet),key=keyText(target);
+      if(seen.has(key)||!bridge.objectState(target)?.visible)continue;
+      seen.add(key);pending.push(target);
+    }
+    if(pending.length>128){report("Слишком много штрихов на листе; исходная рукопись сохранена");return;}
+    handwriting={page:currentPage,pending,groups:[],ink:[],features:[]};
+    el("pen-tool").click();handwritingControls();
+    if(pending.length)void el("handwriting-finish").onclick();
+    else report("Пишите на доске, затем нажмите «В текст»");
   };
   el("handwriting-next").onclick=async()=>{
     if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
@@ -891,6 +902,21 @@ try{
         el("handwriting-replace-label").hidden=false;
         el("handwriting-replace").checked=false;
         el("text-content").value=proposal;
+        if(!proposal.includes("\n")&&!proposal.includes("?")&&source.ink.length&&source.ink.every(v=>v.rgba===source.ink[0].rgba)){
+          const points=[];
+          for(const {target} of source.ink){
+            const packet=bridge.renderFragment(target,0,0,0);
+            if(!packet)continue;
+            const view=new DataView(packet),n=view.getUint32(46,true);
+            for(let i=0;i<n;i++)points.push({x:view.getFloat64(50+i*16,true),y:view.getFloat64(58+i*16,true)});
+          }
+          const geometry=fitInkText(renderer.ctx,proposal,points);
+          if(geometry){
+            const {width,...position}=geometry;
+            Object.assign(textDraft,position,{ink:{rgba:source.ink[0].rgba,width}});
+            el("text-size").value=position.size;el("text-x").value=position.x;el("text-y").value=position.y;
+          }
+        }
         report("Проверьте результат. Замена рукописи обратима через отмену.");
       }
     }catch(e){report(e.message);}
