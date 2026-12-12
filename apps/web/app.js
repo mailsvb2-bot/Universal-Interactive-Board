@@ -1,4 +1,4 @@
-import {HandwritingProviders,HandwritingProfile} from "./handwriting-model.js";
+import {HandwritingProviders,HandwritingProfile,serverInkProvider} from "./handwriting-model.js";
 import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
@@ -593,7 +593,12 @@ try{
     const runtime=await import("./htr-runtime.js").catch(()=>{throw Error("Локальный runtime моделей не установлен");});
     return runtime;
   });
+  let serverInkConsent=false;
+  const serverInkEnabled=()=>serverInkConsent&&Boolean(boardId&&connection.paired&&connection.editor&&connection.inkReady);
+  const serverInkIds=["server-ink-0","server-ink-1","server-ink-2"];
+  const lineProvider=id=>Boolean(MODEL_SPECS[id]||serverInkIds.includes(id));
   const handwritingProviders=new HandwritingProviders([
+    ...[0,1,2].map(alphabet=>serverInkProvider({alphabet,enabled:serverInkEnabled,request:body=>connection.recognizeInk(body)})),
     {id:"glyph",label:"Символы · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeGlyph(s,a)},
     {id:"mnist",label:"Цифры · MNIST",alphabet:0,scope:"glyph",ready:()=>modelPacks.ready("mnist"),recognize:(s,a)=>a===0?modelPacks.recognizeDigit(s):[]},
     {id:"sequence",label:"Связные слова · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeWord(s,a)},
@@ -605,6 +610,7 @@ try{
     select.value=handwritingProviders.selected;
     el("handwriting-connected").checked=!["glyph","mnist"].includes(handwritingProviders.selected);
     const spec=MODEL_SPECS[handwritingProviders.selected];
+    if(serverInkIds.includes(handwritingProviders.selected))el("handwriting-alphabet").value=handwritingProviders.selected.at(-1);
     if(spec)el("handwriting-alphabet").value=String(spec.alphabet);
     if(handwritingProviders.selected==="mnist")el("handwriting-alphabet").value="0";
   }
@@ -630,6 +636,19 @@ try{
     finally{el("handwriting-pack").value="";modelInstalling=false;handwritingControls();}
   };
   el("handwriting-connected").onchange=()=>selectHandwritingModel(el("handwriting-connected").checked?"sequence":"glyph");
+  el("handwriting-model").addEventListener("focus",()=>{refreshHandwritingModels();});
+  const serverConsent=document.createElement("button");
+  serverConsent.type="button";serverConsent.textContent="Серверное распознавание: выключено";
+  serverConsent.onclick=()=>{
+    if(handwriting||handwritingProviders.busy)return;
+    if(serverInkConsent){serverInkConsent=false;if(serverInkIds.includes(handwritingProviders.selected))handwritingProviders.select("glyph");}
+    else if(boardId&&connection.paired&&connection.editor&&window.confirm("Передавать координаты рукописи на сервер доски для распознавания?")){
+      serverInkConsent=true;connection.probeInk();
+    }else return;
+    serverConsent.textContent=serverInkConsent?"Серверное распознавание: разрешено":"Серверное распознавание: выключено";
+    refreshHandwritingModels();
+  };
+  el("handwriting-model").parentElement.after(serverConsent);
   refreshHandwritingModels();
   // Exact projected fragment fingerprint detects segment erasures and transforms
   // between recognition and confirmation, without persisting another ink copy.
@@ -699,7 +718,7 @@ try{
     const alphabet=Number(el("handwriting-alphabet").value);
     const auto=el("handwriting-auto").checked;
     const segmented=auto?bridge.segmentHandwriting(strokes,providerId==="sequence"):[[strokes.map((_,i)=>i)]];
-    const lines=MODEL_SPECS[providerId]?segmented.map(line=>[line.flat()]):segmented;
+    const lines=lineProvider(providerId)?segmented.map(line=>[line.flat()]):segmented;
     if(!lines.length)throw Error("Не удалось выделить символы");
     const all=strokes.flat();
     const bounds={x:Math.min(...all.map(p=>p.x)),y:Math.min(...all.map(p=>p.y)),right:Math.max(...all.map(p=>p.x)),bottom:Math.max(...all.map(p=>p.y))};
@@ -716,7 +735,7 @@ try{
         const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
         const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
-        const scope=MODEL_SPECS[providerId]?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
+        const scope=lineProvider(providerId)?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
         if(handwriting!==source)throw Error("Распознавание отменено");
         const result=await handwritingCandidate(group,alphabet,recognize,scope);candidates.push(...result.candidates);
         pieces.push({gap,result,indices,points});

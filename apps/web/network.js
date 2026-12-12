@@ -13,6 +13,7 @@ export class RoomConnection {
     this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.recovering=null;this.retryIdentity=null;this.retries=0;this.pumping=null;this.replayPending=false;
+    this.inkReady=false;this.inkPending=null;
     this.stopped=true;this.wanted=false;this.online=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
   }
@@ -132,6 +133,14 @@ export class RoomConnection {
       return;
     }
     if(!this.paired)throw new Error("No grant");
+    if(data==="ink-ready"||data==="ink-disabled"){this.inkReady=data==="ink-ready"&&this.editor;return;}
+    if(typeof data==="string"&&data.startsWith("ink-result:")){
+      const pending=this.inkPending;
+      if(!pending)throw Error("Unexpected ink response");
+      this.inkPending=null;this.unschedule(pending.timer);
+      try{pending.resolve(JSON.parse(data.slice(11)));}catch(error){pending.reject(error);}
+      return;
+    }
     if(data==="changed"){
       this.serverReady=false;this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;
     }
@@ -224,6 +233,20 @@ export class RoomConnection {
     },this.low?1000:Math.min(1000,100*2**this.idlePolls));
   }
   setResourceBudget(budget){if(!Number.isInteger(budget.replayPackets)||budget.replayPackets<1||budget.replayPackets>64)throw new Error("Invalid resource budget");this.replayPackets=budget.replayPackets;this.low=budget.renderFps<60;}
+  probeInk(){
+    if(!this.paired||!this.editor||this.ws?.readyState!==1)return;
+    this.ws.send("ink-status");
+  }
+  recognizeInk(body){
+    if(!this.paired||!this.editor||!this.inkReady||this.ws?.readyState!==1||this.inkPending)return Promise.reject(Error("Серверное распознавание недоступно"));
+    const payload=JSON.stringify(body);
+    if(new TextEncoder().encode(payload).length>256000)return Promise.reject(Error("Рукопись слишком длинная"));
+    return new Promise((resolve,reject)=>{
+      const timer=this.schedule(()=>{this.interrupt();reject(Error("Распознаватель не ответил"));},15000);
+      this.inkPending={resolve,reject,timer};
+      try{this.ws.send("ink-request:"+payload);}catch(error){this.unschedule(timer);this.inkPending=null;reject(error);}
+    });
+  }
   sendPreview(packet){
     const ws=this.ws;
     if(!this.paired||!this.editor||!ws||ws.readyState!==1||ws.bufferedAmount>300000)return false;
@@ -247,6 +270,8 @@ export class RoomConnection {
     }finally{if(this.pumping===ws){this.pumping=null;this.progress();}}
   }
   detach(){
+    this.inkReady=false;
+    if(this.inkPending){this.unschedule(this.inkPending.timer);this.inkPending.reject(Error("Связь с распознавателем потеряна"));this.inkPending=null;}
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.recovering=null;this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;

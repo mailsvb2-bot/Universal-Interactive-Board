@@ -119,3 +119,5 @@ Local pinned native suite passed (26), WASM/Node passed (67), stand passed. Syst
 
 ### Experimental server ink provider (2026-12-12)
 P2, partial. Isolated Waydroid/Android experiment: ML Kit 19.0.0 downloaded en-US and ru; synthetic coordinate API tests recognized 5, CAT, Ш, Ж, Дом (2–35 ms recognition only), abstained on КОТ and ШУМ after script filtering. Invalid language and empty input rejected. No real handwriting accuracy or browser E2E evidence. This change adds the opt-in manual-only provider contract, not production transport; no network calls are added to the application. Remaining gates: licensing for server use, authenticated bounded transport, explicit consent, recovery, diagnostics, real device acceptance and CI. No automatic replacement based on rank.
+
+Candidate transport reuses authenticated editor WebSocket, explicitly consented per browser session, optional administrator Unix socket (disabled without configuration). No production socket bridge, licensing clearance or physical browser acceptance yet. CI must validate candidate.
