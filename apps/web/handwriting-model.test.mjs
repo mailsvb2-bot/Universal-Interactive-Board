@@ -228,3 +228,30 @@ test("pending correction evidence survives reload and is consumed or cleared",()
   assert.equal(profile.pending().size,0);
   assert.equal(profile.count(),0);
 });
+
+import {serverInkProvider} from "./handwriting-model.js";
+test("remote ink is opt-in and manual only even with verification",async()=>{
+  let enabled=false,calls=0;
+  const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async body=>{
+    calls++;assert.equal(body.language,"ru");assert.deepEqual(body.strokes,[[{x:1,y:2}]]);
+    return {manual_only:true,candidates:[{label:"Дом",rank:0}]};
+  }});
+  const local={id:"glyph",ready:()=>true,recognize:()=>[]};
+  const models=new HandwritingProviders([local,remote],"glyph");
+  assert.throws(()=>models.select(remote.id));assert.equal(calls,0);
+  enabled=true;assert.equal(models.smartModel(2),"sequence");
+  models.select(remote.id);
+  const result=await models.run(r=>r([[{x:1,y:2}]],2),{verify:true});
+  assert.equal(result[0].label,"Дом");assert.equal(result.verificationRejected,true);
+  enabled=false;await assert.rejects(models.run(r=>r([[{x:1,y:2}]],2)));assert.equal(calls,1);
+});
+test("remote ink rejects mixed scripts, malformed replies and invalid coordinates",async()=>{
+  let reply={manual_only:true,candidates:[{label:"Koт",rank:0}]};
+  const remote=serverInkProvider({alphabet:2,enabled:()=>true,request:async()=>reply});
+  const ink=[[{x:0,y:1}]];
+  await assert.rejects(remote.recognize(ink,2));
+  reply={manual_only:false,candidates:[]};await assert.rejects(remote.recognize(ink,2));
+  await assert.rejects(remote.recognize([[{x:NaN,y:1}]],2));
+  await assert.rejects(remote.recognize(ink,1));
+  reply={manual_only:true,candidates:[]};assert.deepEqual(await remote.recognize(ink,2),[]);
+});

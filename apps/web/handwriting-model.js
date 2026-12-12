@@ -139,6 +139,39 @@ export function agreeCandidates(primary,secondary){
   return key(primary[0].label)===key(secondary[0].label)?ranked:verificationRejected(ranked);
 }
 
+// Explicitly enabled remote recognition adapter. Rank is not confidence.
+// Transport is supplied by the existing authenticated room connection.
+export function serverInkProvider({alphabet,enabled,request}){
+  const language=["digits","en-US","ru"][alphabet];
+  if(!language||typeof enabled!=="function"||typeof request!=="function")throw Error("Некорректный серверный поставщик");
+  return {id:"server-ink-"+alphabet,label:"Серверное распознавание · "+language,alphabet,scope:"line",manualOnly:true,
+    ready:()=>enabled()===true,
+    async recognize(strokes,a){
+      if(enabled()!==true||a!==alphabet)throw Error("Серверное распознавание недоступно");
+      if(!Array.isArray(strokes)||!strokes.length||strokes.length>128)throw Error("Некорректная рукопись");
+      let count=0;
+      const ink=strokes.map(s=>{
+        if(!Array.isArray(s)||!s.length)throw Error("Пустой штрих");
+        return s.map(p=>{
+          if(++count>8192||!Number.isFinite(p?.x)||!Number.isFinite(p?.y)||Math.abs(p.x)>1e6||Math.abs(p.y)>1e6)throw Error("Некорректная точка");
+          return {x:p.x,y:p.y};
+        });
+      });
+      const reply=await request({language,strokes:ink});
+      if(enabled()!==true||reply?.manual_only!==true||!Array.isArray(reply.candidates)||reply.candidates.length>3)throw Error("Некорректный ответ распознавателя");
+      let last=-1;
+      const labels=new Set();
+      return reply.candidates.map(c=>{
+        const label=c?.label;
+        const script=alphabet===0?/^[0-9]+$/u:alphabet===1?/^[\p{Script=Latin}0-9 .,!?:-]+$/u:/^[\p{Script=Cyrillic}0-9 .,!?:-]+$/u;
+        if(typeof label!=="string"||!label.trim()||new TextEncoder().encode(label).length>64||!script.test(label)||labels.has(label)||!Number.isSafeInteger(c.rank)||c.rank<=last||c.rank>1000)throw Error("Некорректный вариант распознавания");
+        labels.add(label);last=c.rank;
+        return {label,score:c.rank};
+      });
+    }
+  };
+}
+
 export class HandwritingProviders {
   #providers=new Map();
   #selected;
@@ -171,7 +204,7 @@ export class HandwritingProviders {
   smartModel(alphabet){
     const available=[...this.#providers.values()].filter(p=>p.alphabet===alphabet&&p.ready());
     return available.find(p=>p.id===this.#selected)?.id??
-      available.find(p=>p.id==="ppocr")?.id??available[0]?.id??(alphabet===0?"glyph":"sequence");
+      available.find(p=>p.id==="ppocr")?.id??available.find(p=>!p.manualOnly)?.id??(alphabet===0?"glyph":"sequence");
   }
   async run(operation,{verify=false,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
@@ -187,6 +220,7 @@ export class HandwritingProviders {
       };
       return await operation(async(strokes,alphabet)=>{
         const primary=await recognize(provider,strokes,alphabet);
+        if(provider.manualOnly)return verificationRejected(primary);
         if(!verify)return primary;
         if(verificationFailed)return verificationRejected(primary);
         if(provider.alphabet!==alphabet||provider.scope!=="line"){
