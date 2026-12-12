@@ -513,8 +513,10 @@ impl Gateway {
                     }
                     WsMessage::Text(command) if command == "ink-status" => {
                         let ready = grant.role == Role::Editor && ink_provider::available();
-                        ws.send(WsMessage::Text(if ready { "ink-ready" } else { "ink-disabled" }.into()))
-                            .map_err(Error::WebSocket)?;
+                        ws.send(WsMessage::Text(
+                            if ready { "ink-ready" } else { "ink-disabled" }.into(),
+                        ))
+                        .map_err(Error::WebSocket)?;
                     }
                     WsMessage::Text(command) if command.starts_with("ink-request:") => {
                         let reply = if grant.role == Role::Editor {
@@ -522,8 +524,14 @@ impl Gateway {
                         } else {
                             None
                         };
-                        ws.send(WsMessage::Text(format!("ink-result:{}", reply.as_deref().unwrap_or(r#"{"error":"unavailable"}"#)).into()))
-                            .map_err(Error::WebSocket)?;
+                        ws.send(WsMessage::Text(
+                            format!(
+                                "ink-result:{}",
+                                reply.as_deref().unwrap_or(r#"{"error":"unavailable"}"#)
+                            )
+                            .into(),
+                        ))
+                        .map_err(Error::WebSocket)?;
                     }
                     WsMessage::Text(command) if command == "replay" => {
                         let packets = self
