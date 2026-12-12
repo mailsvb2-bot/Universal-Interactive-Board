@@ -218,6 +218,9 @@ export class HandwritingProviders {
 // not an authorization to replace ink.
 const PROFILE_LIMIT=128;
 const PROFILE_KEY="uib-handwriting-profile-v1";
+const PENDING_KEY="uib-handwriting-pending-v1";
+const validOperation=k=>typeof k==="string"&&k.split(",").length===16&&k.split(",").every(v=>/^(0|[1-9][0-9]{0,2})$/.test(v)&&Number(v)<=255);
+const validSample=v=>v&&validFeature(v.feature)&&safeLabel(v.label)&&validAlphabet(v.alphabet)&&validScope(v.scope);
 const safeLabel=label=>typeof label==="string"&&label.trim()===label&&label.length>0&&label!=="?"&&new TextEncoder().encode(label).length<=64&&!/[\t\r\n;]/u.test(label);
 const validFeature=feature=>Array.isArray(feature)&&feature.length===32&&feature.some(n=>n!==0)&&feature.every(n=>Number.isInteger(n)&&n>=0&&n<=255);
 const validAlphabet=a=>Number.isInteger(a)&&a>=0&&a<=3;
@@ -234,7 +237,23 @@ export class HandwritingProfile{
     }catch{return [];}
   }
   count(){return this.read().length;}
-  reset(){this.storage.removeItem(PROFILE_KEY);}
+  reset(){this.storage.removeItem(PROFILE_KEY);this.clearPending();}
+  pending(){
+    try{
+      const rows=JSON.parse(this.storage.getItem(PENDING_KEY)??"[]");
+      return new Map(Array.isArray(rows)?rows.filter(row=>Array.isArray(row)&&row.length===2&&validOperation(row[0])&&validSample(row[1])).slice(-PROFILE_LIMIT):[]);
+    }catch{return new Map();}
+  }
+  remember(operation,sample){
+    if(!validOperation(operation)||!validSample(sample))return;
+    const rows=this.pending();rows.delete(operation);rows.set(operation,sample);
+    this.storage.setItem(PENDING_KEY,JSON.stringify([...rows].slice(-PROFILE_LIMIT)));
+  }
+  sample(operation){return this.pending().get(operation);}
+  forget(operation){
+    const rows=this.pending();if(rows.delete(operation))this.storage.setItem(PENDING_KEY,JSON.stringify([...rows]));
+  }
+  clearPending(){this.storage.removeItem(PENDING_KEY);}
   suggest(feature,alphabet,scope,candidates){
     if(!validFeature(feature)||!validAlphabet(alphabet)||!validScope(scope))return candidates;
     const matches=new Map();
