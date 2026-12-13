@@ -1,0 +1,5 @@
+plugins { id 'com.android.application' version '8.5.2' }
+android { namespace 'org.uib.inklab'; compileSdk 34
+ defaultConfig { applicationId 'org.uib.inklab'; minSdk 23; targetSdk 33; versionCode 1; versionName '1.0' }
+}
+dependencies { implementation 'com.google.mlkit:digital-ink-recognition:19.0.0' }

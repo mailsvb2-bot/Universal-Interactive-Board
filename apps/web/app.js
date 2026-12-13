@@ -745,7 +745,7 @@ try{
       let right=null;
       const pieces=[];
       for(const indices of line){
-        const group=indices.map(i=>strokes[i]),points=group.flat();
+        const group=indices.slice().sort((a,b)=>a-b).map(i=>strokes[i]),points=group.flat();
         const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
         const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
@@ -772,7 +772,7 @@ try{
           confident=false;
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
         }
-        const sample={feature:p.result.feature,label,alphabet,scope:p.result.scope};
+        const sample={feature:p.result.feature,label,alphabet:/^[0-9]+$/u.test(label)?0:alphabet,scope:p.result.scope};
         const rgba=ink[p.indices[0]].rgba;
         if(accepted&&p.indices.every(i=>ink[i].rgba===rgba)){
           replacements.push({label,indices:p.indices,points:p.points,rgba,sample});
@@ -792,8 +792,20 @@ try{
     handwriting.groups.push(output);handwriting.pending=[];
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
-    },{verify:el("handwriting-verify").checked,automatic:Boolean(source.automatic),allowStableRemote:allowStableRemote&&serverInkConsent,onVerification:status=>{
+    },{verify:el("handwriting-verify").checked,automatic:Boolean(source.automatic),allowStableRemote:allowStableRemote&&serverInkConsent,digitEvidence:async strokes=>{
+      const groups=bridge.segmentHandwriting(strokes,false);
+      if(groups.length!==1||!groups[0].length)return null;
+      const digits=[];
+      for(const indices of groups[0]){
+        const group=indices.map(i=>strokes[i]);
+        const candidates=bridge.recognizeGlyph(group,0),best=candidates[0],second=candidates[1];
+        if(!best||!/^\d$/u.test(best.label)||best.score>1.25||(second&&second.score-best.score<.18))return null;
+        digits.push(best.label);
+      }
+      return digits.join("");
+    },onVerification:status=>{
       if(status.status==="stable-remote")source.stableRemote=true;
+      if(status.status==="digit-agreement")source.digitAgreement=true;
       if(status.status==="unavailable"||status.status==="failed")source.singleModel=true;
       if(status.status==="running")report("Дополнительная проверка: "+status.id+" · может занять время");
       if(status.status==="failed")report("Дополнительная модель не ответила; сохранён основной вариант");

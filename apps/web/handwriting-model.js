@@ -207,7 +207,7 @@ export class HandwritingProviders {
       available.find(p=>!p.manualOnly&&p.id===this.#selected)?.id??
       available.find(p=>p.id==="ppocr")?.id??available.find(p=>!p.manualOnly)?.id??(alphabet===0?"glyph":"sequence");
   }
-  async run(operation,{verify=false,automatic=false,allowStableRemote=false,onVerification=()=>{}}={}){
+  async run(operation,{verify=false,automatic=false,allowStableRemote=false,digitEvidence=null,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
@@ -220,7 +220,20 @@ export class HandwritingProviders {
         return result.filter(c=>typeof c.label==="string"&&c.label.length>0&&new TextEncoder().encode(c.label).length<=64&&!/[\t\r\n;]/u.test(c.label)&&Number.isFinite(c.score)).slice(0,3);
       };
       return await operation(async(strokes,alphabet)=>{
-        const primary=await recognize(provider,strokes,alphabet);
+        let primary;
+        const digitProvider=this.#providers.get("server-ink-0");
+        if(automatic&&provider.manualOnly&&alphabet!==0&&digitProvider?.ready()&&digitEvidence){
+          const expected=await digitEvidence(strokes);
+          if(typeof expected==="string"&&/^[0-9]+$/u.test(expected)){
+            const digits=await recognize(digitProvider,strokes,0);
+            if(digits[0]?.score===0&&digits[0].label===expected){
+              onVerification({status:"digit-agreement",id:digitProvider.id});
+              return digits;
+            }
+            await new Promise(resolve=>setTimeout(resolve,300));
+          }
+        }
+        primary=await recognize(provider,strokes,alphabet);
         if(provider.manualOnly&&!automatic)return verificationRejected(primary);
         if(!verify&&!provider.manualOnly)return primary;
         if(verificationFailed)return verificationRejected(primary);

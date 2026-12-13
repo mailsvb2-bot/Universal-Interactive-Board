@@ -135,3 +135,6 @@ Experimental single-provider auto replacement: explicit session opt-in, only whe
 
 
 Manual geometry correction: use exact recognized line proposal rather than whole-page ink bounds, default to reversible replacement only for a complete single-line result, prohibit destructive whole-sheet replacement of incomplete/multiline results, clear stale replacement controls when opening ordinary text. Fit font size to both source height and width. Smart button offers explicit remote-only consent if needed. CI and physical acceptance pending.
+
+
+Digit-routing experiment: independent existing Rust glyph evidence must match the server digit top label exactly before bypassing the selected alphabet. No cross-model rank comparison. Original stroke order preserved within a segmented group. Android lab source versioned with writing-area context and bounded optional pre-context; Android build and physical acceptance not yet verified. CI pending. No claim of general automatic language identification or production readiness.

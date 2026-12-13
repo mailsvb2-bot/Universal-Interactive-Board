@@ -276,3 +276,13 @@ test("remote ink rejects mixed scripts, malformed replies and invalid coordinate
  calls=0;stable=false;assert.equal((await run({automatic:true,allowStableRemote:true})).verificationRejected,true);
  calls=0;assert.equal((await run({automatic:true,allowStableRemote:true,verify:true})).verificationRejected,true);assert.equal(calls,1);
  });
+
+ test("digit routing accepts only independent numeric agreement, without comparing language ranks",async()=>{
+ const calls=[];const provider=alphabet=>serverInkProvider({alphabet,enabled:()=>true,request:async body=>{calls.push(body.language);return {manual_only:true,candidates:[{label:alphabet===0?"123":"К",rank:0}]};}});
+ const models=new HandwritingProviders([provider(0),provider(2)],"server-ink-2");
+ const ink=[[{x:1,y:2}]];
+ const result=await models.run(r=>r(ink,2),{automatic:true,digitEvidence:()=> "123"});
+ assert.equal(result[0].label,"123");assert.equal(result.verificationRejected,undefined);assert.deepEqual(calls,["digits"]);
+ calls.length=0;const rejected=await models.run(r=>r(ink,2),{automatic:true,digitEvidence:()=> "124"});
+ assert.equal(rejected.verificationRejected,true);assert.deepEqual(calls,["digits","ru"]);
+ });
