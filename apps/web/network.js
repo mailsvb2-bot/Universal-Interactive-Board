@@ -4,8 +4,8 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
 export class RoomConnection {
-  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress, socketFactory, endpoint, schedule, unschedule}){
-    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress});
+  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onInkReady, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onInkReady});
     this.socketFactory=socketFactory??(url=>new WebSocket(url));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
@@ -133,7 +133,7 @@ export class RoomConnection {
       return;
     }
     if(!this.paired)throw new Error("No grant");
-    if(data==="ink-ready"||data==="ink-disabled"){this.inkReady=data==="ink-ready"&&this.editor;return;}
+    if(data==="ink-ready"||data==="ink-disabled"){this.inkReady=data==="ink-ready"&&this.editor;this.onInkReady?.(this.inkReady);return;}
     if(typeof data==="string"&&data.startsWith("ink-result:")){
       const pending=this.inkPending;
       if(!pending)throw Error("Unexpected ink response");

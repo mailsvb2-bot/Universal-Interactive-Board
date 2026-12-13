@@ -201,12 +201,13 @@ export class HandwritingProviders {
     if(!available.length)throw Error("Нет доступных моделей");
     return this.select(available[(index+1)%available.length].id);
   }
-  smartModel(alphabet){
+  smartModel(alphabet,{remote=false}={}){
     const available=[...this.#providers.values()].filter(p=>p.alphabet===alphabet&&p.ready());
-    return available.find(p=>p.id===this.#selected)?.id??
+    return (remote?available.find(p=>p.manualOnly)?.id:undefined)??
+      available.find(p=>!p.manualOnly&&p.id===this.#selected)?.id??
       available.find(p=>p.id==="ppocr")?.id??available.find(p=>!p.manualOnly)?.id??(alphabet===0?"glyph":"sequence");
   }
-  async run(operation,{verify=false,onVerification=()=>{}}={}){
+  async run(operation,{verify=false,automatic=false,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
@@ -220,14 +221,14 @@ export class HandwritingProviders {
       };
       return await operation(async(strokes,alphabet)=>{
         const primary=await recognize(provider,strokes,alphabet);
-        if(provider.manualOnly)return verificationRejected(primary);
-        if(!verify)return primary;
+        if(provider.manualOnly&&!automatic)return verificationRejected(primary);
+        if(!verify&&!provider.manualOnly)return primary;
         if(verificationFailed)return verificationRejected(primary);
         if(provider.alphabet!==alphabet||provider.scope!=="line"){
           onVerification({status:"unavailable"});return verificationRejected(primary);
         }
-        const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
-          [...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
+        const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&!p.manualOnly&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
+          [...this.#providers.values()].find(p=>p.id!==provider.id&&!p.manualOnly&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
         if(!verifier){onVerification({status:"unavailable"});return verificationRejected(primary);}
         onVerification({id:verifier.id,status:"running"});
         try{

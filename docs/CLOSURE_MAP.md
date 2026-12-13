@@ -126,3 +126,6 @@ Isolated live host-to-Android Unix socket experiment: HOST_ANDROID_BRIDGE_OK, sy
 
 
 Manual existing-ink integration: use the current canonical display projection, deduplicate targets, cap at 128 strokes, and open the existing editable confirmation directly. Preserve the single-line geometry and uniform color when measurable. Server-ranked labels bypass the local lexical reranker; rank remains manual-only. Browser and real-device acceptance pending; no claim of automatic replacement.
+
+
+Opt-in smart mode selects the ready server provider for the selected alphabet. Automatic server results require independent local line-model top-label agreement; without it ink remains intact. Re-probe after authenticated reconnect, refresh model availability on reply. Input device remains the sole automatic writer; remote replay is not independently converted. Physical accuracy, automatic alphabet inference, and offline verifier availability remain open. CI pending.

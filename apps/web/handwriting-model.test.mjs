@@ -255,3 +255,13 @@ test("remote ink rejects mixed scripts, malformed replies and invalid coordinate
   await assert.rejects(remote.recognize(ink,1));
   reply={manual_only:true,candidates:[]};assert.deepEqual(await remote.recognize(ink,2),[]);
 });
+
+ test("consented remote automatic recognition requires independent agreement",async()=>{
+ let enabled=true,label="Дом";const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async()=>({manual_only:true,candidates:[{label:"Дом",rank:0}]})});
+ const verifier={id:"ppocr",alphabet:2,scope:"line",ready:()=>true,recognize:()=>[{label,score:0}]};
+ const models=new HandwritingProviders([remote,verifier],"ppocr");
+ assert.equal(models.smartModel(2), "ppocr");assert.equal(models.smartModel(2,{remote:true}),remote.id);models.select(remote.id);
+ const run=()=>models.run(r=>r([[{x:1,y:2}]],2),{automatic:true});
+ assert.equal((await run()).verificationRejected,undefined);label="Лом";assert.equal((await run()).verificationRejected,true);
+ enabled=false;await assert.rejects(run());
+ });

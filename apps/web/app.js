@@ -111,7 +111,8 @@ try{
     endpoint:()=>location.protocol==="https:"?"wss://"+location.host+"/room"+(boardId?"/"+boardId:""):null,
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
-    onRole:()=>{remember();updateEditControls();},
+    onRole:()=>{remember();updateEditControls();if(serverInkConsent&&connection.editor)connection.probeInk();},
+    onInkReady:()=>{refreshHandwritingModels();if(smartWriting&&!handwriting&&!handwritingProviders.busy)selectSmartModel();},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
@@ -604,6 +605,10 @@ try{
     {id:"sequence",label:"Связные слова · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeWord(s,a)},
     ...Object.entries(MODEL_SPECS).map(([id,spec])=>({id,label:spec.label,alphabet:spec.alphabet,scope:"line",ready:()=>modelPacks.ready(id),reason:"Локальный комплект не установлен",recognize:(s,a)=>modelPacks.recognize(id,s,a)}))
   ],"glyph");
+  function selectSmartModel(){
+    handwritingProviders.select(handwritingProviders.smartModel(Number(el("handwriting-alphabet").value),{remote:serverInkEnabled()}));
+    refreshHandwritingModels();
+  }
   function refreshHandwritingModels(){
     const list=handwritingProviders.list(),select=el("handwriting-model");
     select.replaceChildren(...list.map(p=>{const option=document.createElement("option");option.value=p.id;option.textContent=p.label+(p.ready?"":" · недоступна");option.disabled=!p.ready;return option;}));
@@ -646,7 +651,7 @@ try{
       serverInkConsent=true;connection.probeInk();
     }else return;
     serverConsent.textContent=serverInkConsent?"Серверное распознавание: разрешено":"Серверное распознавание: выключено";
-    refreshHandwritingModels();
+    if(smartWriting)selectSmartModel();else refreshHandwritingModels();
   };
   el("handwriting-model").parentElement.after(serverConsent);
   refreshHandwritingModels();
@@ -778,7 +783,7 @@ try{
     handwriting.groups.push(output);handwriting.pending=[];
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
-    },{verify:el("handwriting-verify").checked,onVerification:status=>{
+    },{verify:el("handwriting-verify").checked,automatic:Boolean(source.automatic),onVerification:status=>{
       if(status.status==="unavailable"||status.status==="failed")source.singleModel=true;
       if(status.status==="running")report("Дополнительная проверка: "+status.id+" · может занять время");
       if(status.status==="failed")report("Дополнительная модель не ответила; сохранён основной вариант");
@@ -846,8 +851,7 @@ try{
     if(smartWriting){stopSmartWriting();handwritingControls();return;}
     if(pageBusy()||editingBlocked()||handwriting)return;
     el("pen-tool").click();
-    handwritingProviders.select(handwritingProviders.smartModel(Number(el("handwriting-alphabet").value)));
-    refreshHandwritingModels();
+    selectSmartModel();
     smartWriting=true;rememberSmartWriting(true);el("smart-writing").setAttribute("aria-pressed","true");
     el("smart-writing-status").hidden=false;
     el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent+" · пишите на этом устройстве";
@@ -855,9 +859,7 @@ try{
   };
   el("handwriting-alphabet").addEventListener("change",()=>{
     if(!smartWriting)return;
-    const a=Number(el("handwriting-alphabet").value);
-    handwritingProviders.select(handwritingProviders.smartModel(a));
-    refreshHandwritingModels();
+    selectSmartModel();
     el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent;
   });
   el("handwriting-start").onclick=()=>{
