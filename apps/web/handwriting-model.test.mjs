@@ -265,3 +265,14 @@ test("remote ink rejects mixed scripts, malformed replies and invalid coordinate
  assert.equal((await run()).verificationRejected,undefined);label="Лом";assert.equal((await run()).verificationRejected,true);
  enabled=false;await assert.rejects(run());
  });
+
+ test("experimental remote-only replacement is opt-in and fails closed on instability",async()=>{
+ let calls=0,stable=true,enabled=true;
+ const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async()=>({manual_only:true,candidates:[{label:++calls%2===1||stable?"Дом":"Лом",rank:0}]})});
+ const models=new HandwritingProviders([remote],remote.id);
+ const run=options=>models.run(r=>r([[{x:10,y:20},{x:30,y:40}]],2),options);
+ assert.equal((await run({automatic:true})).verificationRejected,true);
+ calls=0;assert.equal((await run({automatic:true,allowStableRemote:true})).verificationRejected,undefined);assert.equal(calls,2);
+ calls=0;stable=false;assert.equal((await run({automatic:true,allowStableRemote:true})).verificationRejected,true);
+ calls=0;assert.equal((await run({automatic:true,allowStableRemote:true,verify:true})).verificationRejected,true);assert.equal(calls,1);
+ });

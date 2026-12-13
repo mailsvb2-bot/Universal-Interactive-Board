@@ -207,7 +207,7 @@ export class HandwritingProviders {
       available.find(p=>!p.manualOnly&&p.id===this.#selected)?.id??
       available.find(p=>p.id==="ppocr")?.id??available.find(p=>!p.manualOnly)?.id??(alphabet===0?"glyph":"sequence");
   }
-  async run(operation,{verify=false,automatic=false,onVerification=()=>{}}={}){
+  async run(operation,{verify=false,automatic=false,allowStableRemote=false,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
@@ -229,7 +229,26 @@ export class HandwritingProviders {
         }
         const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&!p.manualOnly&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
           [...this.#providers.values()].find(p=>p.id!==provider.id&&!p.manualOnly&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
-        if(!verifier){onVerification({status:"unavailable"});return verificationRejected(primary);}
+        if(!verifier){
+          // Explicit experimental policy, not independent verification or confidence.
+          // Preserve all ink on disagreement, missing candidates, or transport failure.
+          if(provider.manualOnly&&automatic&&allowStableRemote&&!verify&&primary[0]?.score===0){
+            onVerification({status:"stability-running",id:provider.id});
+            try{
+              const origin=strokes[0][0];
+              const shifted=strokes.map(s=>s.map(p=>({x:(p.x-origin.x)*0.85+32,y:(p.y-origin.y)*0.85+32})));
+              // The existing server transport enforces a global 250 ms admission interval.
+              await new Promise(resolve=>setTimeout(resolve,300));
+              if(!provider.ready())return verificationRejected(primary);
+              const repeated=await recognize(provider,shifted,alphabet);
+              if(repeated[0]?.score===0&&primary[0].label.normalize("NFC")===repeated[0].label.normalize("NFC")){
+                onVerification({status:"stable-remote",id:provider.id});
+                return primary;
+              }
+            }catch(error){onVerification({status:"failed",error:String(error)});}
+          }
+          onVerification({status:"unavailable"});return verificationRejected(primary);
+        }
         onVerification({id:verifier.id,status:"running"});
         try{
           const secondary=await recognize(verifier,strokes,alphabet);

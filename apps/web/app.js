@@ -594,7 +594,7 @@ try{
     const runtime=await import("./htr-runtime.js").catch(()=>{throw Error("Локальный runtime моделей не установлен");});
     return runtime;
   });
-  let serverInkConsent=false;
+  let serverInkConsent=false,allowStableRemote=false;
   const serverInkEnabled=()=>serverInkConsent&&Boolean(boardId&&connection.paired&&connection.editor&&connection.inkReady);
   const serverInkIds=["server-ink-0","server-ink-1","server-ink-2"];
   const lineProvider=id=>Boolean(MODEL_SPECS[id]||serverInkIds.includes(id));
@@ -646,7 +646,7 @@ try{
   serverConsent.type="button";serverConsent.textContent="Серверное распознавание: выключено";
   serverConsent.onclick=()=>{
     if(handwriting||handwritingProviders.busy)return;
-    if(serverInkConsent){serverInkConsent=false;if(serverInkIds.includes(handwritingProviders.selected))handwritingProviders.select("glyph");}
+    if(serverInkConsent){serverInkConsent=false;allowStableRemote=false;remoteAuto.checked=false;if(serverInkIds.includes(handwritingProviders.selected))handwritingProviders.select("glyph");}
     else if(boardId&&connection.paired&&connection.editor&&window.confirm("Передавать координаты рукописи на сервер доски для распознавания?")){
       serverInkConsent=true;connection.probeInk();
     }else return;
@@ -654,6 +654,15 @@ try{
     if(smartWriting)selectSmartModel();else refreshHandwritingModels();
   };
   el("handwriting-model").parentElement.after(serverConsent);
+  const remoteAuto=document.createElement("input"),remoteAutoLabel=document.createElement("label");
+  remoteAuto.type="checkbox";
+  remoteAutoLabel.append(remoteAuto,document.createTextNode(" Автозамена ML Kit без второй модели (экспериментально, возможны ошибки)"));
+  remoteAuto.onchange=()=>{
+    if(!remoteAuto.checked){allowStableRemote=false;return;}
+    allowStableRemote=serverInkConsent&&window.confirm("Разрешить автоматическую обратимую замену при совпадении двух запусков одной серверной модели? Это не независимая проверка; ошибки возможны.");
+    remoteAuto.checked=allowStableRemote;
+  };
+  serverConsent.after(remoteAutoLabel);
   refreshHandwritingModels();
   // Exact projected fragment fingerprint detects segment erasures and transforms
   // between recognition and confirmation, without persisting another ink copy.
@@ -698,7 +707,7 @@ try{
     const feature=bridge.handwritingDescriptor(strokes);
     let rankedCandidates=await recognize(strokes,alphabet);
     const verificationRejected=rankedCandidates.verificationRejected===true;
-    if(feature&&el("handwriting-learn").checked)rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
+    if(feature&&el("handwriting-learn").checked&&!serverInkIds.includes(handwritingProviders.selected))rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
     return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope,verificationRejected};
   }
   el("handwriting-learn").onchange=()=>{if(!el("handwriting-learn").checked)try{handwritingProfile.clearPending();}catch{report("Не удалось удалить локальные образцы");}};
@@ -783,7 +792,8 @@ try{
     handwriting.groups.push(output);handwriting.pending=[];
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
-    },{verify:el("handwriting-verify").checked,automatic:Boolean(source.automatic),onVerification:status=>{
+    },{verify:el("handwriting-verify").checked,automatic:Boolean(source.automatic),allowStableRemote:allowStableRemote&&serverInkConsent,onVerification:status=>{
+      if(status.status==="stable-remote")source.stableRemote=true;
       if(status.status==="unavailable"||status.status==="failed")source.singleModel=true;
       if(status.status==="running")report("Дополнительная проверка: "+status.id+" · может занять время");
       if(status.status==="failed")report("Дополнительная модель не ответила; сохранён основной вариант");
@@ -804,6 +814,7 @@ try{
     try{
       await handwritingGroup();
       if(epoch!==smartEpoch||handwriting!==source||!smartWriting)return;
+      if(source.stableRemote&&(!allowStableRemote||!serverInkEnabled()))return;
       if(pageBusy()||editingBlocked()||document.querySelector("dialog[open]")){
         source.pending=source.ink.map(entry=>entry.target);
         source.ink=[];source.groups=[];source.features=[];source.replacements=[];
@@ -841,7 +852,7 @@ try{
           if(!current||!samples[i].feature)return;
           try{handwritingProfile.remember(keyText(current.operation),samples[i]);}catch{report("Текст сохранён; профиль обучения недоступен");}
         });
-        el("smart-writing-status").textContent="Распознано: "+text+(source.singleModel?" · без второй модели":"")+(selected.length<source.ink.length?" · остальная рукопись сохранена":"")+" · ↶ отменить";
+        el("smart-writing-status").textContent="Распознано: "+text+(source.stableRemote?" · устойчивый результат одной модели":source.singleModel?" · без второй модели":"")+(selected.length<source.ink.length?" · остальная рукопись сохранена":"")+" · ↶ отменить";
         report("Умное письмо: "+text);
       }else el("smart-writing-status").textContent="Рукопись сохранена · преобразование не выполнено";
     }catch(error){if(epoch===smartEpoch&&handwriting===source){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}

@@ -129,3 +129,6 @@ Manual existing-ink integration: use the current canonical display projection, d
 
 
 Opt-in smart mode selects the ready server provider for the selected alphabet. Automatic server results require independent local line-model top-label agreement; without it ink remains intact. Re-probe after authenticated reconnect, refresh model availability on reply. Input device remains the sole automatic writer; remote replay is not independently converted. Physical accuracy, automatic alphabet inference, and offline verifier availability remain open. CI pending.
+
+
+Experimental single-provider auto replacement: explicit session opt-in, only when independent verifier is unavailable and independent verification is not required by the user. Requires exact top-ranked label agreement after uniform scaling/translation; rank is not confidence and repeated inference is not independent validation. Transport errors or disagreement retain original ink. Uses existing durable replacement/undo path. Regression test added; CI and physical accuracy pending. No production rollout.
