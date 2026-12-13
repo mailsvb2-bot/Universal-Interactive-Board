@@ -786,7 +786,7 @@ try{
     if(ink.some(v=>!v.state?.visible||JSON.stringify(bridge.objectState(v.target))!==JSON.stringify(v.state)||inkFingerprint(v.target)!==v.fragments))throw Error("Исходные штрихи изменены во время распознавания");
     if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
     handwriting.bounds=bounds;handwriting.confident=confident;handwriting.uncertain=uncertain;
-    if(source.automatic)source.replacements=replacements;
+    source.replacements=[...(source.replacements??[]),...replacements.map(p=>({...p,indices:p.indices.map(i=>i+source.ink.length)}))];
     handwriting.features.push(...features);
     handwriting.ink.push(...ink);
     handwriting.groups.push(output);handwriting.pending=[];
@@ -862,6 +862,7 @@ try{
     if(smartWriting){stopSmartWriting();handwritingControls();return;}
     if(pageBusy()||editingBlocked()||handwriting)return;
     el("pen-tool").click();
+    if(serverInkEnabled()&&!allowStableRemote&&!el("handwriting-verify").checked&&window.confirm("Включить экспериментальную автозамену ML Kit без второй модели? Ошибки возможны; исходные штрихи можно вернуть отменой.")){allowStableRemote=true;remoteAuto.checked=true;}
     selectSmartModel();
     smartWriting=true;rememberSmartWriting(true);el("smart-writing").setAttribute("aria-pressed","true");
     el("smart-writing-status").hidden=false;
@@ -915,21 +916,21 @@ try{
         el("handwriting-replace-label").hidden=false;
         el("handwriting-replace").checked=false;
         el("text-content").value=proposal;
-        if(!proposal.includes("\n")&&!proposal.includes("?")&&source.ink.length&&source.ink.every(v=>v.rgba===source.ink[0].rgba)){
-          const points=[];
-          for(const {target} of source.ink){
-            const packet=bridge.renderFragment(target,0,0,0);
-            if(!packet)continue;
-            const view=new DataView(packet),n=view.getUint32(46,true);
-            for(let i=0;i<n;i++)points.push({x:view.getFloat64(50+i*16,true),y:view.getFloat64(58+i*16,true)});
-          }
-          const geometry=fitInkText(renderer.ctx,proposal,points);
+        // Only a single fully recognized line can be replaced through this
+        // single-text editor. Never hide unrelated or uncertain strokes.
+        const match=source.replacements?.length===1?source.replacements[0]:null;
+        const complete=match&&match.label===proposal&&match.indices.length===source.ink.length;
+        if(complete){
+          const geometry=fitInkText(renderer.ctx,proposal,match.points);
           if(geometry){
             const {width,...position}=geometry;
-            Object.assign(textDraft,position,{ink:{rgba:source.ink[0].rgba,width}});
+            Object.assign(textDraft,position,{ink:{rgba:match.rgba,width}});
             el("text-size").value=position.size;el("text-x").value=position.x;el("text-y").value=position.y;
+            el("handwriting-replace").checked=true;
           }
         }
+        // Multi-line or uncertain output must not erase the entire sheet.
+        el("handwriting-replace").disabled=!el("handwriting-replace").checked;
         report("Проверьте результат. Замена рукописи обратима через отмену.");
       }
     }catch(e){report(e.message);}
@@ -937,13 +938,13 @@ try{
   el("text-new").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
     const page=new ArrayBuffer(16),v=new DataView(page),id=BigInt("0x"+currentPage);v.setBigUint64(0,BigInt.asUintN(64,id),true);v.setBigUint64(8,id>>64n,true);
-    handwritingSource=null;el("handwriting-replace-label").hidden=true;
+    handwritingSource=null;el("handwriting-replace-label").hidden=true;el("handwriting-replace").checked=false;el("handwriting-replace").disabled=false;
     textDraft={object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,x:40,y:40,size:24,text:""};
     el("text-content").value="";el("text-size").value="24";el("text-x").value="40";el("text-y").value="40";el("text-dialog").showModal();
   };
   el("text-edit").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
-    handwritingSource=null;el("handwriting-replace-label").hidden=true;
+    handwritingSource=null;el("handwriting-replace-label").hidden=true;el("handwriting-replace").checked=false;el("handwriting-replace").disabled=false;
     const values=[...bridge.textPackets()].map(decodeText),list=el("text-list");
     list.replaceChildren(...values.map((t,i)=>{const o=document.createElement("option");o.value=String(i);o.textContent=t.text.slice(0,80);return o;}));
     if(!values.length){report("На листе нет текста");return;}

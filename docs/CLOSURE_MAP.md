@@ -132,3 +132,6 @@ Opt-in smart mode selects the ready server provider for the selected alphabet. A
 
 
 Experimental single-provider auto replacement: explicit session opt-in, only when independent verifier is unavailable and independent verification is not required by the user. Requires exact top-ranked label agreement after uniform scaling/translation; rank is not confidence and repeated inference is not independent validation. Transport errors or disagreement retain original ink. Uses existing durable replacement/undo path. Regression test added; CI and physical accuracy pending. No production rollout.
+
+
+Manual geometry correction: use exact recognized line proposal rather than whole-page ink bounds, default to reversible replacement only for a complete single-line result, prohibit destructive whole-sheet replacement of incomplete/multiline results, clear stale replacement controls when opening ordinary text. Fit font size to both source height and width. Smart button offers explicit remote-only consent if needed. CI and physical acceptance pending.
