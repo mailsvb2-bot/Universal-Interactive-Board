@@ -286,3 +286,9 @@ test("remote ink rejects mixed scripts, malformed replies and invalid coordinate
  calls.length=0;const rejected=await models.run(r=>r(ink,2),{automatic:true,digitEvidence:()=> "124"});
  assert.equal(rejected.verificationRejected,true);assert.deepEqual(calls,["digits","ru"]);
  });
+
+ test("remote context is bounded and not sent to the numeric model",async()=>{
+ const calls=[];const provider=alphabet=>serverInkProvider({alphabet,enabled:()=>true,request:async body=>{calls.push(body);return {manual_only:true,candidates:[]};}});
+ const ink=[[{x:1,y:2}]];await provider(2).recognize(ink,2,{preContext:"01234567890123456789012345"});await provider(0).recognize(ink,0,{preContext:"secret"});
+ assert.equal(calls[0].pre_context,"67890123456789012345");assert.equal("pre_context" in calls[1],false);
+ });

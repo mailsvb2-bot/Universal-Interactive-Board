@@ -146,7 +146,7 @@ export function serverInkProvider({alphabet,enabled,request}){
   if(!language||typeof enabled!=="function"||typeof request!=="function")throw Error("Некорректный серверный поставщик");
   return {id:"server-ink-"+alphabet,label:"Серверное распознавание · "+language,alphabet,scope:"line",manualOnly:true,
     ready:()=>enabled()===true,
-    async recognize(strokes,a){
+    async recognize(strokes,a,context={}){
       if(enabled()!==true||a!==alphabet)throw Error("Серверное распознавание недоступно");
       if(!Array.isArray(strokes)||!strokes.length||strokes.length>128)throw Error("Некорректная рукопись");
       let count=0;
@@ -157,7 +157,8 @@ export function serverInkProvider({alphabet,enabled,request}){
           return {x:p.x,y:p.y};
         });
       });
-      const reply=await request({language,strokes:ink});
+      const pre=typeof context.preContext==="string"?Array.from(context.preContext.replace(/[\r\n\t]/gu," ")).slice(-20).join(""):"";
+      const reply=await request({language,strokes:ink,...(pre&&alphabet!==0?{pre_context:pre}:{})});
       if(enabled()!==true||reply?.manual_only!==true||!Array.isArray(reply.candidates)||reply.candidates.length>3)throw Error("Некорректный ответ распознавателя");
       let last=-1;
       const labels=new Set();
@@ -213,13 +214,19 @@ export class HandwritingProviders {
     if(!provider?.ready())throw Error("Модель недоступна");
     this.#busy=true;
     try{
-      let verificationFailed=false;
-      const recognize=async(p,strokes,alphabet)=>{
-        const result=await p.recognize(strokes,alphabet);
+      let verificationFailed=false,lastRemoteStart=-Infinity;
+      const recognize=async(p,strokes,alphabet,context)=>{
+        if(p.manualOnly){
+          const wait=300-(performance.now()-lastRemoteStart);
+          if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+          if(!p.ready())throw Error("Серверное распознавание недоступно");
+          lastRemoteStart=performance.now();
+        }
+        const result=await p.recognize(strokes,alphabet,context);
         if(!Array.isArray(result))throw Error("Некорректный ответ модели");
         return result.filter(c=>typeof c.label==="string"&&c.label.length>0&&new TextEncoder().encode(c.label).length<=64&&!/[\t\r\n;]/u.test(c.label)&&Number.isFinite(c.score)).slice(0,3);
       };
-      return await operation(async(strokes,alphabet)=>{
+      return await operation(async(strokes,alphabet,context={})=>{
         let primary;
         const digitProvider=this.#providers.get("server-ink-0");
         if(automatic&&provider.manualOnly&&alphabet!==0&&digitProvider?.ready()&&digitEvidence){
@@ -230,10 +237,9 @@ export class HandwritingProviders {
               onVerification({status:"digit-agreement",id:digitProvider.id});
               return digits;
             }
-            await new Promise(resolve=>setTimeout(resolve,300));
           }
         }
-        primary=await recognize(provider,strokes,alphabet);
+        primary=await recognize(provider,strokes,alphabet,context);
         if(provider.manualOnly&&!automatic)return verificationRejected(primary);
         if(!verify&&!provider.manualOnly)return primary;
         if(verificationFailed)return verificationRejected(primary);
@@ -251,9 +257,8 @@ export class HandwritingProviders {
               const origin=strokes[0][0];
               const shifted=strokes.map(s=>s.map(p=>({x:(p.x-origin.x)*0.85+32,y:(p.y-origin.y)*0.85+32})));
               // The existing server transport enforces a global 250 ms admission interval.
-              await new Promise(resolve=>setTimeout(resolve,300));
               if(!provider.ready())return verificationRejected(primary);
-              const repeated=await recognize(provider,shifted,alphabet);
+              const repeated=await recognize(provider,shifted,alphabet,context);
               if(repeated[0]?.score===0&&primary[0].label.normalize("NFC")===repeated[0].label.normalize("NFC")){
                 onVerification({status:"stable-remote",id:provider.id});
                 return primary;

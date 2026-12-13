@@ -138,3 +138,6 @@ Manual geometry correction: use exact recognized line proposal rather than whole
 
 
 Digit-routing experiment: independent existing Rust glyph evidence must match the server digit top label exactly before bypassing the selected alphabet. No cross-model rank comparison. Original stroke order preserved within a segmented group. Android lab source versioned with writing-area context and bounded optional pre-context; Android build and physical acceptance not yet verified. CI pending. No claim of general automatic language identification or production readiness.
+
+
+Context transport: optional previous provisional group context limited to 20 Unicode code points within the same consented session, never sent to digit model. Per-operation remote request pacing covers successive lines and repeated inference. Android translates strokes into the writing area and omits synthetic timestamps when real timestamps are absent. Added Android compile gate; runtime accuracy remains unverified. Local preflight not executed in this environment; CI pending.

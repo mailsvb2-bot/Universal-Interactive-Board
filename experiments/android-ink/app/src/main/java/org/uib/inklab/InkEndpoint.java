@@ -40,16 +40,24 @@ final class InkEndpoint {
   JSONArray strokes=req.getJSONArray("strokes");
   if(strokes.length()<1||strokes.length()>128)throw new IllegalArgumentException("strokes");
   Ink.Builder ink=Ink.builder(); int count=0; long last=-1;
+  boolean allTimed=true;
   double minX=Double.POSITIVE_INFINITY,minY=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
   for(int i=0;i<strokes.length();i++){
    JSONArray points=strokes.getJSONArray(i); if(points.length()==0)throw new IllegalArgumentException("empty stroke");
-   Ink.Stroke.Builder stroke=Ink.Stroke.builder();
    for(int j=0;j<points.length();j++){
     JSONObject p=points.getJSONObject(j); double x=p.getDouble("x"), y=p.getDouble("y");
-    long t=p.optLong("t",last+20);
+    boolean timed=p.has("t"); allTimed&=timed;
+    long t=p.optLong("t",last+1);
     if(++count>8192||!Double.isFinite(x)||!Double.isFinite(y)||Math.abs(x)>1000000||Math.abs(y)>1000000||t<0||t<last||t>86400000)throw new IllegalArgumentException("point");
     minX=Math.min(minX,x); minY=Math.min(minY,y); maxX=Math.max(maxX,x); maxY=Math.max(maxY,y);
-    stroke.addPoint(Ink.Point.create((float)x,(float)y,t)); last=t;
+    last=t;
+   }
+  }
+  for(int i=0;i<strokes.length();i++){
+   JSONArray points=strokes.getJSONArray(i); Ink.Stroke.Builder stroke=Ink.Stroke.builder();
+   for(int j=0;j<points.length();j++){
+    JSONObject p=points.getJSONObject(j); float x=(float)(p.getDouble("x")-minX),y=(float)(p.getDouble("y")-minY);
+    stroke.addPoint(allTimed?Ink.Point.create(x,y,p.getLong("t")):Ink.Point.create(x,y));
    }
    ink.addStroke(stroke.build());
   }

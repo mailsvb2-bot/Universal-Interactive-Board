@@ -703,9 +703,9 @@ try{
   const handwritingProfile=new HandwritingProfile(profileStorage,(a,b)=>bridge.handwritingDistance(a,b));
   function refreshProfileCount(){el("handwriting-profile-count").textContent="Образцов: "+handwritingProfile.count();}
   refreshProfileCount();
-  async function handwritingCandidate(strokes,alphabet,recognize,scope){
+  async function handwritingCandidate(strokes,alphabet,recognize,scope,context={}){
     const feature=bridge.handwritingDescriptor(strokes);
-    let rankedCandidates=await recognize(strokes,alphabet);
+    let rankedCandidates=await recognize(strokes,alphabet,context);
     const verificationRejected=rankedCandidates.verificationRejected===true;
     if(feature&&el("handwriting-learn").checked&&!serverInkIds.includes(handwritingProviders.selected))rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
     return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope,verificationRejected};
@@ -751,7 +751,10 @@ try{
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
         const scope=lineProvider(providerId)?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
         if(handwriting!==source)throw Error("Распознавание отменено");
-        const result=await handwritingCandidate(group,alphabet,recognize,scope);candidates.push(...result.candidates);
+        // Context is limited to previous groups in this consented recognition session.
+        // These are provisional recognition results, not verified document text.
+        const preContext=outputs.length===0?source.groups.join("").split("\n").at(-1)??"":"";
+        const result=await handwritingCandidate(group,alphabet,recognize,scope,{preContext});candidates.push(...result.candidates);
         pieces.push({gap,result,indices,points});
       }
       // Only word-sized groups participate in contextual ranking; isolated
