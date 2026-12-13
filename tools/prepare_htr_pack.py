@@ -20,6 +20,13 @@ SOURCES = {
     "cyrillic": ("Kansallisarkisto/cyrillic-large-handwritten-onnx", "vision"),
     "trocr": ("Mievst/trocr-base-handwritten-ru-ONNX", "vision"),
 }
+# Exact revisions from successful model execution run 49083588001.
+REVISIONS = {
+    "onlinehtr": "8617596afc7e01f3052a28d4dd5e1583873089a8",
+    "trocr": "fcf1dd092bfb4f922a128bb0fa26a57c01c0db55",
+    "cyrillic": "ee69702c72c1a84b1d478f3b0ef494819ff9bc83",
+    "ppocr": "c2729b6518d68bf9746aaf5cea5c27e35c2b5cea",
+}
 LIMIT = 400 * 1024 * 1024
 
 
@@ -277,7 +284,23 @@ def prepare(model_id, revision, dest):
     started = time.monotonic()
 
     def download(name):
-        return pathlib.Path(hf.hf_hub_download(repo, name, revision=revision))
+        # Reuse an already cached immutable file without a remote HEAD request.
+        cached = hf.try_to_load_from_cache(repo, name, revision=revision)
+        if isinstance(cached, str) and pathlib.Path(cached).is_file():
+            return pathlib.Path(cached)
+        for attempt in range(4):
+            try:
+                return pathlib.Path(hf.hf_hub_download(repo, name, revision=revision))
+            except hf.errors.HfHubHTTPError as exc:
+                if exc.response is None or exc.response.status_code not in (429, 502, 503, 504) or attempt == 3:
+                    raise
+                delay = 30 * (2 ** attempt)
+                retry_after = exc.response.headers.get("Retry-After", "")
+                if retry_after.isdigit():
+                    delay = max(delay, min(300, int(retry_after)))
+                print(f"Hub temporarily unavailable for {model_id}/{name}; retry in {delay}s", flush=True)
+                time.sleep(delay)
+        raise RuntimeError("Unreachable download retry state")
 
     def put(role, source, name=None):
         target = dest / (name or source.name)
