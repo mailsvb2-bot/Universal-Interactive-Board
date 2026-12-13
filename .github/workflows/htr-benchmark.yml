@@ -42,7 +42,7 @@ jobs:
         env:
           MODEL: ${{ matrix.model }}
         run: python tools/htr_browser_smoke.py "$RUNNER_TEMP/model-pack" --corpus "$RUNNER_TEMP/corpus.jsonl" --exploratory --report "$RUNNER_TEMP/$MODEL.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: htr-report-${{ matrix.model }}
           path: ${{ runner.temp }}/${{ matrix.model }}.json
@@ -57,7 +57,7 @@ jobs:
           merge-multiple: true
           path: reports
       - run: python tools/compare_htr_reports.py --russian-only reports/ppocr.json reports/cyrillic.json reports/trocr.json | tee comparison.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: htr-comparison
           path: comparison.json
