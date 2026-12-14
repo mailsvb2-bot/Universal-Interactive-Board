@@ -141,3 +141,6 @@ Digit-routing experiment: independent existing Rust glyph evidence must match th
 
 
 Context transport: optional previous provisional group context limited to 20 Unicode code points within the same consented session, never sent to digit model. Per-operation remote request pacing covers successive lines and repeated inference. Android translates strokes into the writing area and omits synthetic timestamps when real timestamps are absent. Added Android compile gate; runtime accuracy remains unverified. Local preflight not executed in this environment; CI pending.
+
+
+Automatic ink scheduling: retain appended pending strokes while the current prefix is recognized, defer atomic commit until editing is idle rather than canceling inference, cap debounce at 3.5 seconds when input becomes idle, bounded local diagnostic export (no text or coordinates). Explicit experimental primary-only ML Kit policy uses rank-zero top candidate without a mandatory legacy recognizer or repeated inference; requested independent verification is not bypassed. No calibrated accuracy claim. Browser regression and physical acceptance remain required; full preflight not run locally.

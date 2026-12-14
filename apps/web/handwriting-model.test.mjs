@@ -292,3 +292,14 @@ test("remote ink rejects mixed scripts, malformed replies and invalid coordinate
  const ink=[[{x:1,y:2}]];await provider(2).recognize(ink,2,{preContext:"01234567890123456789012345"});await provider(0).recognize(ink,0,{preContext:"secret"});
  assert.equal(calls[0].pre_context,"67890123456789012345");assert.equal("pre_context" in calls[1],false);
  });
+
+ test("explicit primary ML Kit policy uses one request and cannot bypass requested independent verification",async()=>{
+ let calls=0,rank=0,enabled=true;const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async()=>{calls++;return {manual_only:true,candidates:[{label:"Дом",rank}]};}});
+ const models=new HandwritingProviders([remote],remote.id),ink=[[{x:10,y:20},{x:30,y:40}]];
+ const run=options=>models.run(r=>r(ink,2),{automatic:true,...options});
+ assert.equal((await run({allowPrimaryRemote:true})).verificationRejected,undefined);assert.equal(calls,1);
+ rank=1;assert.equal((await run({allowPrimaryRemote:true})).verificationRejected,true);
+ rank=0;assert.equal((await run({allowPrimaryRemote:true,verify:true})).verificationRejected,true);
+ assert.equal((await run({})).verificationRejected,true);
+ enabled=false;await assert.rejects(run({allowPrimaryRemote:true}));
+ });

@@ -208,7 +208,7 @@ export class HandwritingProviders {
       available.find(p=>!p.manualOnly&&p.id===this.#selected)?.id??
       available.find(p=>p.id==="ppocr")?.id??available.find(p=>!p.manualOnly)?.id??(alphabet===0?"glyph":"sequence");
   }
-  async run(operation,{verify=false,automatic=false,allowStableRemote=false,digitEvidence=null,onVerification=()=>{}}={}){
+  async run(operation,{verify=false,automatic=false,allowStableRemote=false,allowPrimaryRemote=false,digitEvidence=null,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
@@ -229,7 +229,7 @@ export class HandwritingProviders {
       return await operation(async(strokes,alphabet,context={})=>{
         let primary;
         const digitProvider=this.#providers.get("server-ink-0");
-        if(automatic&&provider.manualOnly&&alphabet!==0&&digitProvider?.ready()&&digitEvidence){
+        if(automatic&&provider.manualOnly&&alphabet!==0&&digitProvider?.ready()&&digitEvidence&&!allowPrimaryRemote){
           const expected=await digitEvidence(strokes);
           if(typeof expected==="string"&&/^[0-9]+$/u.test(expected)){
             const digits=await recognize(digitProvider,strokes,0);
@@ -242,6 +242,10 @@ export class HandwritingProviders {
         primary=await recognize(provider,strokes,alphabet,context);
         if(provider.manualOnly&&!automatic)return verificationRejected(primary);
         if(!verify&&!provider.manualOnly)return primary;
+        if(provider.manualOnly&&automatic&&allowPrimaryRemote&&!verify){
+          if(provider.ready()&&primary[0]?.score===0){onVerification({status:"primary-remote",id:provider.id});return primary;}
+          onVerification({status:"primary-rejected",id:provider.id});return verificationRejected(primary);
+        }
         if(verificationFailed)return verificationRejected(primary);
         if(provider.alphabet!==alphabet||provider.scope!=="line"){
           onVerification({status:"unavailable"});return verificationRejected(primary);
