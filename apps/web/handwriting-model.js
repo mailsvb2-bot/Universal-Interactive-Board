@@ -148,6 +148,20 @@ export function mayReplaceVerifiedInk(evidence,label,required){
     evidence.verifiedLabel.normalize("NFC")===label.normalize("NFC");
 }
 
+// The score and margin must describe the actual candidate, not another
+// label promoted by contextual ranking. Scores are provider-local costs.
+export function acceptsAutomaticCandidate(provider,label,ranked,verification,verify){
+  const best=ranked[0],second=ranked[1];
+  if(!best||!label||label==="?"||!mayReplaceVerifiedInk(verification,label,verify))return false;
+  if(best.label!==label)return false;
+  if(best.personal)return true;
+  if(provider==="glyph"||(provider==="sequence"&&Array.from(label).length===1)){
+    return best.score<=1.25&&(!second||second.score-best.score>=.18);
+  }
+  if(provider==="mnist")return best.score<=.7&&(!second||second.score-best.score>=.35);
+  return true;
+}
+
 export class HandwritingProviders {
   #providers=new Map();
   #selected;
