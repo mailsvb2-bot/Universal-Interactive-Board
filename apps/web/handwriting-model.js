@@ -136,7 +136,16 @@ export function agreeCandidates(primary,secondary){
   const best=shared[0]?.c??primary[0];
   const ordered=[best,...primary,...secondary],seen=new Set();
   const ranked=ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
-  return key(primary[0].label)===key(secondary[0].label)?ranked:verificationRejected(ranked);
+  return key(primary[0].label)===key(secondary[0].label)?Object.assign(ranked,{verifiedLabel:primary[0].label}):verificationRejected(ranked);
+}
+
+// Authorization is bound to the exact primary output that was corroborated.
+// Context and personal preferences can rank suggestions, not extend this grant.
+export function mayReplaceVerifiedInk(evidence,label,required){
+  if(evidence.verificationRejected===true)return false;
+  if(!required)return true;
+  return typeof evidence.verifiedLabel==="string"&&typeof label==="string"&&
+    evidence.verifiedLabel.normalize("NFC")===label.normalize("NFC");
 }
 
 export class HandwritingProviders {
