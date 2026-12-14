@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
-import {drawPacket,exportPageSvg,exportDocumentPdf,layoutText} from "./renderer.js";
+import {drawPacket,exportPageSvg,exportDocumentPdf,layoutText,inkFontWeight} from "./renderer.js";
 import {encodeDocument,decodeDocument,encodeRecording,encodeLesson,voicePosition,decodeRecording,chapterPosition,editRecording,suggestRecordingCuts} from "./storage.js";
 const binary=await readFile(process.env.CARGO_TARGET_DIR ? process.env.CARGO_TARGET_DIR+"/wasm32-unknown-unknown/release/uib_web.wasm" : new URL("../../target/wasm32-unknown-unknown/release/uib_web.wasm",import.meta.url));
 async function board(){
@@ -531,6 +531,18 @@ test("ink geometry and color survive remote replay and document import",async()=
   const replay=new JournalPlayback(b,decodeDocument(encodeDocument([packet])));
   const replica=await replay.seek(1);
   assert.deepEqual(replica.textWinner(object).ink,ink);
+  const styled={...ink,penWidth:12.25};
+  const styledPacket=b.prepareText({...value,ink:styled});
+  const styledReplica=await board();
+  styledReplica.restore(styledPacket);
+  assert.deepEqual(styledReplica.textWinner(object).ink,styled);
+  const imported=await new JournalPlayback(b,decodeDocument(encodeDocument([styledPacket]))).seek(1);
+  assert.deepEqual(imported.textWinner(object).ink,styled);
+  for(const penWidth of [0,-1,101,NaN,Infinity])assert.throws(()=>b.prepareText({...value,ink:{...ink,penWidth}}));
+  assert.equal(inkFontWeight(undefined,100),400);
+  assert.equal(inkFontWeight(3,100),400);
+  assert.equal(inkFontWeight(12,100),700);
+  assert.equal(inkFontWeight(24,100),900);
   assert.throws(()=>b.prepareText({...value,ink:{...ink,width:-1}}));
   assert.throws(()=>b.prepareText({...value,ink:{...ink,rgba:0}}));
   assert.equal(b.handwritingDelay(0,0,false),1400);

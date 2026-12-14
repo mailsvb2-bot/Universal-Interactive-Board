@@ -136,7 +136,30 @@ export function agreeCandidates(primary,secondary){
   const best=shared[0]?.c??primary[0];
   const ordered=[best,...primary,...secondary],seen=new Set();
   const ranked=ordered.filter(c=>{const k=key(c.label);if(seen.has(k))return false;seen.add(k);return true;}).slice(0,3).map((c,i)=>({...c,score:i*.25}));
-  return key(primary[0].label)===key(secondary[0].label)?ranked:verificationRejected(ranked);
+  return key(primary[0].label)===key(secondary[0].label)?Object.assign(ranked,{verifiedLabel:primary[0].label}):verificationRejected(ranked);
+}
+
+// Authorization is bound to the exact primary output that was corroborated.
+// Context and personal preferences can rank suggestions, not extend this grant.
+export function mayReplaceVerifiedInk(evidence,label,required){
+  if(evidence.verificationRejected===true)return false;
+  if(!required)return true;
+  return typeof evidence.verifiedLabel==="string"&&typeof label==="string"&&
+    evidence.verifiedLabel.normalize("NFC")===label.normalize("NFC");
+}
+
+// The score and margin must describe the actual candidate, not another
+// label promoted by contextual ranking. Scores are provider-local costs.
+export function acceptsAutomaticCandidate(provider,label,ranked,verification,verify){
+  const best=ranked[0],second=ranked[1];
+  if(!best||!label||label==="?"||!mayReplaceVerifiedInk(verification,label,verify))return false;
+  if(best.label!==label)return false;
+  if(best.personal)return true;
+  if(provider==="glyph"||(provider==="sequence"&&Array.from(label).length===1)){
+    return best.score<=1.25&&(!second||second.score-best.score>=.18);
+  }
+  if(provider==="mnist")return best.score<=.7&&(!second||second.score-best.score>=.35);
+  return true;
 }
 
 export class HandwritingProviders {

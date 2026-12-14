@@ -18,7 +18,14 @@ export function layoutText(t,measure){
   }
   return rows.map((line,i)=>({line,x:t.x,y:t.y+i*t.size*1.35,direction:/^[\s\p{P}\p{N}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(line)?"rtl":"ltr"}));
 }
-export function fitInkText(ctx,text,points){
+// Typography is a projection of preserved physical pen diameter, not an
+// assertion that printed glyph outlines reproduce handwritten stroke widths.
+export function inkFontWeight(penWidth,size){
+  if(!Number.isFinite(penWidth)||!Number.isFinite(size)||size<=0)return 400;
+  const ratio=penWidth/size;
+  return ratio>=.16?900:ratio>=.08?700:400;
+}
+export function fitInkText(ctx,text,points,penWidth){
   if(!text.trim()||text.includes("\n")||!points.length||points.some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)))return null;
   let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
   for(const p of points){left=Math.min(left,p.x);top=Math.min(top,p.y);right=Math.max(right,p.x);bottom=Math.max(bottom,p.y);}
@@ -28,8 +35,13 @@ export function fitInkText(ctx,text,points){
     ctx.font="100px sans-serif";ctx.textBaseline="top";ctx.textAlign="left";ctx.direction="ltr";
     const m=ctx.measureText(text),height=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;
     if(!(height>0))return null;
-    const size=Math.max(8,Math.min(1600,(bottom-top)*100/height));
-    ctx.font=size+"px sans-serif";
+    const estimate=Math.max(8,Math.min(1600,(bottom-top)*100/height));
+    const weight=inkFontWeight(penWidth,estimate);
+    ctx.font=weight+" 100px sans-serif";
+    const weighted=ctx.measureText(text),weightedHeight=weighted.actualBoundingBoxAscent+weighted.actualBoundingBoxDescent;
+    if(!(weightedHeight>0))return null;
+    const size=Math.max(8,Math.min(1600,(bottom-top)*100/weightedHeight));
+    ctx.font=inkFontWeight(penWidth,size)+" "+size+"px sans-serif";
     const actual=ctx.measureText(text),width=right-left;
     if(!(actual.actualBoundingBoxLeft+actual.actualBoundingBoxRight>0))return null;
     return {size,x:width?left:left-(actual.actualBoundingBoxRight-actual.actualBoundingBoxLeft)/2,
@@ -37,7 +49,7 @@ export function fitInkText(ctx,text,points){
   }finally{ctx.restore();}
 }
 function textRows(ctx,t){
-  ctx.font=t.size+"px sans-serif";
+  ctx.font=inkFontWeight(t.ink?.penWidth,t.size)+" "+t.size+"px sans-serif";
   ctx.textAlign="left";ctx.textBaseline="top";
   return layoutText(t,line=>ctx.measureText(line).width).map(row=>{
     ctx.direction=row.direction;
@@ -184,7 +196,7 @@ export function exportPageSvg(bridge){
     const t=decodeText(packet),ctx=document.createElement("canvas").getContext("2d");
     for(const row of textRows(ctx,t)){
       const transform='translate('+number(row.x)+' '+number(row.y)+') scale('+row.stretch+' 1)';
-      add('<text transform="'+transform+'" y="'+number(t.size*.9)+'" font-size="'+number(t.size)+'" font-family="sans-serif" fill="'+textColor(t)+'" direction="'+row.direction+'" unicode-bidi="embed" text-anchor="'+(row.direction==="rtl"?"end":"start")+'" xml:space="preserve">'+escape(row.line)+'</text>');
+      add('<text transform="'+transform+'" y="'+number(t.size*.9)+'" font-size="'+number(t.size)+'" font-family="sans-serif" font-weight="'+inkFontWeight(t.ink?.penWidth,t.size)+'" fill="'+textColor(t)+'" direction="'+row.direction+'" unicode-bidi="embed" text-anchor="'+(row.direction==="rtl"?"end":"start")+'" xml:space="preserve">'+escape(row.line)+'</text>');
     }
   }
   return '<svg xmlns="http://www.w3.org/2000/svg" width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'" viewBox="0 0 '+PAGE_WIDTH+' '+PAGE_HEIGHT+'"><defs><clipPath id="page"><rect width="'+PAGE_WIDTH+'" height="'+PAGE_HEIGHT+'"/></clipPath></defs><rect width="100%" height="100%" fill="white"/><g clip-path="url(#page)">'+elements.join("")+'</g></svg>';
