@@ -140,6 +140,104 @@ impl Board {
         Ok(outcome)
     }
 
+    /// Validate the complete ink replacement before modifying either register.
+    /// This is a document primitive; persistence and transport must preserve
+    /// the same transaction boundary.
+    pub fn validate_ink_replacement(
+        &self,
+        texts: &[text::TextEdit],
+        hides: &[edit::Edit],
+    ) -> Result<Outcome, ApplyError> {
+        if texts.is_empty() || hides.is_empty() || texts.len() > 128 || hides.len() > 512 {
+            return Err(ApplyError::InvalidStroke);
+        }
+        let page = texts[0].page;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut objects = std::collections::BTreeSet::new();
+        let mut targets = std::collections::BTreeSet::new();
+        let mut fresh_texts = 0;
+        let mut fresh_hides = 0;
+        for text in texts {
+            if !text.visible || text.page != page || !objects.insert(text.object) {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if !ids.insert(text.id) {
+                return Err(ApplyError::ConflictingId);
+            }
+            if self.validate_text(text)? == Outcome::Applied {
+                fresh_texts += 1;
+            }
+        }
+        for &hide in hides {
+            if hide.mask != edit::VISIBILITY || hide.visible || !targets.insert(hide.target) {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if !ids.insert(hide.id) {
+                return Err(ApplyError::ConflictingId);
+            }
+            if self.stroke(hide.target).is_none() || self.stroke_page(hide.target) != page {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if self.validate_edit(hide)? == Outcome::Applied {
+                fresh_hides += 1;
+            }
+        }
+        if fresh_texts == 0 && fresh_hides == 0 {
+            return Ok(Outcome::Duplicate);
+        }
+        // A partial duplicate is not an atomic retry.
+        if fresh_texts != texts.len() || fresh_hides != hides.len() {
+            return Err(ApplyError::ConflictingId);
+        }
+        if fresh_texts > self.remaining_text_capacity()
+            || self.edits.len() + fresh_hides > 100_000
+        {
+            return Err(ApplyError::Capacity);
+        }
+        for text in texts {
+            if self.text_winner(text.object).is_some() {
+                return Err(ApplyError::ConflictingId);
+            }
+        }
+        for hide in hides {
+            if self.winner(hide.target).is_some_and(|op| !op.visible)
+                || self
+                    .field_versions
+                    .get(&hide.target)
+                    .is_some_and(|versions| versions[0] >= hide.order())
+            {
+                return Err(ApplyError::ConflictingId);
+            }
+        }
+        Ok(Outcome::Applied)
+    }
+
+    pub fn apply_ink_replacement(
+        &mut self,
+        texts: &[text::TextEdit],
+        hides: &[edit::Edit],
+    ) -> Result<Outcome, ApplyError> {
+        let outcome = self.validate_ink_replacement(texts, hides)?;
+        if outcome == Outcome::Duplicate {
+            return Ok(outcome);
+        }
+        // Preflight covers aggregate capacity and cross-register IDs. No
+        // fallible validation remains between the two register updates.
+        for text in texts {
+            self.text_winners.insert(text.object, text.id);
+            self.max_clock = self.max_clock.max(text.clock);
+            self.text_operations.insert(text.id, text.clone());
+        }
+        let mut dirty = BTreeMap::new();
+        for &hide in hides {
+            self.apply_validated_edit(hide, &mut dirty, true);
+        }
+        for (target, old_layer) in dirty {
+            self.refresh_edit(target, old_layer);
+        }
+        Ok(Outcome::Applied)
+    }
+
     pub fn pages(&self) -> &pages::Pages {
         &self.pages
     }
