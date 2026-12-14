@@ -189,8 +189,7 @@ impl Board {
         if fresh_texts != texts.len() || fresh_hides != hides.len() {
             return Err(ApplyError::ConflictingId);
         }
-        if fresh_texts > self.remaining_text_capacity()
-            || self.edits.len() + fresh_hides > 100_000
+        if fresh_texts > self.remaining_text_capacity() || self.edits.len() + fresh_hides > 100_000
         {
             return Err(ApplyError::Capacity);
         }

@@ -111,7 +111,11 @@ impl State {
                     seen.remove(&stroke.id);
                     true
                 }
-                Message::Text { .. } | Message::Page { .. } | Message::Edit { .. } => true,
+                Message::InkReplacement { .. }
+                | Message::Text { .. }
+                | Message::InkReplacement { .. }
+                | Message::Page { .. }
+                | Message::Edit { .. } => true,
                 _ => false,
             };
             if !deliver {
@@ -126,6 +130,7 @@ impl State {
                     | Message::Edit { .. }
                     | Message::Page { .. }
                     | Message::Text { .. }
+                    | Message::InkReplacement { .. }
                     | Message::PageStroke { .. }
             );
             match sender.try_send(if durable { Vec::new() } else { packet.to_vec() }) {
@@ -466,6 +471,7 @@ impl Gateway {
                                 | Message::Edit { .. }
                                 | Message::Page { .. }
                                 | Message::Text { .. }
+                                | Message::InkReplacement { .. }
                                 | Message::PageStroke { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }
