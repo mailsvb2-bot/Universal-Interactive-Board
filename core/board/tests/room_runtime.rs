@@ -117,3 +117,42 @@ fn runtime_stream_preview_commit_revoke_and_expiry() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn unacknowledged_text_can_be_retried() {
+    let path = std::env::temp_dir().join(format!("uib-text-retry-{}", std::process::id()));
+    let journal = JournaledBoard::open(&path).unwrap();
+    let mut room = RoomRuntime::new(1, journal).unwrap();
+    let editor = room.approve(7, Role::Editor, 1, 100).unwrap();
+    let viewer = room.approve(9, Role::Viewer, 1, 100).unwrap();
+    let packet = Message::Text {
+        room: 1,
+        edit: uib_board::text::TextEdit {
+            ink: None,
+            id: 8,
+            object: 10,
+            page: 1,
+            clock: 1,
+            visible: true,
+            origin: Point { x: 2., y: 3. },
+            size: 24.,
+            text: "Мир".into(),
+        },
+    }
+    .encode()
+    .unwrap();
+    room.receive(editor, &packet, 2).unwrap();
+    assert_eq!(room.replay_next(viewer, 3).unwrap(), vec![packet.clone()]);
+    assert_eq!(room.retry_pending(viewer, 4).unwrap(), vec![packet]);
+    let ack = Message::DurableAck {
+        room: 1,
+        stroke_id: 8,
+    }
+    .encode()
+    .unwrap();
+    room.receive(viewer, &ack, 5).unwrap();
+    assert!(room.retry_pending(viewer, 6).unwrap().is_empty());
+    assert!(room.peer_caught_up(viewer, 7).unwrap());
+    drop(room);
+    fs::remove_file(path).unwrap();
+}

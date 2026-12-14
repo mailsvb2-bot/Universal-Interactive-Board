@@ -367,7 +367,9 @@ impl RoomRuntime {
         let mut bytes = 0;
         let mut packets = Vec::new();
         for id in ids {
-            let size = if self.journal.board().pages().operation(id).is_some() {
+            let size = if self.journal.board().text_operation(id).is_some() {
+                18 + crate::text::RECORD_SIZE
+            } else if self.journal.board().pages().operation(id).is_some() {
                 275
             } else if self.journal.board().edit(id).is_some() {
                 132

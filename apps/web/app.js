@@ -575,7 +575,7 @@ try{
       }else{
         next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
       }
-      const merged=mergeHistory(next);await persistBatch(db,[...hidden,...packets],merged);if(hidden.length)bridge.confirmEraser();for(const packet of packets)bridge.restore(packet);for(const p of [...hidden,...packets])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+      const merged=mergeHistory(next);await persistBatch(db,[...packets,...hidden],merged);if(hidden.length)bridge.confirmEraser();for(const packet of packets)bridge.restore(packet);for(const p of [...packets,...hidden])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
     }catch(error){bridge.cancelEraser();report("Текст: "+error.message);return false;}
     finally{saving=false;notifyWrites();updateEditControls();}
   }
@@ -1580,9 +1580,9 @@ try{
         {target:newTarget,before:initial,after:{...initial,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],group,page:currentPage}
       ];
       const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]},merged=mergeHistory(nextHistory);
-      await persistBatch(db,[hidden,replacement],merged);
+      await persistBatch(db,[replacement,hidden],merged);
       bridge.confirmEdit();bridge.restore(replacement);acceptHistory(nextHistory,merged);
-      recordPacket(hidden);recordPacket(replacement);
+      recordPacket(replacement);recordPacket(hidden);
       return true;
     }catch(error){bridge.abortEdit();report("Исходный штрих сохранён; преобразование: "+error.message);return false;}
   }

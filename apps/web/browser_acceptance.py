@@ -201,7 +201,10 @@ def run():
                         # Independent spatial groups must not collapse into one text object.
                         smart.locator("#handwriting-learn").check()
                         smart.locator("#color").fill("#bc1234")
+                        smart.locator(".advanced > summary").click()
                         smart.locator("#width").fill("12")
+                        expect(smart.locator("#width")).to_have_value("12")
+                        smart.locator(".advanced > summary").click()
                         expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
                         smart.locator("#handwriting-model").select_option("glyph")
                         box=smart.locator("#board").bounding_box()
@@ -619,7 +622,10 @@ def run():
                         phone.locator(".handwriting-tools > summary").click()
                         phone.locator("#handwriting-model").select_option("glyph")
                         phone.locator("#color").fill("#bc1234")
+                        phone.locator(".advanced > summary").click()
                         phone.locator("#width").fill("12")
+                        expect(phone.locator("#width")).to_have_value("12")
+                        phone.locator(".advanced > summary").click()
                         phone.locator("#mobile-menu-close").click()
                         box=phone.locator("#board").bounding_box()
                         unit=min(box["width"],box["height"])*.012
