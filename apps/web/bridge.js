@@ -4,7 +4,8 @@ export function decodeText(packet){
   if(v.byteLength!==8337||v.getUint8(0)!==1||v.getUint8(1)!==10)throw new Error("Text packet");
   const len=v.getUint32(99,true);
   if(len>8192)throw new Error("Text length");
-  const ink=v.getUint8(8295)===1?{rgba:v.getUint32(8296),width:v.getFloat64(8300,true)}:null;
+  const style=v.getUint8(8295);
+  const ink=style===1||style===2?{rgba:v.getUint32(8296),width:v.getFloat64(8300,true),...(style===2?{penWidth:v.getFloat64(8308,true)}:{})}:null;
   return {ink,operation:packet.slice(18,34),object:packet.slice(34,50),page:packet.slice(50,66),visible:v.getUint8(74)===1,x:v.getFloat64(75,true),y:v.getFloat64(83,true),size:v.getFloat64(91,true),text:new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(packet,103,len))};
 }
 export class BoardBridge {
@@ -170,7 +171,8 @@ export class BoardBridge {
     v.setBigUint64(66,1n,true);bytes[74]=value.visible?1:0;
     v.setFloat64(75,value.x,true);v.setFloat64(83,value.y,true);v.setFloat64(91,value.size,true);v.setUint32(99,text.length,true);bytes.set(text,103);
     if(value.ink){
-      bytes[8295]=1;v.setUint32(8296,value.ink.rgba);v.setFloat64(8300,value.ink.width,true);
+      bytes[8295]=value.ink.penWidth===undefined?1:2;v.setUint32(8296,value.ink.rgba);v.setFloat64(8300,value.ink.width,true);
+      if(bytes[8295]===2)v.setFloat64(8308,value.ink.penWidth,true);
     }
     this.write(packet);return this.read(this.w.prepare_text());
   }

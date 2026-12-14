@@ -50,6 +50,7 @@ fn large_ink_text_preserves_size_in_wire_format() {
         ink: Some(uib_board::text::InkStyle {
             rgba: [212, 0, 3, 255],
             width: 191.5,
+            pen_width: None,
         }),
         id: 1,
         object: 2,
@@ -67,4 +68,35 @@ fn large_ink_text_preserves_size_in_wire_format() {
     assert!(Message::decode(&packet).is_err());
     packet[8295] = 2;
     assert!(Message::decode(&packet).is_err());
+}
+
+#[test]
+fn pen_width_roundtrip_and_validation() {
+    let edit = TextEdit {
+        ink: Some(uib_board::text::InkStyle {
+            rgba: [12, 34, 56, 255],
+            width: 191.5,
+            pen_width: Some(12.25),
+        }),
+        id: 11,
+        object: 12,
+        page: 1,
+        clock: 1,
+        visible: true,
+        origin: Point { x: 100., y: 200. },
+        size: 80.,
+        text: "Мир".into(),
+    };
+    let message = Message::Text { room: 1, edit };
+    let packet = message.encode().unwrap();
+    assert_eq!(packet[8295], 2);
+    assert_eq!(Message::decode(&packet).unwrap(), message);
+    for invalid in [0., -1., 101., f64::NAN, f64::INFINITY] {
+        let mut malformed = packet.clone();
+        malformed[8308..8316].copy_from_slice(&invalid.to_le_bytes());
+        assert!(Message::decode(&malformed).is_err());
+    }
+    let mut malformed = packet.clone();
+    malformed[8316] = 1;
+    assert!(Message::decode(&malformed).is_err());
 }

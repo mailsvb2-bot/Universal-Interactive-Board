@@ -9,6 +9,8 @@ pub const MAX_TEXT_OPERATIONS: usize = 4096;
 pub struct InkStyle {
     pub rgba: [u8; 4],
     pub width: f64,
+    /// Original projected pen diameter, in canonical page units.
+    pub pen_width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +41,7 @@ impl TextEdit {
                 s.rgba[3] != 0
                     && (0. ..=2e6).contains(&s.width)
                     && !s.width.is_sign_negative()
+                    && s.pen_width.is_none_or(|w| (0.1..=100.0).contains(&w))
                     && (s.width == 0. || !self.text.contains('\n'))
             })
             && self.text.len() <= MAX_TEXT_BYTES
@@ -70,9 +73,12 @@ pub(crate) fn encode(edit: &TextEdit) -> Result<Vec<u8>, CodecError> {
     b[81..85].copy_from_slice(&(edit.text.len() as u32).to_le_bytes());
     b[85..85 + edit.text.len()].copy_from_slice(edit.text.as_bytes());
     if let Some(style) = &edit.ink {
-        b[STYLE] = 1;
+        b[STYLE] = if style.pen_width.is_some() { 2 } else { 1 };
         b[STYLE + 1..STYLE + 5].copy_from_slice(&style.rgba);
         b[STYLE + 5..STYLE + 13].copy_from_slice(&style.width.to_le_bytes());
+        if let Some(width) = style.pen_width {
+            b[STYLE + 13..STYLE + 21].copy_from_slice(&width.to_le_bytes());
+        }
     }
     Ok(b)
 }
@@ -90,6 +96,14 @@ pub(crate) fn decode(b: &[u8]) -> Result<TextEdit, CodecError> {
         1 if b[STYLE + 13..].iter().all(|v| *v == 0) => Some(InkStyle {
             rgba: b[STYLE + 1..STYLE + 5].try_into().unwrap(),
             width: f64::from_le_bytes(b[STYLE + 5..STYLE + 13].try_into().unwrap()),
+            pen_width: None,
+        }),
+        2 if b[STYLE + 21..].iter().all(|v| *v == 0) => Some(InkStyle {
+            rgba: b[STYLE + 1..STYLE + 5].try_into().unwrap(),
+            width: f64::from_le_bytes(b[STYLE + 5..STYLE + 13].try_into().unwrap()),
+            pen_width: Some(f64::from_le_bytes(
+                b[STYLE + 13..STYLE + 21].try_into().unwrap(),
+            )),
         }),
         _ => return Err(CodecError::InvalidRecord),
     };

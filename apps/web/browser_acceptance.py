@@ -201,6 +201,7 @@ def run():
                         # Independent spatial groups must not collapse into one text object.
                         smart.locator("#handwriting-learn").check()
                         smart.locator("#color").fill("#bc1234")
+                        smart.locator("#width").fill("12")
                         expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
                         smart.locator("#handwriting-model").select_option("glyph")
                         box=smart.locator("#board").bounding_box()
@@ -211,8 +212,9 @@ def run():
                         count_local(smart,16)
                         styled=[p for p in journal(smart) if p[1]==10 and p[8296:8300]==[188,18,52,255]]
                         assert len(styled)==2
+                        assert all(p[8295]==2 and int.from_bytes(bytes(p[8308:8316]),"little")!=0 for p in styled)
                         metrics=smart.evaluate("""async packets=>{
-                          const {drawText,exportPageSvg}=await import("./renderer.js");
+                          const {drawText,exportPageSvg,inkFontWeight}=await import("./renderer.js");
                           const {decodeText}=await import("./bridge.js");
                           const buffers=packets.map(bytes=>new Uint8Array(bytes).buffer);
                           const svg=exportPageSvg({displayPackets:()=>[],textPackets:()=>buffers});
@@ -228,6 +230,7 @@ def run():
                               const x=(i>>2)%1600;left=Math.min(left,x);right=Math.max(right,x);
                             }
                             const t=decodeText(packet);
+                            if(t.ink.penWidth!==12||!svg.includes('font-weight="'+inkFontWeight(t.ink.penWidth,t.size)+'"'))throw Error("Pen style lost");
                             return [t.ink.width,right-left+1,left-t.x];
                           });
                         }""",styled)
@@ -616,6 +619,7 @@ def run():
                         phone.locator(".handwriting-tools > summary").click()
                         phone.locator("#handwriting-model").select_option("glyph")
                         phone.locator("#color").fill("#bc1234")
+                        phone.locator("#width").fill("12")
                         phone.locator("#mobile-menu-close").click()
                         box=phone.locator("#board").bounding_box()
                         unit=min(box["width"],box["height"])*.012
@@ -636,6 +640,8 @@ def run():
                         assert n==before_smart+3, "duplicate recognition or missing hide/text operation"
                         styled=[p for p in journal(pc) if p[1]==10 and p[8296:8300]==[188,18,52,255]]
                         assert len(styled)==1 and bytes(styled[0][103:104])==b"1", styled
+                        assert styled[0][8295]==2
+                        assert pc.evaluate("""async bytes=>{const {decodeText}=await import("./bridge.js");return decodeText(new Uint8Array(bytes).buffer).ink.penWidth;}""",styled[0])==12
                         pc.locator("#text-edit").click()
                         expect(pc.locator("#text-list option").filter(has_text="1")).to_have_count(1)
                         pc.locator("#text-list-close").click()

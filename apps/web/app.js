@@ -692,6 +692,7 @@ try{
       const packet=bridge.renderFragment(target,0,0,0);if(!packet||bridge.renderFragment(target,0,0,1))throw new Error("Штрих разделён или изменён; исходная рукопись сохранена");
       const v=new DataView(packet),n=v.getUint32(46,true),points=[];
       ink[index].rgba=v.getUint32(34);
+      ink[index].penWidth=v.getFloat64(38,true);
       if(packet.byteLength!==50+n*16)throw new Error("Некорректный штрих");
       for(let i=0;i<n;i++)points.push({x:v.getFloat64(50+i*16,true),y:v.getFloat64(58+i*16,true)});
       strokes.push(points);
@@ -739,9 +740,9 @@ try{
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
         }
         const sample={feature:p.result.feature,label,alphabet,scope:p.result.scope};
-        const rgba=ink[p.indices[0]].rgba;
-        if(accepted&&p.indices.every(i=>ink[i].rgba===rgba)){
-          replacements.push({label,indices:p.indices,points:p.points,rgba,sample});
+        const {rgba,penWidth}=ink[p.indices[0]];
+        if(accepted&&p.indices.every(i=>ink[i].rgba===rgba&&ink[i].penWidth===penWidth)){
+          replacements.push({label,indices:p.indices,points:p.points,rgba,penWidth,sample});
         }
         features.push(sample);
         return p.gap+label;
@@ -800,10 +801,10 @@ try{
       view.setBigUint64(0,BigInt.asUintN(64,id),true);view.setBigUint64(8,id>>64n,true);
       const values=[],selected=[],samples=[];
       for(const proposal of (source.replacements??[]).slice(0,128)){
-        const geometry=fitInkText(renderer.ctx,proposal.label,proposal.points);
+        const geometry=fitInkText(renderer.ctx,proposal.label,proposal.points,proposal.penWidth);
         if(!geometry)continue;
         const {width,...position}=geometry;
-        values.push({object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,...position,ink:{rgba:proposal.rgba,width},text:proposal.label});
+        values.push({object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,...position,ink:{rgba:proposal.rgba,width,penWidth:proposal.penWidth},text:proposal.label});
         samples.push(proposal.sample);
         selected.push(...proposal.indices.map(i=>source.ink[i]));
       }
@@ -898,6 +899,13 @@ try{
     if(textDraft.operation&&keyText(current?.operation)!==keyText(textDraft.operation)){report("Текст изменён другим участником; откройте его заново");el("text-dialog").close();return;}
     const value={...textDraft,text:el("text-content").value.replace(/\r\n?/g,"\n"),size:Number(el("text-size").value),x:Number(el("text-x").value),y:Number(el("text-y").value)};
     if(value.ink&&(value.text.includes("\n")||value.size!==textDraft.size))value.ink={...value.ink,width:0};
+    if(handwritingSource&&el("handwriting-replace").checked){
+      const first=handwritingSource.ink[0];
+      if(!first||!handwritingSource.ink.every(s=>s.rgba===first.rgba&&s.penWidth===first.penWidth)){
+        report("Разные цвет или толщина штрихов · сохраните текст без замены рукописи");return;
+      }
+      value.ink={rgba:first.rgba,width:0,penWidth:first.penWidth};
+    }
     const sample=handwritingProfile.sample(keyText(textDraft.operation));
     if(await commitText(value,null,el("handwriting-replace").checked?handwritingSource:null)){
       if((handwritingSource||sample)&&el("handwriting-learn").checked){
