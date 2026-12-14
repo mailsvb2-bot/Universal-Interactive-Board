@@ -35,6 +35,30 @@ jobs:
       - run: python tools/preflight.py browser-setup
       - run: python tools/preflight.py browser
         timeout-minutes: 8
+      # Publish the exact tested checkout, never a floating branch build.
+      - name: Package Linux candidate
+        run: |
+          set -eu
+          cargo build --locked --release -p uib-browser-host
+          mkdir -p dist/candidate/bin
+          cp target/release/uib-browser-host dist/candidate/bin/
+          cp -a dist/web dist/candidate/web
+          git rev-parse HEAD > dist/candidate/REVISION
+          (
+            cd dist/candidate
+            find bin web REVISION -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          tar -C dist/candidate -czf dist/uib-linux-x86_64.tar.gz .
+          (cd dist && sha256sum uib-linux-x86_64.tar.gz > uib-linux-x86_64.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uib-linux-x86_64-${{ github.sha }}
+          path: |
+            dist/uib-linux-x86_64.tar.gz
+            dist/uib-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -228,3 +228,78 @@ test("pending correction evidence survives reload and is consumed or cleared",()
   assert.equal(profile.pending().size,0);
   assert.equal(profile.count(),0);
 });
+
+import {serverInkProvider} from "./handwriting-model.js";
+test("remote ink is opt-in and manual only even with verification",async()=>{
+  let enabled=false,calls=0;
+  const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async body=>{
+    calls++;assert.equal(body.language,"ru");assert.deepEqual(body.strokes,[[{x:1,y:2}]]);
+    return {manual_only:true,candidates:[{label:"Дом",rank:0}]};
+  }});
+  const local={id:"glyph",ready:()=>true,recognize:()=>[]};
+  const models=new HandwritingProviders([local,remote],"glyph");
+  assert.throws(()=>models.select(remote.id));assert.equal(calls,0);
+  enabled=true;assert.equal(models.smartModel(2),"sequence");
+  models.select(remote.id);
+  const result=await models.run(r=>r([[{x:1,y:2}]],2),{verify:true});
+  assert.equal(result[0].label,"Дом");assert.equal(result.verificationRejected,true);
+  enabled=false;await assert.rejects(models.run(r=>r([[{x:1,y:2}]],2)));assert.equal(calls,1);
+});
+test("remote ink rejects mixed scripts, malformed replies and invalid coordinates",async()=>{
+  let reply={manual_only:true,candidates:[{label:"Koт",rank:0}]};
+  const remote=serverInkProvider({alphabet:2,enabled:()=>true,request:async()=>reply});
+  const ink=[[{x:0,y:1}]];
+  await assert.rejects(remote.recognize(ink,2));
+  reply={manual_only:false,candidates:[]};await assert.rejects(remote.recognize(ink,2));
+  await assert.rejects(remote.recognize([[{x:NaN,y:1}]],2));
+  await assert.rejects(remote.recognize(ink,1));
+  reply={manual_only:true,candidates:[]};assert.deepEqual(await remote.recognize(ink,2),[]);
+});
+
+ test("consented remote automatic recognition requires independent agreement",async()=>{
+ let enabled=true,label="Дом";const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async()=>({manual_only:true,candidates:[{label:"Дом",rank:0}]})});
+ const verifier={id:"ppocr",alphabet:2,scope:"line",ready:()=>true,recognize:()=>[{label,score:0}]};
+ const models=new HandwritingProviders([remote,verifier],"ppocr");
+ assert.equal(models.smartModel(2), "ppocr");assert.equal(models.smartModel(2,{remote:true}),remote.id);models.select(remote.id);
+ const run=()=>models.run(r=>r([[{x:1,y:2}]],2),{automatic:true});
+ assert.equal((await run()).verificationRejected,undefined);label="Лом";assert.equal((await run()).verificationRejected,true);
+ enabled=false;await assert.rejects(run());
+ });
+
+ test("experimental remote-only replacement is opt-in and fails closed on instability",async()=>{
+ let calls=0,stable=true,enabled=true;
+ const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async()=>({manual_only:true,candidates:[{label:++calls%2===1||stable?"Дом":"Лом",rank:0}]})});
+ const models=new HandwritingProviders([remote],remote.id);
+ const run=options=>models.run(r=>r([[{x:10,y:20},{x:30,y:40}]],2),options);
+ assert.equal((await run({automatic:true})).verificationRejected,true);
+ calls=0;assert.equal((await run({automatic:true,allowStableRemote:true})).verificationRejected,undefined);assert.equal(calls,2);
+ calls=0;stable=false;assert.equal((await run({automatic:true,allowStableRemote:true})).verificationRejected,true);
+ calls=0;assert.equal((await run({automatic:true,allowStableRemote:true,verify:true})).verificationRejected,true);assert.equal(calls,1);
+ });
+
+ test("digit routing accepts only independent numeric agreement, without comparing language ranks",async()=>{
+ const calls=[];const provider=alphabet=>serverInkProvider({alphabet,enabled:()=>true,request:async body=>{calls.push(body.language);return {manual_only:true,candidates:[{label:alphabet===0?"123":"К",rank:0}]};}});
+ const models=new HandwritingProviders([provider(0),provider(2)],"server-ink-2");
+ const ink=[[{x:1,y:2}]];
+ const result=await models.run(r=>r(ink,2),{automatic:true,digitEvidence:()=> "123"});
+ assert.equal(result[0].label,"123");assert.equal(result.verificationRejected,undefined);assert.deepEqual(calls,["digits"]);
+ calls.length=0;const rejected=await models.run(r=>r(ink,2),{automatic:true,digitEvidence:()=> "124"});
+ assert.equal(rejected.verificationRejected,true);assert.deepEqual(calls,["digits","ru"]);
+ });
+
+ test("remote context is bounded and not sent to the numeric model",async()=>{
+ const calls=[];const provider=alphabet=>serverInkProvider({alphabet,enabled:()=>true,request:async body=>{calls.push(body);return {manual_only:true,candidates:[]};}});
+ const ink=[[{x:1,y:2}]];await provider(2).recognize(ink,2,{preContext:"01234567890123456789012345"});await provider(0).recognize(ink,0,{preContext:"secret"});
+ assert.equal(calls[0].pre_context,"67890123456789012345");assert.equal("pre_context" in calls[1],false);
+ });
+
+ test("explicit primary ML Kit policy uses one request and cannot bypass requested independent verification",async()=>{
+ let calls=0,rank=0,enabled=true;const remote=serverInkProvider({alphabet:2,enabled:()=>enabled,request:async()=>{calls++;return {manual_only:true,candidates:[{label:"Дом",rank}]};}});
+ const models=new HandwritingProviders([remote],remote.id),ink=[[{x:10,y:20},{x:30,y:40}]];
+ const run=options=>models.run(r=>r(ink,2),{automatic:true,...options});
+ assert.equal((await run({allowPrimaryRemote:true})).verificationRejected,undefined);assert.equal(calls,1);
+ rank=1;assert.equal((await run({allowPrimaryRemote:true})).verificationRejected,true);
+ rank=0;assert.equal((await run({allowPrimaryRemote:true,verify:true})).verificationRejected,true);
+ assert.equal((await run({})).verificationRejected,true);
+ enabled=false;await assert.rejects(run({allowPrimaryRemote:true}));
+ });

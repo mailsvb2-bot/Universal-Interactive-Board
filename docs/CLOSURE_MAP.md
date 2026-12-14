@@ -116,3 +116,31 @@ Decision (Canvas 2D retained). Use the existing Rust text codec with a versioned
 Smart writing uses the selected alphabet, installed compatible line models or built-in word/glyph recognition. Opt-in verification runs sequentially per line with a second installed model of the same alphabet. Failure retains primary and signals degraded operation. The adaptive idle window uses observed pauses, with fixed delay options retained. Opt-in correction samples are associated with up to 128 local operations in memory. Confirmed corrections persist in the existing local profile. No automatic weight downloads.
 
 Local pinned native suite passed (26), WASM/Node passed (67), stand passed. System package setup in preflight all required root. Chromium installed separately and preflight browser passed with 27 identical durable operations. Browser cases cover independent 1 and 5, undo/redo, measured width and position within three pixels, SVG color and А corrected to Л across reload. WASM test covers МИР plus a separate И. Two-model routing tested with fixtures. Real paired model accuracy, timing on physical phones, device performance and cross-font fidelity remain open. CI required before promotion.
+
+### Experimental server ink provider (2026-12-12)
+P2, partial. Isolated Waydroid/Android experiment: ML Kit 19.0.0 downloaded en-US and ru; synthetic coordinate API tests recognized 5, CAT, Ш, Ж, Дом (2–35 ms recognition only), abstained on КОТ and ШУМ after script filtering. Invalid language and empty input rejected. No real handwriting accuracy or browser E2E evidence. This change adds the opt-in manual-only provider contract, not production transport; no network calls are added to the application. Remaining gates: licensing for server use, authenticated bounded transport, explicit consent, recovery, diagnostics, real device acceptance and CI. No automatic replacement based on rank.
+
+Candidate transport reuses authenticated editor WebSocket, explicitly consented per browser session, optional administrator Unix socket (disabled without configuration). No production socket bridge, licensing clearance or physical browser acceptance yet. CI must validate candidate.
+
+Isolated live host-to-Android Unix socket experiment: HOST_ANDROID_BRIDGE_OK, synthetic 5/CAT/Ж and two invalid requests; host round trips 4.80–10.91 ms for successful recognition. Socket is root-only and production UIB not connected. Added Rust framed transport and browser lifecycle regression tests; candidate CI not yet verified. No physical device or complete Rust-to-live-Android E2E claim.
+
+
+Manual existing-ink integration: use the current canonical display projection, deduplicate targets, cap at 128 strokes, and open the existing editable confirmation directly. Preserve the single-line geometry and uniform color when measurable. Server-ranked labels bypass the local lexical reranker; rank remains manual-only. Browser and real-device acceptance pending; no claim of automatic replacement.
+
+
+Opt-in smart mode selects the ready server provider for the selected alphabet. Automatic server results require independent local line-model top-label agreement; without it ink remains intact. Re-probe after authenticated reconnect, refresh model availability on reply. Input device remains the sole automatic writer; remote replay is not independently converted. Physical accuracy, automatic alphabet inference, and offline verifier availability remain open. CI pending.
+
+
+Experimental single-provider auto replacement: explicit session opt-in, only when independent verifier is unavailable and independent verification is not required by the user. Requires exact top-ranked label agreement after uniform scaling/translation; rank is not confidence and repeated inference is not independent validation. Transport errors or disagreement retain original ink. Uses existing durable replacement/undo path. Regression test added; CI and physical accuracy pending. No production rollout.
+
+
+Manual geometry correction: use exact recognized line proposal rather than whole-page ink bounds, default to reversible replacement only for a complete single-line result, prohibit destructive whole-sheet replacement of incomplete/multiline results, clear stale replacement controls when opening ordinary text. Fit font size to both source height and width. Smart button offers explicit remote-only consent if needed. CI and physical acceptance pending.
+
+
+Digit-routing experiment: independent existing Rust glyph evidence must match the server digit top label exactly before bypassing the selected alphabet. No cross-model rank comparison. Original stroke order preserved within a segmented group. Android lab source versioned with writing-area context and bounded optional pre-context; Android build and physical acceptance not yet verified. CI pending. No claim of general automatic language identification or production readiness.
+
+
+Context transport: optional previous provisional group context limited to 20 Unicode code points within the same consented session, never sent to digit model. Per-operation remote request pacing covers successive lines and repeated inference. Android translates strokes into the writing area and omits synthetic timestamps when real timestamps are absent. Added Android compile gate; runtime accuracy remains unverified. Local preflight not executed in this environment; CI pending.
+
+
+Automatic ink scheduling: retain appended pending strokes while the current prefix is recognized, defer atomic commit until editing is idle rather than canceling inference, cap debounce at 3.5 seconds when input becomes idle, bounded local diagnostic export (no text or coordinates). Explicit experimental primary-only ML Kit policy uses rank-zero top candidate without a mandatory legacy recognizer or repeated inference; requested independent verification is not bypassed. No calibrated accuracy claim. Browser regression and physical acceptance remain required; full preflight not run locally.

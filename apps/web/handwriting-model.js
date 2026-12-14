@@ -139,6 +139,40 @@ export function agreeCandidates(primary,secondary){
   return key(primary[0].label)===key(secondary[0].label)?ranked:verificationRejected(ranked);
 }
 
+// Explicitly enabled remote recognition adapter. Rank is not confidence.
+// Transport is supplied by the existing authenticated room connection.
+export function serverInkProvider({alphabet,enabled,request}){
+  const language=["digits","en-US","ru"][alphabet];
+  if(!language||typeof enabled!=="function"||typeof request!=="function")throw Error("Некорректный серверный поставщик");
+  return {id:"server-ink-"+alphabet,label:"Серверное распознавание · "+language,alphabet,scope:"line",manualOnly:true,
+    ready:()=>enabled()===true,
+    async recognize(strokes,a,context={}){
+      if(enabled()!==true||a!==alphabet)throw Error("Серверное распознавание недоступно");
+      if(!Array.isArray(strokes)||!strokes.length||strokes.length>128)throw Error("Некорректная рукопись");
+      let count=0;
+      const ink=strokes.map(s=>{
+        if(!Array.isArray(s)||!s.length)throw Error("Пустой штрих");
+        return s.map(p=>{
+          if(++count>8192||!Number.isFinite(p?.x)||!Number.isFinite(p?.y)||Math.abs(p.x)>1e6||Math.abs(p.y)>1e6)throw Error("Некорректная точка");
+          return {x:p.x,y:p.y};
+        });
+      });
+      const pre=typeof context.preContext==="string"?Array.from(context.preContext.replace(/[\r\n\t]/gu," ")).slice(-20).join(""):"";
+      const reply=await request({language,strokes:ink,...(pre&&alphabet!==0?{pre_context:pre}:{})});
+      if(enabled()!==true||reply?.manual_only!==true||!Array.isArray(reply.candidates)||reply.candidates.length>3)throw Error("Некорректный ответ распознавателя");
+      let last=-1;
+      const labels=new Set();
+      return reply.candidates.map(c=>{
+        const label=c?.label;
+        const script=alphabet===0?/^[0-9]+$/u:alphabet===1?/^[\p{Script=Latin}0-9 .,!?:-]+$/u:/^[\p{Script=Cyrillic}0-9 .,!?:-]+$/u;
+        if(typeof label!=="string"||!label.trim()||new TextEncoder().encode(label).length>64||!script.test(label)||labels.has(label)||!Number.isSafeInteger(c.rank)||c.rank<=last||c.rank>1000)throw Error("Некорректный вариант распознавания");
+        labels.add(label);last=c.rank;
+        return {label,score:c.rank};
+      });
+    }
+  };
+}
+
 export class HandwritingProviders {
   #providers=new Map();
   #selected;
@@ -168,33 +202,75 @@ export class HandwritingProviders {
     if(!available.length)throw Error("Нет доступных моделей");
     return this.select(available[(index+1)%available.length].id);
   }
-  smartModel(alphabet){
+  smartModel(alphabet,{remote=false}={}){
     const available=[...this.#providers.values()].filter(p=>p.alphabet===alphabet&&p.ready());
-    return available.find(p=>p.id===this.#selected)?.id??
-      available.find(p=>p.id==="ppocr")?.id??available[0]?.id??(alphabet===0?"glyph":"sequence");
+    return (remote?available.find(p=>p.manualOnly)?.id:undefined)??
+      available.find(p=>!p.manualOnly&&p.id===this.#selected)?.id??
+      available.find(p=>p.id==="ppocr")?.id??available.find(p=>!p.manualOnly)?.id??(alphabet===0?"glyph":"sequence");
   }
-  async run(operation,{verify=false,onVerification=()=>{}}={}){
+  async run(operation,{verify=false,automatic=false,allowStableRemote=false,allowPrimaryRemote=false,digitEvidence=null,onVerification=()=>{}}={}){
     if(this.#busy)throw Error("Распознавание выполняется");
     const provider=this.#providers.get(this.#selected);
     if(!provider?.ready())throw Error("Модель недоступна");
     this.#busy=true;
     try{
-      let verificationFailed=false;
-      const recognize=async(p,strokes,alphabet)=>{
-        const result=await p.recognize(strokes,alphabet);
+      let verificationFailed=false,lastRemoteStart=-Infinity;
+      const recognize=async(p,strokes,alphabet,context)=>{
+        if(p.manualOnly){
+          const wait=300-(performance.now()-lastRemoteStart);
+          if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+          if(!p.ready())throw Error("Серверное распознавание недоступно");
+          lastRemoteStart=performance.now();
+        }
+        const result=await p.recognize(strokes,alphabet,context);
         if(!Array.isArray(result))throw Error("Некорректный ответ модели");
         return result.filter(c=>typeof c.label==="string"&&c.label.length>0&&new TextEncoder().encode(c.label).length<=64&&!/[\t\r\n;]/u.test(c.label)&&Number.isFinite(c.score)).slice(0,3);
       };
-      return await operation(async(strokes,alphabet)=>{
-        const primary=await recognize(provider,strokes,alphabet);
-        if(!verify)return primary;
+      return await operation(async(strokes,alphabet,context={})=>{
+        let primary;
+        const digitProvider=this.#providers.get("server-ink-0");
+        if(automatic&&provider.manualOnly&&alphabet!==0&&digitProvider?.ready()&&digitEvidence&&!allowPrimaryRemote){
+          const expected=await digitEvidence(strokes);
+          if(typeof expected==="string"&&/^[0-9]+$/u.test(expected)){
+            const digits=await recognize(digitProvider,strokes,0);
+            if(digits[0]?.score===0&&digits[0].label===expected){
+              onVerification({status:"digit-agreement",id:digitProvider.id});
+              return digits;
+            }
+          }
+        }
+        primary=await recognize(provider,strokes,alphabet,context);
+        if(provider.manualOnly&&!automatic)return verificationRejected(primary);
+        if(!verify&&!provider.manualOnly)return primary;
+        if(provider.manualOnly&&automatic&&allowPrimaryRemote&&!verify){
+          if(provider.ready()&&primary[0]?.score===0){onVerification({status:"primary-remote",id:provider.id});return primary;}
+          onVerification({status:"primary-rejected",id:provider.id});return verificationRejected(primary);
+        }
         if(verificationFailed)return verificationRejected(primary);
         if(provider.alphabet!==alphabet||provider.scope!=="line"){
           onVerification({status:"unavailable"});return verificationRejected(primary);
         }
-        const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
-          [...this.#providers.values()].find(p=>p.id!==provider.id&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
-        if(!verifier){onVerification({status:"unavailable"});return verificationRejected(primary);}
+        const verifier=[...this.#providers.values()].find(p=>p.id!==provider.id&&!p.manualOnly&&p.scope==="line"&&p.alphabet===alphabet&&p.ready()&&p.id==="ppocr")??
+          [...this.#providers.values()].find(p=>p.id!==provider.id&&!p.manualOnly&&p.scope==="line"&&p.alphabet===alphabet&&p.ready());
+        if(!verifier){
+          // Explicit experimental policy, not independent verification or confidence.
+          // Preserve all ink on disagreement, missing candidates, or transport failure.
+          if(provider.manualOnly&&automatic&&allowStableRemote&&!verify&&primary[0]?.score===0){
+            onVerification({status:"stability-running",id:provider.id});
+            try{
+              const origin=strokes[0][0];
+              const shifted=strokes.map(s=>s.map(p=>({x:(p.x-origin.x)*0.85+32,y:(p.y-origin.y)*0.85+32})));
+              // The existing server transport enforces a global 250 ms admission interval.
+              if(!provider.ready())return verificationRejected(primary);
+              const repeated=await recognize(provider,shifted,alphabet,context);
+              if(repeated[0]?.score===0&&primary[0].label.normalize("NFC")===repeated[0].label.normalize("NFC")){
+                onVerification({status:"stable-remote",id:provider.id});
+                return primary;
+              }
+            }catch(error){onVerification({status:"failed",error:String(error)});}
+          }
+          onVerification({status:"unavailable"});return verificationRejected(primary);
+        }
         onVerification({id:verifier.id,status:"running"});
         try{
           const secondary=await recognize(verifier,strokes,alphabet);

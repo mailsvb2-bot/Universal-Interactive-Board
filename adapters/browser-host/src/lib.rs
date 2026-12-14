@@ -23,6 +23,8 @@ use uib_board::{
 };
 use uib_lan::pairing::Invitations;
 
+mod ink_provider;
+
 const MAX_PACKET: usize = 300_000;
 const INVITE_TTL: u64 = 120_000;
 const LEASE: u64 = 3_600_000;
@@ -506,6 +508,28 @@ impl Gateway {
                         };
                         ws.send(WsMessage::Text(
                             if ready { "ready" } else { "not-ready" }.into(),
+                        ))
+                        .map_err(Error::WebSocket)?;
+                    }
+                    WsMessage::Text(command) if command == "ink-status" => {
+                        let ready = grant.role == Role::Editor && ink_provider::available();
+                        ws.send(WsMessage::Text(
+                            if ready { "ink-ready" } else { "ink-disabled" }.into(),
+                        ))
+                        .map_err(Error::WebSocket)?;
+                    }
+                    WsMessage::Text(command) if command.starts_with("ink-request:") => {
+                        let reply = if grant.role == Role::Editor {
+                            ink_provider::recognize(&command["ink-request:".len()..])
+                        } else {
+                            None
+                        };
+                        ws.send(WsMessage::Text(
+                            format!(
+                                "ink-result:{}",
+                                reply.as_deref().unwrap_or(r#"{"error":"unavailable"}"#)
+                            )
+                            .into(),
                         ))
                         .map_err(Error::WebSocket)?;
                     }

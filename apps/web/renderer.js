@@ -28,9 +28,11 @@ export function fitInkText(ctx,text,points){
     ctx.font="100px sans-serif";ctx.textBaseline="top";ctx.textAlign="left";ctx.direction="ltr";
     const m=ctx.measureText(text),height=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;
     if(!(height>0))return null;
-    const size=Math.max(8,Math.min(1600,(bottom-top)*100/height));
+    const span=m.actualBoundingBoxLeft+m.actualBoundingBoxRight;
+    const width=right-left;
+    const size=Math.max(8,Math.min(1600,(bottom-top)*100/height,width>0&&span>0?width*100/span:1600));
     ctx.font=size+"px sans-serif";
-    const actual=ctx.measureText(text),width=right-left;
+    const actual=ctx.measureText(text);
     if(!(actual.actualBoundingBoxLeft+actual.actualBoundingBoxRight>0))return null;
     return {size,x:width?left:left-(actual.actualBoundingBoxRight-actual.actualBoundingBoxLeft)/2,
       y:top+actual.actualBoundingBoxAscent,width};

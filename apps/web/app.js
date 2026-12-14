@@ -1,4 +1,4 @@
-import {HandwritingProviders,HandwritingProfile} from "./handwriting-model.js";
+import {HandwritingProviders,HandwritingProfile,serverInkProvider} from "./handwriting-model.js";
 import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
@@ -111,7 +111,8 @@ try{
     endpoint:()=>location.protocol==="https:"?"wss://"+location.host+"/room"+(boardId?"/"+boardId:""):null,
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
-    onRole:()=>{remember();updateEditControls();},
+    onRole:()=>{remember();updateEditControls();if(serverInkConsent&&connection.editor)connection.probeInk();},
+    onInkReady:()=>{refreshHandwritingModels();if(smartWriting&&!handwriting&&!handwritingProviders.busy){selectSmartModel();el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent;}},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
@@ -582,7 +583,14 @@ try{
   const keyText=value=>value?Array.from(new Uint8Array(value)).join(","):"";
   let textDraft=null;
   let handwriting=null,handwritingSource=null;
-  let smartWriting=false,smartTimer=null,smartEpoch=0;
+  let smartWriting=false,smartTimer=null,smartEpoch=0,smartRunning=false;
+  const inkTrace=[];
+  function traceInk(stage,details={}){
+    inkTrace.push({stage,at:Math.round(performance.now()),...details});if(inkTrace.length>80)inkTrace.shift();
+  }
+  const inkDiagnostics=document.createElement("button");inkDiagnostics.type="button";inkDiagnostics.textContent="Диагностика письма";
+  inkDiagnostics.onclick=()=>{const blob=new Blob([JSON.stringify(inkTrace,null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),link=document.createElement("a");link.href=url;link.download="uib-ink-diagnostics.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  el("handwriting-start").parentElement.append(inkDiagnostics);
   const smartPreference="uib-smart-writing-v1";
   function rememberSmartWriting(enabled){try{sessionStorage.setItem(smartPreference,enabled?"1":"0");}catch{}}
   let modelInstalling=false;
@@ -593,18 +601,28 @@ try{
     const runtime=await import("./htr-runtime.js").catch(()=>{throw Error("Локальный runtime моделей не установлен");});
     return runtime;
   });
+  let serverInkConsent=false,allowStableRemote=false;
+  const serverInkEnabled=()=>serverInkConsent&&Boolean(boardId&&connection.paired&&connection.editor&&connection.inkReady);
+  const serverInkIds=["server-ink-0","server-ink-1","server-ink-2"];
+  const lineProvider=id=>Boolean(MODEL_SPECS[id]||serverInkIds.includes(id));
   const handwritingProviders=new HandwritingProviders([
+    ...[0,1,2].map(alphabet=>serverInkProvider({alphabet,enabled:serverInkEnabled,request:body=>connection.recognizeInk(body)})),
     {id:"glyph",label:"Символы · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeGlyph(s,a)},
     {id:"mnist",label:"Цифры · MNIST",alphabet:0,scope:"glyph",ready:()=>modelPacks.ready("mnist"),recognize:(s,a)=>a===0?modelPacks.recognizeDigit(s):[]},
     {id:"sequence",label:"Связные слова · Rust",ready:()=>true,recognize:(s,a)=>bridge.recognizeWord(s,a)},
     ...Object.entries(MODEL_SPECS).map(([id,spec])=>({id,label:spec.label,alphabet:spec.alphabet,scope:"line",ready:()=>modelPacks.ready(id),reason:"Локальный комплект не установлен",recognize:(s,a)=>modelPacks.recognize(id,s,a)}))
   ],"glyph");
+  function selectSmartModel(){
+    handwritingProviders.select(handwritingProviders.smartModel(Number(el("handwriting-alphabet").value),{remote:serverInkEnabled()}));
+    refreshHandwritingModels();
+  }
   function refreshHandwritingModels(){
     const list=handwritingProviders.list(),select=el("handwriting-model");
     select.replaceChildren(...list.map(p=>{const option=document.createElement("option");option.value=p.id;option.textContent=p.label+(p.ready?"":" · недоступна");option.disabled=!p.ready;return option;}));
     select.value=handwritingProviders.selected;
     el("handwriting-connected").checked=!["glyph","mnist"].includes(handwritingProviders.selected);
     const spec=MODEL_SPECS[handwritingProviders.selected];
+    if(serverInkIds.includes(handwritingProviders.selected))el("handwriting-alphabet").value=handwritingProviders.selected.at(-1);
     if(spec)el("handwriting-alphabet").value=String(spec.alphabet);
     if(handwritingProviders.selected==="mnist")el("handwriting-alphabet").value="0";
   }
@@ -630,6 +648,28 @@ try{
     finally{el("handwriting-pack").value="";modelInstalling=false;handwritingControls();}
   };
   el("handwriting-connected").onchange=()=>selectHandwritingModel(el("handwriting-connected").checked?"sequence":"glyph");
+  el("handwriting-model").addEventListener("focus",()=>{refreshHandwritingModels();});
+  const serverConsent=document.createElement("button");
+  serverConsent.type="button";serverConsent.textContent="Серверное распознавание: выключено";
+  serverConsent.onclick=()=>{
+    if(handwriting||handwritingProviders.busy)return;
+    if(serverInkConsent){serverInkConsent=false;allowStableRemote=false;remoteAuto.checked=false;if(serverInkIds.includes(handwritingProviders.selected))handwritingProviders.select("glyph");}
+    else if(boardId&&connection.paired&&connection.editor&&window.confirm("Передавать координаты рукописи на сервер доски для распознавания?")){
+      serverInkConsent=true;connection.probeInk();
+    }else return;
+    serverConsent.textContent=serverInkConsent?"Серверное распознавание: разрешено":"Серверное распознавание: выключено";
+    if(smartWriting)selectSmartModel();else refreshHandwritingModels();
+  };
+  el("handwriting-model").parentElement.after(serverConsent);
+  const remoteAuto=document.createElement("input"),remoteAutoLabel=document.createElement("label");
+  remoteAuto.type="checkbox";
+  remoteAutoLabel.append(remoteAuto,document.createTextNode(" Автозамена ML Kit без второй модели (экспериментально, возможны ошибки)"));
+  remoteAuto.onchange=()=>{
+    if(!remoteAuto.checked){allowStableRemote=false;return;}
+    allowStableRemote=serverInkConsent&&window.confirm("Разрешить экспериментальную обратимую замену по первому варианту ML Kit? Независимой проверки нет; ошибки возможны.");
+    remoteAuto.checked=allowStableRemote;
+  };
+  serverConsent.after(remoteAutoLabel);
   refreshHandwritingModels();
   // Exact projected fragment fingerprint detects segment erasures and transforms
   // between recognition and confirmation, without persisting another ink copy.
@@ -649,10 +689,13 @@ try{
   }
   function scheduleSmartWriting(){
     clearTimeout(smartTimer);
-    const epoch=++smartEpoch;
+    if(!handwriting?.automatic||!handwriting.pending.length)return;
+    const epoch=smartEpoch;
     const setting=el("handwriting-delay").value;
     const delay=setting==="auto"?(handwriting.delay??1400):Number(setting);
-    smartTimer=setTimeout(()=>void finishSmartWriting(epoch),delay);
+    const age=performance.now()-(handwriting.started??performance.now());
+    smartTimer=setTimeout(()=>void finishSmartWriting(epoch),Math.max(0,Math.min(delay,3500-age)));
+    traceInk("scheduled",{strokes:handwriting.pending.length});
   }
   function handwritingControls(){
     const busy=modelInstalling||handwritingProviders.busy||pageBusy()||editingBlocked();
@@ -670,11 +713,11 @@ try{
   const handwritingProfile=new HandwritingProfile(profileStorage,(a,b)=>bridge.handwritingDistance(a,b));
   function refreshProfileCount(){el("handwriting-profile-count").textContent="Образцов: "+handwritingProfile.count();}
   refreshProfileCount();
-  async function handwritingCandidate(strokes,alphabet,recognize,scope){
+  async function handwritingCandidate(strokes,alphabet,recognize,scope,context={}){
     const feature=bridge.handwritingDescriptor(strokes);
-    let rankedCandidates=await recognize(strokes,alphabet);
+    let rankedCandidates=await recognize(strokes,alphabet,context);
     const verificationRejected=rankedCandidates.verificationRejected===true;
-    if(feature&&el("handwriting-learn").checked)rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
+    if(feature&&el("handwriting-learn").checked&&!serverInkIds.includes(handwritingProviders.selected))rankedCandidates=handwritingProfile.suggest(feature,alphabet,scope,rankedCandidates);
     return {feature,candidates:rankedCandidates.map(c=>c.label),rankedCandidates,scope,verificationRejected};
   }
   el("handwriting-learn").onchange=()=>{if(!el("handwriting-learn").checked)try{handwritingProfile.clearPending();}catch{report("Не удалось удалить локальные образцы");}};
@@ -699,7 +742,7 @@ try{
     const alphabet=Number(el("handwriting-alphabet").value);
     const auto=el("handwriting-auto").checked;
     const segmented=auto?bridge.segmentHandwriting(strokes,providerId==="sequence"):[[strokes.map((_,i)=>i)]];
-    const lines=MODEL_SPECS[providerId]?segmented.map(line=>[line.flat()]):segmented;
+    const lines=lineProvider(providerId)?segmented.map(line=>[line.flat()]):segmented;
     if(!lines.length)throw Error("Не удалось выделить символы");
     const all=strokes.flat();
     const bounds={x:Math.min(...all.map(p=>p.x)),y:Math.min(...all.map(p=>p.y)),right:Math.max(...all.map(p=>p.x)),bottom:Math.max(...all.map(p=>p.y))};
@@ -712,13 +755,16 @@ try{
       let right=null;
       const pieces=[];
       for(const indices of line){
-        const group=indices.map(i=>strokes[i]),points=group.flat();
+        const group=indices.slice().sort((a,b)=>a-b).map(i=>strokes[i]),points=group.flat();
         const left=Math.min(...points.map(p=>p.x)),end=Math.max(...points.map(p=>p.x));
         const height=Math.max(8,Math.max(...points.map(p=>p.y))-Math.min(...points.map(p=>p.y)));
         const gap=right!==null&&left-right>height*.55?" ":"";right=end;
-        const scope=MODEL_SPECS[providerId]?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
+        const scope=lineProvider(providerId)?"line":["glyph","mnist"].includes(providerId)?"glyph":"word";
         if(handwriting!==source)throw Error("Распознавание отменено");
-        const result=await handwritingCandidate(group,alphabet,recognize,scope);candidates.push(...result.candidates);
+        // Context is limited to previous groups in this consented recognition session.
+        // These are provisional recognition results, not verified document text.
+        const preContext=outputs.length===0?source.groups.join("").split("\n").at(-1)??"":"";
+        const result=await handwritingCandidate(group,alphabet,recognize,scope,{preContext});candidates.push(...result.candidates);
         pieces.push({gap,result,indices,points});
       }
       // Only word-sized groups participate in contextual ranking; isolated
@@ -729,7 +775,7 @@ try{
       const prior=outputs.length===0?source.groups.join("").split("\n").at(-1)?.trim():"";
       const last=prior?.split(/\s+/u).at(-1);
       const prefix=last&&new TextEncoder().encode(last).length<=64&&!/[\t\r\n;]/u.test(last)?[[{label:last,score:0}]]:[];
-      const labels=contextual?bridge.handwritingContext([...prefix,...evidence],alphabet).slice(prefix.length):pieces.map(p=>p.result.candidates[0]??"?");
+      const labels=contextual&&!serverInkIds.includes(providerId)?bridge.handwritingContext([...prefix,...evidence],alphabet).slice(prefix.length):pieces.map(p=>p.result.candidates[0]??"?");
       outputs.push(pieces.map((p,i)=>{
         const label=labels[i]??"?";
         const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
@@ -739,7 +785,7 @@ try{
           confident=false;
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
         }
-        const sample={feature:p.result.feature,label,alphabet,scope:p.result.scope};
+        const sample={feature:p.result.feature,label,alphabet:/^[0-9]+$/u.test(label)?0:alphabet,scope:p.result.scope};
         const rgba=ink[p.indices[0]].rgba;
         if(accepted&&p.indices.every(i=>ink[i].rgba===rgba)){
           replacements.push({label,indices:p.indices,points:p.points,rgba,sample});
@@ -749,17 +795,32 @@ try{
       }).join(""));
     }
     const output=outputs.join("\n");
-    if(handwriting!==source||source.page!==currentPage||source.pending.length!==pending.length||pending.some((p,i)=>p!==source.pending[i]))throw Error("Рукопись изменилась во время распознавания");
+    if(handwriting!==source||source.page!==currentPage||source.pending.length<pending.length||pending.some((p,i)=>p!==source.pending[i]))throw Error("Рукопись изменилась во время распознавания");
     if(ink.some(v=>!v.state?.visible||JSON.stringify(bridge.objectState(v.target))!==JSON.stringify(v.state)||inkFingerprint(v.target)!==v.fragments))throw Error("Исходные штрихи изменены во время распознавания");
     if(handwriting.ink.length+ink.length>512)throw new Error("Ограничение: 512 штрихов за преобразование");
     handwriting.bounds=bounds;handwriting.confident=confident;handwriting.uncertain=uncertain;
-    if(source.automatic)source.replacements=replacements;
+    source.replacements=[...(source.replacements??[]),...replacements.map(p=>({...p,indices:p.indices.map(i=>i+source.ink.length)}))];
     handwriting.features.push(...features);
     handwriting.ink.push(...ink);
-    handwriting.groups.push(output);handwriting.pending=[];
+    handwriting.groups.push(output);handwriting.pending.splice(0,pending.length);
+    traceInk("recognized",{provider:providerId,groups:replacements.length,uncertain:uncertain.length,remaining:source.pending.length});
     report(candidates.length?"Варианты: "+candidates.join(", ")+" · результат можно исправить":"Символ не распознан · исправьте вручную");
     return true;
-    },{verify:el("handwriting-verify").checked,onVerification:status=>{
+    },{verify:el("handwriting-verify").checked,automatic:Boolean(source.automatic),allowPrimaryRemote:allowStableRemote&&serverInkConsent,digitEvidence:async strokes=>{
+      const groups=bridge.segmentHandwriting(strokes,false);
+      if(groups.length!==1||!groups[0].length)return null;
+      const digits=[];
+      for(const indices of groups[0]){
+        const group=indices.map(i=>strokes[i]);
+        const candidates=bridge.recognizeGlyph(group,0),best=candidates[0],second=candidates[1];
+        if(!best||!/^\d$/u.test(best.label)||best.score>1.25||(second&&second.score-best.score<.18))return null;
+        digits.push(best.label);
+      }
+      return digits.join("");
+    },onVerification:status=>{
+      traceInk("verification",{status:status.status,provider:status.id??""});
+      if(status.status==="stable-remote"||status.status==="primary-remote")source.stableRemote=true;
+      if(status.status==="digit-agreement")source.digitAgreement=true;
       if(status.status==="unavailable"||status.status==="failed")source.singleModel=true;
       if(status.status==="running")report("Дополнительная проверка: "+status.id+" · может занять время");
       if(status.status==="failed")report("Дополнительная модель не ответила; сохранён основной вариант");
@@ -770,28 +831,33 @@ try{
   async function finishSmartWriting(epoch,forced=false){
     if(epoch!==smartEpoch||!smartWriting||!handwriting?.automatic)return;
     const source=handwriting;
+    const attempted=source.pending.slice();
     if(source.page!==currentPage){cancelSmartPending();handwritingControls();return;}
     if(editingBlocked()){
       el("smart-writing-status").textContent="Рукопись сохранена · ожидание связи для преобразования";
-      scheduleSmartWriting();return;
+      smartTimer=setTimeout(()=>void finishSmartWriting(epoch,forced),500);return;
     }
-    if(pageBusy()||handwritingProviders.busy){scheduleSmartWriting();return;}
-    if(document.querySelector("dialog[open]")){scheduleSmartWriting();return;}
+    if(smartRunning||pageBusy()||handwritingProviders.busy||document.querySelector("dialog[open]")){
+      smartTimer=setTimeout(()=>void finishSmartWriting(epoch,forced),200);return;
+    }
+    smartRunning=true;
+    source.waitingGrace=false;
+    traceInk("start",{provider:handwritingProviders.selected,strokes:source.pending.length});
     try{
-      await handwritingGroup();
+      if(!source.ink.length)await handwritingGroup();
       if(epoch!==smartEpoch||handwriting!==source||!smartWriting)return;
+      if(source.stableRemote&&(!allowStableRemote||!serverInkEnabled()))return;
       if(pageBusy()||editingBlocked()||document.querySelector("dialog[open]")){
-        source.pending=source.ink.map(entry=>entry.target);
-        source.ink=[];source.groups=[];source.features=[];source.replacements=[];
-        scheduleSmartWriting();return;
+        source.deferCommit=true;
+        smartTimer=setTimeout(()=>void finishSmartWriting(epoch,forced),200);return;
       }
       // Ambiguous or incomplete symbols may receive another stroke. Keep the
       // same durable ink group open for one bounded grace interval, then abstain.
       if(!forced&&el("handwriting-delay").value==="auto"&&!source.graceUsed&&!source.confident&&!source.singleModel){
-        source.graceUsed=true;
-        source.pending=source.ink.map(entry=>entry.target);
+        source.graceUsed=true;source.waitingGrace=true;
+        source.pending=[...source.ink.map(entry=>entry.target),...source.pending];
         source.ink=[];source.groups=[];source.features=[];source.replacements=[];
-        const nextEpoch=++smartEpoch;
+        const nextEpoch=smartEpoch;
         smartTimer=setTimeout(()=>void finishSmartWriting(nextEpoch),Math.min(1800,Math.max(800,source.delay??1400)));
         el("smart-writing-status").textContent="Уточнение рукописи · можно дописать";
         return;
@@ -808,27 +874,41 @@ try{
         selected.push(...proposal.indices.map(i=>source.ink[i]));
       }
       if(!values.length){
+        traceInk("abstained",{strokes:source.ink.length});
         el("smart-writing-status").textContent="Не уверен в распознавании"+(source.uncertain?.length?" ("+source.uncertain.slice(0,4).join(", ")+")":"")+" · рукопись сохранена";return;
       }
       const text=values.map(v=>v.text).join(" ");
       if(await commitText(values,null,{...source,ink:selected})){
+        traceInk("committed",{groups:values.length,strokes:selected.length});
         if(el("handwriting-learn").checked)values.forEach((v,i)=>{
           const current=bridge.textWinner(v.object);
           if(!current||!samples[i].feature)return;
           try{handwritingProfile.remember(keyText(current.operation),samples[i]);}catch{report("Текст сохранён; профиль обучения недоступен");}
         });
-        el("smart-writing-status").textContent="Распознано: "+text+(source.singleModel?" · без второй модели":"")+(selected.length<source.ink.length?" · остальная рукопись сохранена":"")+" · ↶ отменить";
+        el("smart-writing-status").textContent="Распознано: "+text+(source.stableRemote?" · экспериментальная замена ML Kit":source.singleModel?" · без второй модели":"")+(selected.length<source.ink.length?" · остальная рукопись сохранена":"")+" · ↶ отменить";
         report("Умное письмо: "+text);
       }else el("smart-writing-status").textContent="Рукопись сохранена · преобразование не выполнено";
-    }catch(error){if(epoch===smartEpoch&&handwriting===source){report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}
-    finally{if(handwriting===source){if(epoch===smartEpoch)handwriting=null;handwritingControls();}}
+    }catch(error){traceInk("error");if(epoch===smartEpoch&&handwriting===source){if(!source.ink.length&&attempted.every((p,i)=>source.pending[i]===p))source.pending.splice(0,attempted.length);source.graceUsed=false;report(error.message);el("smart-writing-status").textContent="Рукопись сохранена · "+error.message;}}
+    finally{
+      smartRunning=false;
+      if(handwriting===source&&epoch===smartEpoch){
+        if(source.deferCommit){source.deferCommit=false;}
+        else if(source.waitingGrace&&!source.ink.length&&source.pending.length){/* scheduled bounded grace retry */}
+        else if(source.pending.length){
+          // Retire only the completed snapshot. New strokes retain their queue.
+          handwriting={automatic:true,page:source.page,pending:source.pending.slice(),groups:[],ink:[],features:[],ended:source.ended,delay:source.delay,started:performance.now()};
+          scheduleSmartWriting();
+        }else handwriting=null;
+      }
+      handwritingControls();
+    }
   }
   el("smart-writing").onclick=()=>{
     if(smartWriting){stopSmartWriting();handwritingControls();return;}
     if(pageBusy()||editingBlocked()||handwriting)return;
     el("pen-tool").click();
-    handwritingProviders.select(handwritingProviders.smartModel(Number(el("handwriting-alphabet").value)));
-    refreshHandwritingModels();
+    if(serverInkEnabled()&&!allowStableRemote&&!el("handwriting-verify").checked&&window.confirm("Включить экспериментальную автозамену ML Kit без второй модели? Ошибки возможны; исходные штрихи можно вернуть отменой.")){allowStableRemote=true;remoteAuto.checked=true;}
+    selectSmartModel();
     smartWriting=true;rememberSmartWriting(true);el("smart-writing").setAttribute("aria-pressed","true");
     el("smart-writing-status").hidden=false;
     el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent+" · пишите на этом устройстве";
@@ -836,16 +916,25 @@ try{
   };
   el("handwriting-alphabet").addEventListener("change",()=>{
     if(!smartWriting)return;
-    const a=Number(el("handwriting-alphabet").value);
-    handwritingProviders.select(handwritingProviders.smartModel(a));
-    refreshHandwritingModels();
+    selectSmartModel();
     el("smart-writing-status").textContent="Умное письмо · "+el("handwriting-alphabet").selectedOptions[0].textContent;
   });
   el("handwriting-start").onclick=()=>{
     if(pageBusy()||editingBlocked()||handwriting)return;
-    handwriting={page:currentPage,pending:[],groups:[],ink:[],features:[]};
-    el("pen-tool").click();
-    report("Пишите на доске. Для связного почерка включите режим слов; затем нажмите «В текст»");handwritingControls();
+    // The canonical projection supplies only visible strokes on the current page.
+    const pending=[],seen=new Set();
+    for(const packet of bridge.displayPackets()){
+      const v=new DataView(packet);
+      if(v.byteLength<66||v.getUint8(1)!==1)continue;
+      const target=opId(packet),key=keyText(target);
+      if(seen.has(key)||!bridge.objectState(target)?.visible)continue;
+      seen.add(key);pending.push(target);
+    }
+    if(pending.length>128){report("Слишком много штрихов на листе; исходная рукопись сохранена");return;}
+    handwriting={page:currentPage,pending,groups:[],ink:[],features:[]};
+    el("pen-tool").click();handwritingControls();
+    if(pending.length)void el("handwriting-finish").onclick();
+    else report("Пишите на доске, затем нажмите «В текст»");
   };
   el("handwriting-next").onclick=async()=>{
     if(pageBusy()||editingBlocked()||handwriting?.page!==currentPage)return;
@@ -872,6 +961,21 @@ try{
         el("handwriting-replace-label").hidden=false;
         el("handwriting-replace").checked=false;
         el("text-content").value=proposal;
+        // Only a single fully recognized line can be replaced through this
+        // single-text editor. Never hide unrelated or uncertain strokes.
+        const match=source.replacements?.length===1?source.replacements[0]:null;
+        const complete=match&&match.label===proposal&&match.indices.length===source.ink.length;
+        if(complete){
+          const geometry=fitInkText(renderer.ctx,proposal,match.points);
+          if(geometry){
+            const {width,...position}=geometry;
+            Object.assign(textDraft,position,{ink:{rgba:match.rgba,width}});
+            el("text-size").value=position.size;el("text-x").value=position.x;el("text-y").value=position.y;
+            el("handwriting-replace").checked=true;
+          }
+        }
+        // Multi-line or uncertain output must not erase the entire sheet.
+        el("handwriting-replace").disabled=!el("handwriting-replace").checked;
         report("Проверьте результат. Замена рукописи обратима через отмену.");
       }
     }catch(e){report(e.message);}
@@ -879,13 +983,13 @@ try{
   el("text-new").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
     const page=new ArrayBuffer(16),v=new DataView(page),id=BigInt("0x"+currentPage);v.setBigUint64(0,BigInt.asUintN(64,id),true);v.setBigUint64(8,id>>64n,true);
-    handwritingSource=null;el("handwriting-replace-label").hidden=true;
+    handwritingSource=null;el("handwriting-replace-label").hidden=true;el("handwriting-replace").checked=false;el("handwriting-replace").disabled=false;
     textDraft={object:crypto.getRandomValues(new Uint8Array(16)).buffer,page,visible:true,x:40,y:40,size:24,text:""};
     el("text-content").value="";el("text-size").value="24";el("text-x").value="40";el("text-y").value="40";el("text-dialog").showModal();
   };
   el("text-edit").onclick=()=>{
     if(pageBusy()||editingBlocked())return;
-    handwritingSource=null;el("handwriting-replace-label").hidden=true;
+    handwritingSource=null;el("handwriting-replace-label").hidden=true;el("handwriting-replace").checked=false;el("handwriting-replace").disabled=false;
     const values=[...bridge.textPackets()].map(decodeText),list=el("text-list");
     list.replaceChildren(...values.map((t,i)=>{const o=document.createElement("option");o.value=String(i);o.textContent=t.text.slice(0,80);return o;}));
     if(!values.length){report("На листе нет текста");return;}
@@ -1541,13 +1645,7 @@ try{
     if(!bridge.configureInput(device,Number(el("tool").value),Number(el("offset-x").value),Number(el("offset-y").value),Number(el("sensitivity").value))){report("Проверьте параметры калибровки");return;}
     if(!bridge.begin(e.pointerId,p.x,p.y,p.time,color,Number(el("width").value),renderer.scale)){report("Ввод отклонён");return;}
     if(smartWriting){
-      clearTimeout(smartTimer);smartEpoch++;
-      if(handwritingProviders.busy&&handwriting?.automatic){
-        // The input device owns recognition. Keep its unresolved durable ink
-        // when a new stroke interrupts inference; invalidate only the proposal.
-        const source=handwriting;
-        handwriting={automatic:true,page:source.page,pending:source.pending.slice(),groups:[],ink:[],features:[],ended:source.ended,delay:source.delay};
-      }
+      if(!smartRunning&&!handwriting?.ink.length)clearTimeout(smartTimer);
       if(handwriting?.automatic)handwriting.gap=Math.max(1,Math.round(performance.now()-handwriting.ended));
     }
     active=e.pointerId;recognizeGesture=!smartWriting&&!handwriting&&el("adaptive-geometry").checked&&el("tool").value==="0";invalidStroke=false;lockedTools();streaming=connection.paired&&connection.editor;streamGeneration=connection.generation;streamPreview();canvas.setPointerCapture(active);tools();updateEditControls();renderer.request();
@@ -1590,13 +1688,13 @@ try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
       const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
-      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(smartWriting&&el("tool").value==="0"){if(!handwriting)handwriting={automatic:true,page:currentPage,pending:[],groups:[],ink:[],features:[]};}if(handwriting?.page===currentPage&&el("tool").value==="0"){handwriting.pending.push(target);if(handwriting.automatic){
+      const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(smartWriting&&el("tool").value==="0"){if(!handwriting)handwriting={automatic:true,page:currentPage,pending:[],groups:[],ink:[],features:[],started:performance.now()};}if(handwriting?.page===currentPage&&el("tool").value==="0"){handwriting.pending.push(target);if(handwriting.automatic){
         handwriting.ended=performance.now();
         const alphabet=el("handwriting-alphabet").value;
         if(handwriting.gap)smartCadence.set(alphabet,bridge.handwritingDelay(handwriting.gap,smartCadence.get(alphabet)??0,alphabet!=="0"));
         handwriting.delay=smartCadence.get(alphabet)??bridge.handwritingDelay(0,0,alphabet!=="0");
         handwriting.gap=0;
-        scheduleSmartWriting();
+        if(!smartRunning&&!handwriting.ink.length)scheduleSmartWriting();
       }}const recognized=recognizeGesture&&await recognizeCommitted(target);renderer.invalidate();if(renderer.resizePending)resizeBoard();else fitIfIdle();lockedTools();void connection.pump().catch(()=>connection.interrupt());report(recognized?"Фигура распознана · отмена вернёт исходный штрих":boardId?(connection.paired?"Сохранено · отправка":"Сохранено локально · нет связи"):"Сохранено локально");
     }catch(error){bridge.abort();failed=true;report("Не сохранено: "+error.message);}
     finally{saving=false;tools();updateEditControls();notifyWrites();}

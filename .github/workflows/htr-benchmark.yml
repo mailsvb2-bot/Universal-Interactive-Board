@@ -35,8 +35,9 @@ jobs:
       - name: Prepare model
         env:
           MODEL: ${{ matrix.model }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          REVISION=$(python -c 'import sys; sys.path.insert(0,"tools"); from prepare_htr_pack import SOURCES; from huggingface_hub import HfApi; import os; print(HfApi().model_info(SOURCES[os.environ["MODEL"]][0]).sha)')
+          REVISION=$(python -c 'import sys; sys.path.insert(0,"tools"); from prepare_htr_pack import REVISIONS; import os; print(REVISIONS[os.environ["MODEL"]])')
           python tools/prepare_htr_pack.py "$MODEL" --revision "$REVISION" --output "$RUNNER_TEMP/model-pack"
       - name: Real recorded ink benchmark
         env:
