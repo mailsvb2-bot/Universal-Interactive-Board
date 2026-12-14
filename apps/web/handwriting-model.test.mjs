@@ -133,7 +133,7 @@ test("blank-dominant CTC abstains and malformed probabilities fail",()=>{
 });
 
 
-import {agreeCandidates,mayReplaceVerifiedInk} from "./handwriting-model.js";
+import {agreeCandidates,mayReplaceVerifiedInk,acceptsAutomaticCandidate} from "./handwriting-model.js";
 test("model agreement uses rank not incompatible scores and preserves primary on disagreement",()=>{
   const primary=[{label:"тир",score:0},{label:"мир",score:100}];
   assert.equal(agreeCandidates(primary,[{label:"МИР",score:0}])[0].label,"мир");
@@ -245,4 +245,13 @@ test("a personal preference cannot authorize a different verified label",()=>{
   const preferred=profile.suggest(feature(10),2,"line",evidence)[0].label;
   assert.equal(preferred,"тир");
   assert.equal(mayReplaceVerifiedInk(evidence,preferred,true),false);
+});
+
+test("automatic confidence must belong to final candidate, not top-ranked alternative",()=>{
+  const ranked=[{label:"мир",score:.1},{label:"тир",score:2}];
+  assert.equal(acceptsAutomaticCandidate("sequence","тир",ranked,{},false),false);
+  assert.equal(acceptsAutomaticCandidate("sequence","мир",ranked,{},false),true);
+  assert.equal(acceptsAutomaticCandidate("glyph","А",[{label:"А",score:1.3}],{},false),false);
+  assert.equal(acceptsAutomaticCandidate("mnist","1",[{label:"1",score:.2},{label:"7",score:.3}],{},false),false);
+  assert.equal(acceptsAutomaticCandidate("glyph","А",[{label:"А",score:0,personal:true}],{},true),false);
 });
