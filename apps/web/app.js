@@ -1,4 +1,4 @@
-import {HandwritingProviders,HandwritingProfile,mayReplaceVerifiedInk} from "./handwriting-model.js";
+import {HandwritingProviders,HandwritingProfile,acceptsAutomaticCandidate} from "./handwriting-model.js";
 import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection} from "./network.js";
@@ -732,9 +732,8 @@ try{
       const labels=contextual?bridge.handwritingContext([...prefix,...evidence],alphabet).slice(prefix.length):pieces.map(p=>p.result.candidates[0]??"?");
       outputs.push(pieces.map((p,i)=>{
         const label=labels[i]??"?";
-        const ranked=p.result.rankedCandidates,best=ranked[0],second=ranked[1];
-        // Template distances are not calibrated probabilities.
-        const accepted=Boolean(best&&(!source.automatic||mayReplaceVerifiedInk(p.result.verification,label,el("handwriting-verify").checked))&&label!=="?"&&!((providerId==="glyph"||providerId==="sequence"&&Array.from(label).length===1)&&!best.personal&&(best.score>1.25||(second&&second.score-best.score<.18)))&&!(providerId==="mnist"&&!best.personal&&(best.score>0.7||(second&&second.score-best.score<.35))));
+        const ranked=p.result.rankedCandidates;
+        const accepted=source.automatic?acceptsAutomaticCandidate(providerId,label,ranked,p.result.verification,el("handwriting-verify").checked):Boolean(ranked.length&&label!=="?");
         if(!accepted){
           confident=false;
           uncertain.push(ranked.map(c=>c.label).join("/")||"нет вариантов");
@@ -778,6 +777,7 @@ try{
     if(pageBusy()||handwritingProviders.busy){scheduleSmartWriting();return;}
     if(document.querySelector("dialog[open]")){scheduleSmartWriting();return;}
     try{
+      source.singleModel=false;
       await handwritingGroup();
       if(epoch!==smartEpoch||handwriting!==source||!smartWriting)return;
       if(pageBusy()||editingBlocked()||document.querySelector("dialog[open]")){
@@ -1580,6 +1580,7 @@ try{
   }
   async function save(){
     if(active===null||saving||invalidStroke||finishingStroke)return;
+    const strokeEnded=performance.now();
     finishingStroke=true;
     try{await waitForWrite(()=>!importing);}finally{finishingStroke=false;}
     if(active===null||saving||invalidStroke)return;
@@ -1591,7 +1592,7 @@ try{
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
       const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
       const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(smartWriting&&el("tool").value==="0"){if(!handwriting)handwriting={automatic:true,page:currentPage,pending:[],groups:[],ink:[],features:[]};}if(handwriting?.page===currentPage&&el("tool").value==="0"){handwriting.pending.push(target);if(handwriting.automatic){
-        handwriting.ended=performance.now();
+        handwriting.ended=strokeEnded;
         const alphabet=el("handwriting-alphabet").value;
         if(handwriting.gap)smartCadence.set(alphabet,bridge.handwritingDelay(handwriting.gap,smartCadence.get(alphabet)??0,alphabet!=="0"));
         handwriting.delay=smartCadence.get(alphabet)??bridge.handwritingDelay(0,0,alphabet!=="0");
