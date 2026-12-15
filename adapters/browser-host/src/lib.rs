@@ -113,7 +113,6 @@ impl State {
                 }
                 Message::InkReplacement { .. }
                 | Message::Text { .. }
-                | Message::InkReplacement { .. }
                 | Message::Page { .. }
                 | Message::Edit { .. } => true,
                 _ => false,
