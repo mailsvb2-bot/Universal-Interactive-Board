@@ -64,6 +64,8 @@ pub struct Board {
     pages: pages::Pages,
     text_operations: BTreeMap<u128, text::TextEdit>,
     text_winners: BTreeMap<u128, u128>,
+    replacement_members: BTreeMap<u128, u128>,
+    replacement_ids: BTreeMap<u128, Vec<u128>>,
     stroke_pages: BTreeMap<u128, u128>,
     active_page: Option<u128>,
     strokes: BTreeMap<u128, Stroke>,
@@ -103,6 +105,9 @@ impl Board {
     pub fn validate_text(&self, edit: &text::TextEdit) -> Result<Outcome, ApplyError> {
         if !edit.valid() {
             return Err(ApplyError::InvalidStroke);
+        }
+        if self.replacement_members.contains_key(&edit.id) {
+            return Err(ApplyError::ConflictingId);
         }
         if self.strokes.contains_key(&edit.id)
             || self.edits.contains_key(&edit.id)
@@ -151,6 +156,16 @@ impl Board {
         if texts.is_empty() || hides.is_empty() || texts.len() > 128 || hides.len() > 512 {
             return Err(ApplyError::InvalidStroke);
         }
+        let transaction = texts[0].id;
+        let members: Vec<_> = texts
+            .iter()
+            .map(|text| text.id)
+            .chain(hides.iter().map(|hide| hide.id))
+            .collect();
+        let retry = self.replacement_ids.get(&transaction);
+        if retry.is_some_and(|old| old != &members) {
+            return Err(ApplyError::ConflictingId);
+        }
         let page = texts[0].page;
         let mut ids = std::collections::BTreeSet::new();
         let mut objects = std::collections::BTreeSet::new();
@@ -164,7 +179,11 @@ impl Board {
             if !ids.insert(text.id) {
                 return Err(ApplyError::ConflictingId);
             }
-            if self.validate_text(text)? == Outcome::Applied {
+            if retry.is_some() {
+                if self.text_operation(text.id) != Some(text) {
+                    return Err(ApplyError::ConflictingId);
+                }
+            } else if self.validate_text(text)? == Outcome::Applied {
                 fresh_texts += 1;
             }
         }
@@ -178,11 +197,15 @@ impl Board {
             if self.stroke(hide.target).is_none() || self.stroke_page(hide.target) != page {
                 return Err(ApplyError::InvalidStroke);
             }
-            if self.validate_edit(hide)? == Outcome::Applied {
+            if retry.is_some() {
+                if self.edit(hide.id) != Some(&hide) {
+                    return Err(ApplyError::ConflictingId);
+                }
+            } else if self.validate_edit(hide)? == Outcome::Applied {
                 fresh_hides += 1;
             }
         }
-        if fresh_texts == 0 && fresh_hides == 0 {
+        if retry.is_some() {
             return Ok(Outcome::Duplicate);
         }
         // A partial duplicate is not an atomic retry.
@@ -220,6 +243,16 @@ impl Board {
         if outcome == Outcome::Duplicate {
             return Ok(outcome);
         }
+        let transaction = texts[0].id;
+        let members: Vec<_> = texts
+            .iter()
+            .map(|text| text.id)
+            .chain(hides.iter().map(|hide| hide.id))
+            .collect();
+        for &id in &members {
+            self.replacement_members.insert(id, transaction);
+        }
+        self.replacement_ids.insert(transaction, members);
         // Preflight covers aggregate capacity and cross-register IDs. No
         // fallible validation remains between the two register updates.
         for text in texts {
@@ -388,6 +421,9 @@ impl Board {
     pub fn validate_edit(&self, op: edit::Edit) -> Result<Outcome, ApplyError> {
         if !op.valid() {
             return Err(ApplyError::InvalidStroke);
+        }
+        if self.replacement_members.contains_key(&op.id) {
+            return Err(ApplyError::ConflictingId);
         }
         if self.text_operations.contains_key(&op.id)
             || self.strokes.contains_key(&op.id)

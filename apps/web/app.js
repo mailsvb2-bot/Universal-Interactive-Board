@@ -74,14 +74,14 @@ try{
   let currentPage="1",desiredPage=null;
   try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
-  const known=new Set();
+  const known=new Map();
   let syncFailure=false;
   // The creator owns the local document independently of the transport grant.
   // Guests must not acquire offline authority from cached role metadata.
   const editingBlocked=()=>initialSync||Boolean(boardId&&!boardOwner&&(syncFailure||!connection.paired||!connection.editor));
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
-  for(const p of packetCache)known.add(key(p));
-  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
+  for(const p of packetCache)known.set(key(p),p);
+  function recordPacket(packet){known.set(key(packet),packet);packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
@@ -131,15 +131,21 @@ try{
       if(!isCurrent())throw new Error("Сеанс завершён");
       importing=true;updateEditControls();
       try{
-        const fresh=[],batchKeys=new Set();
+        const fresh=[],batchKeys=new Map();
         for(const packet of packets){
-          bridge.validate(packet);
-          const k=key(packet);
-          if(known.has(k))continue;
-          if(batchKeys.has(k))throw new Error("Повтор операции внутри пакета");
-          batchKeys.add(k);fresh.push(packet);
+          const k=key(packet),previous=known.get(k)??batchKeys.get(k);
+          if(previous){
+            if(previous.byteLength!==packet.byteLength||!new Uint8Array(previous).every((v,i)=>v===new Uint8Array(packet)[i]))throw new Error("Конфликт идентификатора операции");
+            continue;
+          }
+          batchKeys.set(k,packet);fresh.push(packet);
         }
         if(!fresh.length)return;
+        // Validate causal dependencies and aggregate limits in the same Rust engine.
+        const replica=await bridge.emptyReplica();
+        for(const packet of packetCache)replica.restore(packet);
+        for(const packet of fresh){replica.validate(packet);replica.restore(packet);}
+        if(!isCurrent())throw new Error("Сеанс завершён");
         await persistBatch(db,fresh);
         for(const packet of fresh){bridge.restore(packet);recordPacket(packet);}
         if(initialSync){
@@ -364,6 +370,11 @@ try{
   let replayingHistory=false;
   const opId=packet=>packet.slice(18,34);
   const historyLimit=4096;
+  function trimHistory(items){
+    let start=Math.max(0,items.length-historyLimit);
+    while(start>0&&start<items.length&&items[start].group&&items[start-1].group===items[start].group)start++;
+    return items.slice(start);
+  }
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
@@ -563,7 +574,7 @@ try{
         hidden=bridge.prepareHide(entries.map(e=>e.target));
         entries.forEach((entry,i)=>entry.operation=opId(hidden[i]));
         for(const text of afters)entries.push({kind:"text",before:{...text,visible:false},after:text,operation:text.operation,predecessor:null,group,page:currentPage});
-        next={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+        next={undo:trimHistory([...history.undo,...entries]),redo:[]};
       }else if(transition){
         const {direction,item}=transition;
         const remaining=history[direction].slice(0,-1);
@@ -1490,7 +1501,7 @@ try{
           const before={...bridge.objectState(target),visible:true};
           return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[],group:gesture.group,page:currentPage};
         });
-        const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+        const nextHistory={undo:trimHistory([...history.undo,...entries]),redo:[]};
         const merged=mergeHistory(nextHistory);await persistBatch(db,packets,merged);
         bridge.confirmEraser();gesture.hits=[];acceptHistory(nextHistory,merged);
         for(const packet of packets)recordPacket(packet);
@@ -1583,7 +1594,7 @@ try{
         {target,before,after:{...before,visible:false},mask:1,segment:0,operation:opId(hidden),predecessors:[{operation:new ArrayBuffer(16),mask:1}],group,page:currentPage},
         {target:newTarget,before:initial,after:{...initial,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],group,page:currentPage}
       ];
-      const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]},merged=mergeHistory(nextHistory);
+      const nextHistory={undo:trimHistory([...history.undo,...entries]),redo:[]},merged=mergeHistory(nextHistory);
       await persistBatch(db,[replacement,hidden],merged);
       bridge.confirmEdit();bridge.restore(replacement);acceptHistory(nextHistory,merged);
       recordPacket(replacement);recordPacket(hidden);

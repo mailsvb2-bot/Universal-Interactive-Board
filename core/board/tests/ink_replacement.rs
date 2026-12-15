@@ -84,3 +84,26 @@ fn partial_retry_is_not_reported_as_success() {
     );
     assert_eq!(board.strokes().count(), 1);
 }
+
+#[test]
+fn replacement_members_cannot_be_replayed_as_independent_operations() {
+    let (mut board, text, hide) = fixture();
+    board
+        .apply_ink_replacement(std::slice::from_ref(&text), &[hide])
+        .unwrap();
+    assert_eq!(
+        board.apply_text(text.clone()),
+        Err(ApplyError::ConflictingId)
+    );
+    assert_eq!(board.apply_edit(hide), Err(ApplyError::ConflictingId));
+    let mut changed = text.clone();
+    changed.text = "other".into();
+    assert_eq!(
+        board.apply_ink_replacement(&[changed], &[hide]),
+        Err(ApplyError::ConflictingId)
+    );
+    assert_eq!(
+        board.apply_ink_replacement(&[text], &[hide]),
+        Ok(Outcome::Duplicate)
+    );
+}
