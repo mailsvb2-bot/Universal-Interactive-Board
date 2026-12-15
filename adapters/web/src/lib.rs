@@ -1508,6 +1508,52 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
     })
 }
 
+/// Pack prepared text and staged visibility edits using the canonical codec.
+#[no_mangle]
+pub extern "C" fn prepare_ink_replacement() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged_eraser.is_empty() {
+            return -1;
+        }
+        let mut texts = Vec::new();
+        let mut rest = state.buffer.as_slice();
+        while !rest.is_empty() {
+            let Some((size, tail)) = rest.split_at_checked(4) else {
+                return -1;
+            };
+            let size = u32::from_le_bytes(size.try_into().unwrap()) as usize;
+            let Some((packet, tail)) = tail.split_at_checked(size) else {
+                return -1;
+            };
+            let Ok(Message::Text { room: 1, edit }) = Message::decode(packet) else {
+                return -1;
+            };
+            texts.push(edit);
+            if texts.len() > 128 {
+                return -1;
+            }
+            rest = tail;
+        }
+        if state
+            .board
+            .validate_ink_replacement(&texts, &state.staged_eraser)
+            != Ok(uib_board::Outcome::Applied)
+        {
+            return -1;
+        }
+        let Ok(packet) = (Message::InkReplacement {
+            room: 1,
+            texts,
+            hides: state.staged_eraser.clone(),
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn prepare_hide() -> i32 {
     STATE.with_borrow_mut(|state| {

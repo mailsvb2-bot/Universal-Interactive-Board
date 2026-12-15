@@ -575,7 +575,11 @@ try{
       }else{
         next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
       }
-      const merged=mergeHistory(next);await persistBatch(db,[...packets,...hidden],merged);if(hidden.length)bridge.confirmEraser();for(const packet of packets)bridge.restore(packet);for(const p of [...packets,...hidden])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+      const durable=hidden.length?[bridge.prepareInkReplacement(packets)]:packets;
+      const merged=mergeHistory(next);await persistBatch(db,durable,merged);
+      if(hidden.length)bridge.cancelEraser();
+      for(const packet of durable){bridge.restore(packet);recordPacket(packet);}
+      acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
     }catch(error){bridge.cancelEraser();report("Текст: "+error.message);return false;}
     finally{saving=false;notifyWrites();updateEditControls();}
   }
