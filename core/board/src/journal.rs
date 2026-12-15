@@ -208,9 +208,11 @@ impl JournaledBoard {
         Ok(outcome)
     }
     pub fn commit_edit(&mut self, edit: Edit) -> Result<Outcome, JournalError> {
-        if self.replacements.values().any(|(_, hides)| {
-            hides.iter().any(|hide| hide.id == edit.id)
-        }) {
+        if self
+            .replacements
+            .values()
+            .any(|(_, hides)| hides.iter().any(|hide| hide.id == edit.id))
+        {
             return Err(JournalError::InvalidRecord);
         }
         if self.poisoned {
@@ -287,9 +289,11 @@ impl JournaledBoard {
     }
 
     pub fn commit_text(&mut self, edit: crate::text::TextEdit) -> Result<Outcome, JournalError> {
-        if self.replacements.values().any(|(texts, _)| {
-            texts.iter().any(|text| text.id == edit.id)
-        }) {
+        if self
+            .replacements
+            .values()
+            .any(|(texts, _)| texts.iter().any(|text| text.id == edit.id))
+        {
             return Err(JournalError::InvalidRecord);
         }
         if self.poisoned {
