@@ -173,7 +173,10 @@ impl Board {
         let mut fresh_texts = 0;
         let mut fresh_hides = 0;
         for text in texts {
-            if !text.visible || text.page != page || !objects.insert(text.object) {
+            if text.visible != texts[0].visible
+                || text.page != page
+                || !objects.insert(text.object)
+            {
                 return Err(ApplyError::InvalidStroke);
             }
             if !ids.insert(text.id) {
@@ -188,7 +191,10 @@ impl Board {
             }
         }
         for &hide in hides {
-            if hide.mask != edit::VISIBILITY || hide.visible || !targets.insert(hide.target) {
+            if hide.mask != edit::VISIBILITY
+                || hide.visible == texts[0].visible
+                || !targets.insert(hide.target)
+            {
                 return Err(ApplyError::InvalidStroke);
             }
             if !ids.insert(hide.id) {
@@ -216,13 +222,53 @@ impl Board {
         {
             return Err(ApplyError::Capacity);
         }
-        for text in texts {
-            if self.text_winner(text.object).is_some() {
+        // A reversal must own every member of one previous envelope. A
+        // new recognition has no preceding text winner and hides visible ink.
+        let previous = self.text_winner(texts[0].object);
+        let preceding = previous
+            .and_then(|op| self.replacement_members.get(&op.id))
+            .copied();
+        if previous.is_some() && preceding.is_none() {
+            return Err(ApplyError::ConflictingId);
+        }
+        if let Some(transaction) = preceding {
+            let members = &self.replacement_ids[&transaction];
+            if members.len() != texts.len() + hides.len() {
                 return Err(ApplyError::ConflictingId);
             }
+            for text in texts {
+                let old = self
+                    .text_winner(text.object)
+                    .ok_or(ApplyError::ConflictingId)?;
+                if self.replacement_members.get(&old.id) != Some(&transaction)
+                    || old.visible == text.visible
+                    || old.page != text.page
+                    || (old.clock, old.id) >= (text.clock, text.id)
+                {
+                    return Err(ApplyError::ConflictingId);
+                }
+            }
+            for hide in hides {
+                if self.replacement_members.get(&hide.parent) != Some(&transaction)
+                    || self.owned_fields(hide.target, hide.parent, edit::VISIBILITY, 0)
+                        != edit::VISIBILITY
+                    || self
+                        .winner(hide.target)
+                        .is_none_or(|old| old.visible == hide.visible)
+                {
+                    return Err(ApplyError::ConflictingId);
+                }
+            }
+        } else if !texts[0].visible
+            || texts
+                .iter()
+                .any(|text| self.text_winner(text.object).is_some())
+        {
+            return Err(ApplyError::ConflictingId);
         }
         for hide in hides {
-            if self.winner(hide.target).is_some_and(|op| !op.visible)
+            if (preceding.is_none()
+                && (hide.parent != 0 || self.winner(hide.target).is_some_and(|op| !op.visible)))
                 || self
                     .field_versions
                     .get(&hide.target)

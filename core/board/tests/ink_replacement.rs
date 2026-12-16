@@ -107,3 +107,53 @@ fn replacement_members_cannot_be_replayed_as_independent_operations() {
         Ok(Outcome::Duplicate)
     );
 }
+
+#[test]
+fn reverse_and_repeat_entire_replacement() {
+    let (mut board, text, hide) = fixture();
+    board
+        .apply_ink_replacement(std::slice::from_ref(&text), &[hide])
+        .unwrap();
+    let mut undo_text = text.clone();
+    undo_text.id = 40;
+    undo_text.clock = 3;
+    undo_text.visible = false;
+    let mut undo_hide = hide;
+    undo_hide.id = 41;
+    undo_hide.clock = 3;
+    undo_hide.visible = true;
+    undo_hide.author = 99;
+    undo_hide.parent = hide.id;
+    let mut wrong = undo_hide;
+    wrong.parent = 999;
+    assert_eq!(
+        board.apply_ink_replacement(std::slice::from_ref(&undo_text), &[wrong]),
+        Err(ApplyError::ConflictingId)
+    );
+    assert_eq!(board.strokes().count(), 0);
+    assert_eq!(board.visible_text().count(), 1);
+    assert_eq!(
+        board.apply_ink_replacement(std::slice::from_ref(&undo_text), &[undo_hide]),
+        Ok(Outcome::Applied)
+    );
+    assert_eq!(board.strokes().count(), 1);
+    assert_eq!(board.visible_text().count(), 0);
+    assert_eq!(
+        board.apply_ink_replacement(&[undo_text.clone()], &[undo_hide]),
+        Ok(Outcome::Duplicate)
+    );
+    let mut redo_text = text;
+    redo_text.id = 50;
+    redo_text.clock = 4;
+    let mut redo_hide = undo_hide;
+    redo_hide.id = 51;
+    redo_hide.clock = 4;
+    redo_hide.visible = false;
+    redo_hide.parent = undo_hide.id;
+    assert_eq!(
+        board.apply_ink_replacement(&[redo_text], &[redo_hide]),
+        Ok(Outcome::Applied)
+    );
+    assert_eq!(board.strokes().count(), 0);
+    assert_eq!(board.visible_text().count(), 1);
+}
