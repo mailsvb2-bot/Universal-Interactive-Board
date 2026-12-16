@@ -475,7 +475,7 @@ try{
           const shared=bridge.ownedFields(target,prev.operation,prev.mask&pending,segment);
           if(shared){predecessors.push({operation:prev.operation,mask:shared});pending&=~shared;}
         }
-        nextHistory={undo:[...history.undo,{target,before,after,mask,segment,operation,predecessors,page:currentPage}].slice(-historyLimit),redo:[]};
+        nextHistory={undo:trimHistory([...history.undo,{target,before,after,mask,segment,operation,predecessors,page:currentPage}]),redo:[]};
       }else if(transition){
         const {direction,item}=transition;
         const moved={...item,mask,operation};
@@ -495,7 +495,7 @@ try{
           else updated[i]={...prev,operation};
           pending&=~shared;
         }
-        nextHistory=direction==="undo"?{undo:updated.slice(-historyLimit),redo:[...history.redo,moved].slice(-historyLimit)}:{undo:[...history.undo,moved].slice(-historyLimit),redo:updated.slice(-historyLimit)};
+        nextHistory=direction==="undo"?{undo:trimHistory(updated),redo:trimHistory([...history.redo,moved])}:{undo:trimHistory([...history.undo,moved]),redo:trimHistory(updated)};
       }
       const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirmEdit();acceptHistory(nextHistory,merged);recordPacket(packet);renderer.invalidate();fitIfIdle();
       void connection.pump().catch(()=>connection.interrupt());report("Изменение сохранено");return true;
@@ -584,7 +584,7 @@ try{
         const moved={...item,operation};
         next=direction==="undo"?{undo:remaining,redo:[...history.redo,moved]}:{undo:[...history.undo,moved],redo:remaining};
       }else{
-        next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
+        next={undo:trimHistory([...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}]),redo:[]};
       }
       const durable=hidden.length?[bridge.prepareInkReplacement(packets)]:packets;
       const merged=mergeHistory(next);await persistBatch(db,durable,merged);
@@ -1613,7 +1613,7 @@ try{
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
-      const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
+      const nextHistory={undo:trimHistory([...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}]),redo:[]};
       const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(smartWriting&&el("tool").value==="0"){if(!handwriting)handwriting={automatic:true,page:currentPage,pending:[],groups:[],ink:[],features:[]};}if(handwriting?.page===currentPage&&el("tool").value==="0"){handwriting.pending.push(target);if(handwriting.automatic){
         handwriting.ended=strokeEnded;
         const alphabet=el("handwriting-alphabet").value;
