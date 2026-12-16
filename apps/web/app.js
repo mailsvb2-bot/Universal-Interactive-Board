@@ -540,6 +540,15 @@ try{
     try{
       const latest=history[direction].at(-1);if(!latest||(latest.page??"1")!==currentPage)return;
       const group=latest.group;
+      // Reject a stale grouped action before persisting any of its members.
+      if(group){
+        const members=[];
+        for(let i=history[direction].length-1;i>=0&&history[direction][i].group===group;i--)members.push(history[direction][i]);
+        const owned=members.every(item=>item.kind==="text"
+          ?keyText(bridge.textWinner(item.after.object)?.operation)===keyText(item.operation)
+          :bridge.ownedFields(item.target,item.operation,item.mask,item.segment)===item.mask);
+        if(!owned){report("Группа изменена другим действием; отмена не выполнена");return;}
+      }
       do{
         const before=history[direction].at(-1);
         if(!before)break;
@@ -981,7 +990,7 @@ try{
       });
       entries.push(...textPackets.map((packet,i)=>({kind:"text",before:texts[i],after:decodeText(packet),operation:opId(packet),predecessor:texts[i].operation,group,page:currentPage})));
       // Keep the entire clear action undoable, even on a large page.
-      const nextHistory={undo:[...history.undo.slice(-Math.max(1,historyLimit-entries.length)),...entries],redo:[]};
+      const nextHistory={undo:entries.length>=historyLimit?entries:trimHistory([...history.undo,...entries]),redo:[]};
       const merged=mergeHistory(nextHistory);
       renderer.invalidate();
       await persistBatch(db,[...packets,...textPackets],merged);
