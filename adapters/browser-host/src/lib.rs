@@ -455,10 +455,28 @@ impl Gateway {
                     WsMessage::Binary(bytes) => {
                         let response = {
                             let mut state = self.state.lock().map_err(|_| Error::Lock)?;
-                            let response = state
-                                .room
-                                .receive(grant, &bytes, self.now())
-                                .map_err(Error::Runtime)?;
+                            let response = match state.room.receive(grant, &bytes, self.now()) {
+                                Ok(response) => response,
+                                Err(uib_board::runtime::RuntimeError::Sync(
+                                    uib_board::sync::SyncError::Journal(
+                                        uib_board::journal::JournalError::Document(
+                                            uib_board::ApplyError::ConflictingId,
+                                        ),
+                                    ),
+                                )) if bytes.get(1) == Some(&11) => {
+                                    // A rejected envelope has no durable ACK and must
+                                    // never be advertised as a committed operation.
+                                    let id: String = bytes[18..34]
+                                        .iter()
+                                        .map(|b| format!("{b:02x}"))
+                                        .collect();
+                                    drop(state);
+                                    ws.send(WsMessage::Text(format!("ink-conflict:{id}").into()))
+                                        .map_err(Error::WebSocket)?;
+                                    continue;
+                                }
+                                Err(error) => return Err(Error::Runtime(error)),
+                            };
                             // Only validated transient packets are broadcast. Durable delivery
                             // continues to use the journal and replay/ACK path.
                             match Message::decode(&bytes).map_err(|_| Error::Protocol)? {

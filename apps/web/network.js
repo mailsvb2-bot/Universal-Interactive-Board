@@ -132,6 +132,15 @@ export class RoomConnection {
       return;
     }
     if(!this.paired)throw new Error("No grant");
+    if(typeof data==="string"&&/^ink-conflict:[0-9a-f]{32}$/.test(data)){
+      const key=data.slice(13),packet=this.pending.get(key);
+      if(!packet||new Uint8Array(packet)[1]!==11)throw new Error("Unexpected ink conflict");
+      // A conflict is not an ACK. Keep the durable local journal unchanged.
+      // Suspend automatic retries until reconciliation can be performed.
+      this.stopped=true;this.serverReady=false;this.replayCaughtUp=false;
+      this.progress();this.report("Конфликт преобразования · локальные данные сохранены");
+      this.interrupt();return;
+    }
     if(data==="changed"){
       this.serverReady=false;this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;
     }
