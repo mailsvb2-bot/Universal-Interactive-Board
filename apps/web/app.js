@@ -548,6 +548,10 @@ try{
           ?keyText(bridge.textWinner(item.after.object)?.operation)===keyText(item.operation)
           :bridge.ownedFields(item.target,item.operation,item.mask,item.segment)===item.mask);
         if(!owned){report("Группа изменена другим действием; отмена не выполнена");return;}
+        const envelope=members.some(item=>item.replacement===true||(
+          item.kind==="text"&&packetCache.some(p=>new Uint8Array(p)[1]===11&&key(p)===keyText(item.operation))
+        ));
+        if(envelope){await replayReplacement(direction,members);return;}
       }
       do{
         const before=history[direction].at(-1);
@@ -556,6 +560,32 @@ try{
         if(history[direction].at(-1)===before)break;
       }while(group&&history[direction].at(-1)?.group===group);
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
+  }
+  async function replayReplacement(direction,members){
+    saving=true;updateEditControls();
+    try{
+      const textMembers=members.filter(item=>item.kind==="text");
+      const inkMembers=members.filter(item=>item.kind!=="text");
+      if(!textMembers.length||!inkMembers.length||inkMembers.some(item=>item.mask!==1))throw Error("Неполная группа преобразования");
+      const texts=bridge.prepareTexts(textMembers.map(item=>direction==="undo"?item.before:item.after));
+      const edits=inkMembers.map(item=>bridge.prepareReplacementVisibility(item.target,item.operation));
+      const packet=bridge.prepareInkReplacement([...texts,...edits]);
+      const operations=new Map([...textMembers.map((item,i)=>[item,opId(texts[i])]),...inkMembers.map((item,i)=>[item,opId(edits[i])])]);
+      const remaining=history[direction].slice(0,-members.length);
+      const moved=members.map(item=>({...item,operation:operations.get(item),replacement:true}));
+      // Transfer ownership of the preceding action only for the exact field it owned.
+      for(const item of inkMembers){
+        const index=remaining.findLastIndex(prev=>prev.kind!=="text"&&prev.mask===1&&keyText(prev.target)===keyText(item.target)&&(item.predecessors??[]).some(p=>p.mask===1&&keyText(p.operation)===keyText(prev.operation)));
+        if(index>=0)remaining[index]={...remaining[index],operation:operations.get(item)};
+      }
+      const next=direction==="undo"?{undo:remaining,redo:trimHistory([...history.redo,...moved])}:{undo:trimHistory([...history.undo,...moved]),redo:remaining};
+      const merged=mergeHistory(next);
+      await persistBatch(db,[packet],merged);
+      bridge.restore(packet);recordPacket(packet);acceptHistory(next,merged);renderer.invalidate();
+      void connection.pump().catch(()=>connection.interrupt());
+      report("Преобразование сохранено");
+    }catch(error){report("Преобразование не сохранено: "+error.message);}
+    finally{saving=false;notifyWrites();updateEditControls();}
   }
   async function commitText(value,transition=null,source=null){
     if(editingBlocked()||saving||importing||active!==null||erasing||drag||(!transition&&replayingHistory))return false;
@@ -581,8 +611,8 @@ try{
           return {target,before:current,after:{...current,visible:false},mask:1,segment:0,predecessors,group,page:currentPage};
         });
         hidden=bridge.prepareHide(entries.map(e=>e.target));
-        entries.forEach((entry,i)=>entry.operation=opId(hidden[i]));
-        for(const text of afters)entries.push({kind:"text",before:{...text,visible:false},after:text,operation:text.operation,predecessor:null,group,page:currentPage});
+        entries.forEach((entry,i)=>{entry.operation=opId(hidden[i]);entry.replacement=true;});
+        for(const text of afters)entries.push({kind:"text",before:{...text,visible:false},after:text,operation:text.operation,predecessor:null,group,replacement:true,page:currentPage});
         next={undo:trimHistory([...history.undo,...entries]),redo:[]};
       }else if(transition){
         const {direction,item}=transition;

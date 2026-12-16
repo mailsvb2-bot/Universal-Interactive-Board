@@ -173,9 +173,7 @@ impl Board {
         let mut fresh_texts = 0;
         let mut fresh_hides = 0;
         for text in texts {
-            if text.visible != texts[0].visible
-                || text.page != page
-                || !objects.insert(text.object)
+            if text.visible != texts[0].visible || text.page != page || !objects.insert(text.object)
             {
                 return Err(ApplyError::InvalidStroke);
             }

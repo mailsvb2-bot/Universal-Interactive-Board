@@ -212,15 +212,17 @@ def run():
                         assert bytes(replacement_texts(first[0],1,1)[0][103:104])==b"1"
                         expect(smart.locator("#text-dialog")).not_to_be_visible()
                         smart.locator("#undo-edit").click()
-                        count_local(smart,4)
+                        count_local(smart,3)
+                        assert replacement_texts(journal(smart)[-1],1,1)[0][74]==0
                         smart.locator("#redo-edit").click()
-                        count_local(smart,6)
+                        count_local(smart,4)
+                        assert replacement_texts(journal(smart)[-1],1,1)[0][74]==1
                         smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=100)
                         expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 5",timeout=15000)
-                        count_local(smart,8)
+                        count_local(smart,6)
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
-                        assert len(journal(smart))==8
+                        assert len(journal(smart))==6
                         # Explicit smart mode survives reload; settings remain collapsed.
                         expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
                         smart.locator(".handwriting-tools > summary").click()
@@ -235,11 +237,11 @@ def run():
                         smart.locator("#handwriting-model").select_option("glyph")
                         box=smart.locator("#board").bounding_box()
                         smart_glyph([(1,3),(4,0),(4,10)],offset=-65)
-                        count_local(smart,9)
+                        count_local(smart,7)
                         smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=65)
                         expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1 5",timeout=15000)
-                        count_local(smart,11)
-                        assert len(journal(smart))==11
+                        count_local(smart,9)
+                        assert len(journal(smart))==9
                         groups=[p for p in journal(smart) if p[1]==11 and p[42:44]==[2,0]]
                         assert len(groups)==1
                         styled=replacement_texts(groups[0],2,2)
@@ -270,9 +272,11 @@ def run():
                         for width,actual,offset in metrics:
                             assert width>0 and abs(actual-width)<=3 and abs(offset)<=3, metrics
                         smart.locator("#undo-edit").click()
-                        count_local(smart,15)
+                        count_local(smart,10)
+                        assert all(p[74]==0 for p in replacement_texts(journal(smart)[-1],2,2))
                         smart.locator("#redo-edit").click()
-                        count_local(smart,19)
+                        count_local(smart,11)
+                        assert all(p[74]==1 for p in replacement_texts(journal(smart)[-1],2,2))
                         smart.locator("#handwriting-alphabet").select_option("2")
                         expect(smart.locator("#handwriting-model")).to_have_value("sequence")
                         smart_glyph([(0,10),(4,0),(8,10)])
@@ -685,9 +689,11 @@ def run():
                         expect(pc.locator("#text-list option").filter(has_text="1")).to_have_count(1)
                         pc.locator("#text-list-close").click()
                         phone.locator("#undo-edit").click()
-                        n=converge(pc,phone,n+2)
+                        n=converge(pc,phone,n+1)
+                        assert replacement_texts(journal(pc)[-1],1,1)[0][74]==0
                         phone.locator("#redo-edit").click()
-                        n=converge(pc,phone,n+2)
+                        n=converge(pc,phone,n+1)
+                        assert replacement_texts(journal(pc)[-1],1,1)[0][74]==1
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
                         expect(phone.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
