@@ -1512,9 +1512,7 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn prepare_ink_replacement() -> i32 {
     STATE.with_borrow_mut(|state| {
-        if state.staged.is_some()
-            || state.staged_edit.is_some()
-            || state.input.preview().is_some()
+        if state.staged.is_some() || state.staged_edit.is_some() || state.input.preview().is_some()
         {
             return -1;
         }
@@ -1541,11 +1539,7 @@ pub extern "C" fn prepare_ink_replacement() -> i32 {
             }
             rest = tail;
         }
-        if state
-            .board
-            .validate_ink_replacement(&texts, &hides)
-            != Ok(uib_board::Outcome::Applied)
-        {
+        if state.board.validate_ink_replacement(&texts, &hides) != Ok(uib_board::Outcome::Applied) {
             return -1;
         }
         let Ok(packet) = (Message::InkReplacement {
@@ -1580,7 +1574,9 @@ pub extern "C" fn prepare_replacement_visibility() -> i32 {
         let id = u128::from_le_bytes(bytes[32..48].try_into().unwrap());
         let author = u128::from_le_bytes(bytes[48..64].try_into().unwrap());
         if !state.board.on_active_page(target)
-            || state.board.owned_fields(target, source, uib_board::edit::VISIBILITY, 0)
+            || state
+                .board
+                .owned_fields(target, source, uib_board::edit::VISIBILITY, 0)
                 != uib_board::edit::VISIBILITY
         {
             return -1;

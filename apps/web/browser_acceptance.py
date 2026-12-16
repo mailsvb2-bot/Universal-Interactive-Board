@@ -12,8 +12,8 @@ ART.mkdir(exist_ok=True)
 ORIGIN = "https://127.0.0.1:18444"
 
 # Compare the actual durable journal bytes in each browser, not just status text.
-def journal(page):
-    return page.evaluate("""async () => {
+def journal(page, *, ordered=False):
+    return page.evaluate("""async ordered => {
       const session = JSON.parse(sessionStorage.getItem('uib-board-session') || 'null');
       const local = sessionStorage.getItem('uib-local-document') || 'default';
       const name = 'uib-local-v1' + (session ? '-' + session.board : local==='default' ? '' : '-document-'+local);
@@ -25,9 +25,10 @@ def journal(page):
           const r=db.transaction('strokes').objectStore('strokes').getAll();
           r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);
         });
-        return values.map(p=>Array.from(new Uint8Array(p))).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        const packets=values.map(p=>Array.from(new Uint8Array(p)));
+        return ordered?packets:packets.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
       } finally {db.close();}
-    }""")
+    }""",ordered)
 
 def replacement_texts(packet, text_count, hide_count):
     # Verify the durable envelope, then project its actual text records for
@@ -213,10 +214,10 @@ def run():
                         expect(smart.locator("#text-dialog")).not_to_be_visible()
                         smart.locator("#undo-edit").click()
                         count_local(smart,3)
-                        assert replacement_texts(journal(smart)[-1],1,1)[0][74]==0
+                        assert replacement_texts(journal(smart, ordered=True)[-1],1,1)[0][74]==0
                         smart.locator("#redo-edit").click()
                         count_local(smart,4)
-                        assert replacement_texts(journal(smart)[-1],1,1)[0][74]==1
+                        assert replacement_texts(journal(smart, ordered=True)[-1],1,1)[0][74]==1
                         smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=100)
                         expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 5",timeout=15000)
                         count_local(smart,6)
@@ -273,10 +274,10 @@ def run():
                             assert width>0 and abs(actual-width)<=3 and abs(offset)<=3, metrics
                         smart.locator("#undo-edit").click()
                         count_local(smart,10)
-                        assert all(p[74]==0 for p in replacement_texts(journal(smart)[-1],2,2))
+                        assert all(p[74]==0 for p in replacement_texts(journal(smart, ordered=True)[-1],2,2))
                         smart.locator("#redo-edit").click()
                         count_local(smart,11)
-                        assert all(p[74]==1 for p in replacement_texts(journal(smart)[-1],2,2))
+                        assert all(p[74]==1 for p in replacement_texts(journal(smart, ordered=True)[-1],2,2))
                         smart.locator("#handwriting-alphabet").select_option("2")
                         expect(smart.locator("#handwriting-model")).to_have_value("sequence")
                         smart_glyph([(0,10),(4,0),(8,10)])
@@ -690,10 +691,10 @@ def run():
                         pc.locator("#text-list-close").click()
                         phone.locator("#undo-edit").click()
                         n=converge(pc,phone,n+1)
-                        assert replacement_texts(journal(pc)[-1],1,1)[0][74]==0
+                        assert replacement_texts(journal(pc, ordered=True)[-1],1,1)[0][74]==0
                         phone.locator("#redo-edit").click()
                         n=converge(pc,phone,n+1)
-                        assert replacement_texts(journal(pc)[-1],1,1)[0][74]==1
+                        assert replacement_texts(journal(pc, ordered=True)[-1],1,1)[0][74]==1
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
                         expect(phone.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
