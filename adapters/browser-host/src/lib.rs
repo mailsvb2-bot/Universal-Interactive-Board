@@ -466,10 +466,8 @@ impl Gateway {
                                 )) if bytes.get(1) == Some(&11) => {
                                     // A rejected envelope has no durable ACK and must
                                     // never be advertised as a committed operation.
-                                    let id: String = bytes[18..34]
-                                        .iter()
-                                        .map(|b| format!("{b:02x}"))
-                                        .collect();
+                                    let id: String =
+                                        bytes[18..34].iter().map(|b| format!("{b:02x}")).collect();
                                     drop(state);
                                     ws.send(WsMessage::Text(format!("ink-conflict:{id}").into()))
                                         .map_err(Error::WebSocket)?;
