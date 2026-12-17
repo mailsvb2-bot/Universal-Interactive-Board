@@ -136,8 +136,9 @@ export class RoomConnection {
       const key=data.slice(13),packet=this.pending.get(key);
       if(!packet||new Uint8Array(packet)[1]!==11)throw new Error("Unexpected ink conflict");
       // A conflict is not an ACK. Keep the durable local journal unchanged.
-      // Suspend automatic retries until reconciliation can be performed.
-      this.stopped=true;this.serverReady=false;this.replayCaughtUp=false;
+      // Suspend automatic retries, including lifecycle wake-ups. An explicit
+      // reconnect can still retry after reconciliation.
+      this.wanted=false;this.stopped=true;this.serverReady=false;this.replayCaughtUp=false;
       this.progress();this.report("Конфликт преобразования · локальные данные сохранены");
       this.interrupt();return;
     }

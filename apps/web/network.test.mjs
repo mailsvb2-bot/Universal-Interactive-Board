@@ -182,7 +182,7 @@ test("ink conflict stops automatic retransmission without acknowledging or delet
   const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,11);v.setUint8(18,9);
   const packets=[packet],sent=[],reports=[];let closed=false;
   const socket={readyState:1,bufferedAmount:0,send:p=>sent.push(p),close(){closed=true;}};
-  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:m=>reports.push(m),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:m=>reports.push(m),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,recover:async()=>null,schedule:()=>1,unschedule:()=>{}});
   c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
   await c.message(socket,"replay-end",c.generation);
   const key="09"+"00".repeat(15);
@@ -191,5 +191,15 @@ test("ink conflict stops automatic retransmission without acknowledging or delet
   assert.equal(closed,true);assert.equal(c.stopped,true);
   assert.equal(c.confirmed.has(key),false);assert.deepEqual(packets,[packet]);
   assert.match(reports.at(-1),/Конфликт/);
+  socket.onclose();
+  c.wake();
+  c.setOnline(false);
+  c.setOnline(true);
+  assert.equal(c.retryTimer,null);
+  assert.equal(c.stopped,true);
+  assert.deepEqual(packets,[packet]);
+  assert.match(reports.at(-1),/Конфликт/);
+  c.recoverConnection();
+  assert.notEqual(c.retryTimer,null);
   c.close();
 });
