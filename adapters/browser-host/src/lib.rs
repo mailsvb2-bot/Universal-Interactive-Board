@@ -12,7 +12,7 @@ use std::{
 use tungstenite::{
     accept_hdr_with_config,
     handshake::server::{ErrorResponse, Request, Response},
-    http::StatusCode,
+    http::{header::SEC_WEBSOCKET_PROTOCOL, HeaderValue, StatusCode},
     protocol::WebSocketConfig,
     Message as WsMessage,
 };
@@ -23,6 +23,7 @@ use uib_board::{
 };
 use uib_lan::pairing::Invitations;
 
+const ROOM_PROTOCOL: &str = "uib-room-ink-v1";
 const MAX_PACKET: usize = 300_000;
 const INVITE_TTL: u64 = 120_000;
 const LEASE: u64 = 3_600_000;
@@ -379,7 +380,7 @@ impl Gateway {
             .max_write_buffer_size(MAX_PACKET * 4);
         let mut ws = accept_hdr_with_config(
             stream,
-            |req: &Request, response: Response| {
+            |req: &Request, mut response: Response| {
                 let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
                 if req.uri().path() != self.route
                     || req.uri().query().is_some()
@@ -388,7 +389,27 @@ impl Gateway {
                     let mut denied = ErrorResponse::new(Some("Forbidden".into()));
                     *denied.status_mut() = StatusCode::FORBIDDEN;
                     Err(denied)
+                } else if !req
+                    .headers()
+                    .get_all(SEC_WEBSOCKET_PROTOCOL)
+                    .iter()
+                    .any(|value| {
+                        value.to_str().is_ok_and(|value| {
+                            value
+                                .split(',')
+                                .any(|protocol| protocol.trim() == ROOM_PROTOCOL)
+                        })
+                    })
+                {
+                    let mut denied =
+                        ErrorResponse::new(Some("Reload using the current board client".into()));
+                    *denied.status_mut() = StatusCode::BAD_REQUEST;
+                    Err(denied)
                 } else {
+                    response.headers_mut().insert(
+                        SEC_WEBSOCKET_PROTOCOL,
+                        HeaderValue::from_static(ROOM_PROTOCOL),
+                    );
                     Ok(response)
                 }
             },

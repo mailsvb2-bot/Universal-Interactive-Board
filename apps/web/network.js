@@ -3,10 +3,11 @@
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
+export const ROOM_PROTOCOL="uib-room-ink-v1";
 export class RoomConnection {
   constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict, socketFactory, endpoint, schedule, unschedule}){
     Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict});
-    this.socketFactory=socketFactory??(url=>new WebSocket(url));
+    this.socketFactory=socketFactory??((url,protocol)=>new WebSocket(url,protocol));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
     this.ws=null;this.paired=false;this.editor=false;this.role=null;
@@ -66,7 +67,7 @@ export class RoomConnection {
     if(!url){this.close();return;}
     const generation=++this.generation;
     let ws;
-    try{ws=this.socketFactory(url);}catch(error){
+    try{ws=this.socketFactory(url,ROOM_PROTOCOL);}catch(error){
       this.report("Ошибка защищённого соединения: "+error.message);
       this.reconnect();return;
     }
