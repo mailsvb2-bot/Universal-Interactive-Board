@@ -138,9 +138,10 @@ export class RoomConnection {
       // A conflict is not an ACK. Keep the durable local journal unchanged.
       // Suspend automatic retries, including lifecycle wake-ups. An explicit
       // reconnect can still retry after reconciliation.
-      this.wanted=false;this.stopped=true;this.serverReady=false;this.replayCaughtUp=false;
-      this.progress();this.report("Конфликт преобразования · локальные данные сохранены");
-      this.interrupt();return;
+      this.wanted=false;this.stopped=true;
+      // Fence already queued messages now; the browser close event can arrive later.
+      ++this.generation;this.detach();ws.close();
+      this.report("Конфликт преобразования · локальные данные сохранены");return;
     }
     if(data==="changed"){
       this.serverReady=false;this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;

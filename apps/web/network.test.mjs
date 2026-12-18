@@ -203,3 +203,21 @@ test("ink conflict stops automatic retransmission without acknowledging or delet
   assert.notEqual(c.retryTimer,null);
   c.close();
 });
+
+test("late packets from a conflicted socket cannot publish or acknowledge work",async()=>{
+  const make=(kind,n)=>{const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,kind);v.setUint8(18,n);return p;};
+  const local=make(11,9),late=make(1,7),journal=[local],sent=[],reports=[];
+  const socket={readyState:1,bufferedAmount:0,send:p=>sent.push(p),close(){this.readyState=2;}};
+  const c=new RoomConnection({packets:()=>journal,receive:async p=>journal.push(p),preview:()=>{},report:m=>reports.push(m),
+    endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  await c.message(socket,"replay-end",c.generation);
+  const oldOnMessage=socket.onmessage;
+  await c.message(socket,"ink-conflict:09"+"00".repeat(15),c.generation);
+  const sentBefore=sent.slice();
+  oldOnMessage({data:late});await c.chain;
+  assert.deepEqual(journal,[local]);
+  assert.deepEqual(sent,sentBefore);
+  assert.match(reports.at(-1),/Конфликт/);
+  assert.equal(c.paired,false);
+});
