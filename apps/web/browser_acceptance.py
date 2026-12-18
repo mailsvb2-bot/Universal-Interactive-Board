@@ -703,8 +703,41 @@ def run():
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
                         assert len(journal(phone))==n, "owner offline recovery lost operations"
+                        # Inject a conflict response at the real socket boundary
+                        # before the host sees the new, durably stored operation.
+                        sockets=[]
+                        conflict=[False]
+                        def intercept_room(socket):
+                            upstream=socket.connect_to_server()
+                            sockets.append(socket)
+                            def forward(packet):
+                                if conflict[0] and isinstance(packet,bytes) and len(packet)>=34 and packet[1]==11:
+                                    conflict[0]=False
+                                    socket.send("ink-conflict:"+packet[18:34].hex())
+                                else:
+                                    upstream.send(packet)
+                            socket.on_message(forward)
+                        phone.route_web_socket("**/room/**",intercept_room)
+                        phone.reload()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        assert len(sockets)==1
+                        conflict[0]=True
+                        phone.locator("#undo-edit").click()
+                        expect(phone.locator("#network-status")).to_contain_text("Конфликт преобразования")
+                        pending=journal(phone,ordered=True)
+                        assert len(pending)==n+1 and pending[-1][1]==11
+                        phone.reload()
+                        expect(phone.locator("#network-status")).to_contain_text("Конфликт преобразования")
+                        phone.evaluate("window.dispatchEvent(new Event('pageshow'))")
+                        assert len(sockets)==1 and journal(phone,ordered=True)==pending
+                        phone.locator("#mobile-menu").click()
+                        phone.locator("#reconnect-now").click()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        assert len(sockets)==2 and journal(phone,ordered=True)==pending
+                        saved=phone.evaluate('JSON.parse(sessionStorage.getItem("uib-board-session"))')
+                        assert saved["connected"] and not saved["conflicted"]
                         assert not errors,errors
-                        print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations")
+                        print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations; conflict pause survives reload")
                     finally:
                         for name,page in [("pc",pc),("phone",phone)]:
                             try:

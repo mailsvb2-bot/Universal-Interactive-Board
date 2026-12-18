@@ -4,8 +4,8 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
 export class RoomConnection {
-  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress, socketFactory, endpoint, schedule, unschedule}){
-    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress});
+  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict});
     this.socketFactory=socketFactory??(url=>new WebSocket(url));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
@@ -141,6 +141,7 @@ export class RoomConnection {
       this.wanted=false;this.stopped=true;
       // Fence already queued messages now; the browser close event can arrive later.
       ++this.generation;this.detach();ws.close();
+      this.onConflict?.();
       this.report("Конфликт преобразования · локальные данные сохранены");return;
     }
     if(data==="changed"){

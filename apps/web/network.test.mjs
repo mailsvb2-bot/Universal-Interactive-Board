@@ -180,14 +180,15 @@ test("foreground recovery fences a cancelled timer and revocation prevents autom
 
 test("ink conflict stops automatic retransmission without acknowledging or deleting local work",async()=>{
   const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,11);v.setUint8(18,9);
-  const packets=[packet],sent=[],reports=[];let closed=false;
+  const packets=[packet],sent=[],reports=[],conflicts=[];let closed=false;
   const socket={readyState:1,bufferedAmount:0,send:p=>sent.push(p),close(){closed=true;}};
-  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:m=>reports.push(m),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,recover:async()=>null,schedule:()=>1,unschedule:()=>{}});
+  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:m=>reports.push(m),onConflict:()=>conflicts.push([c.wanted,c.paired]),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,recover:async()=>null,schedule:()=>1,unschedule:()=>{}});
   c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
   await c.message(socket,"replay-end",c.generation);
   const key="09"+"00".repeat(15);
   assert(c.pending.has(key));
   await c.message(socket,"ink-conflict:"+key,c.generation);
+  assert.deepEqual(conflicts,[[false,false]]);
   assert.equal(closed,true);assert.equal(c.stopped,true);
   assert.equal(c.confirmed.has(key),false);assert.deepEqual(packets,[packet]);
   assert.match(reports.at(-1),/Конфликт/);

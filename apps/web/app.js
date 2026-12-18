@@ -17,9 +17,10 @@ try{
   let previous=null;
   try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
   let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
-  let boardOwner=false,autoReconnect=false;
+  let boardOwner=false,autoReconnect=false,conflicted=false;
   if(!fragment&&previous&&validSecret(previous.board)){
-    boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
+    boardId=previous.board;boardOwner=previous.owner===true;
+    conflicted=previous.conflicted===true;autoReconnect=previous.connected===true&&!conflicted;
   }
   // Keep the board identity across a reload even if the join request is interrupted.
   // Never persist the bearer invitation itself.
@@ -75,7 +76,7 @@ try{
   try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
   const known=new Map();
-  let syncFailure=false;
+  let syncFailure=conflicted;
   // The creator owns the local document independently of the transport grant.
   // Guests must not acquire offline authority from cached role metadata.
   const editingBlocked=()=>initialSync||Boolean(boardId&&!boardOwner&&(syncFailure||!connection.paired||!connection.editor));
@@ -90,7 +91,7 @@ try{
   let drag=null, finishingStroke=false,panPointer=null,recognizeGesture=false;
   function remember(connected=true){
     if(!boardId)return;
-    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected,role:connection.role}));}catch{}
+    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected:connected&&!conflicted,conflicted,role:connection.role}));}catch{}
   }
   async function boardRequest(action,token){
     const headers=token?{Authorization:"Bearer "+token}:{};
@@ -112,10 +113,12 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
+    onConflict:()=>{conflicted=true;remember(false);},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
       if(!pending){
+        if(conflicted){conflicted=false;remember();}
         syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");
         initialSync=false;renderer.restoring=false;refreshPages();
         if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;
@@ -1700,6 +1703,9 @@ try{
   }else if(boardId&&autoReconnect){
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}
+  }else if(boardId&&conflicted){
+    el("network-status").textContent="Конфликт преобразования · локальные данные сохранены";
+    el("reconnect-now").hidden=false;
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
   // Only an explicitly connected room may wake; a local board or manual pause stays offline.
   const refreshNetwork=()=>connection.setOnline(navigator.onLine!==false);
