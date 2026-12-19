@@ -3,10 +3,11 @@
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
+export const ROOM_PROTOCOL="uib-room-ink-v1";
 export class RoomConnection {
-  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress, socketFactory, endpoint, schedule, unschedule}){
-    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress});
-    this.socketFactory=socketFactory??(url=>new WebSocket(url));
+  constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict, socketFactory, endpoint, schedule, unschedule}){
+    Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict});
+    this.socketFactory=socketFactory??((url,protocol)=>new WebSocket(url,protocol));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
     this.ws=null;this.paired=false;this.editor=false;this.role=null;
@@ -66,7 +67,7 @@ export class RoomConnection {
     if(!url){this.close();return;}
     const generation=++this.generation;
     let ws;
-    try{ws=this.socketFactory(url);}catch(error){
+    try{ws=this.socketFactory(url,ROOM_PROTOCOL);}catch(error){
       this.report("Ошибка защищённого соединения: "+error.message);
       this.reconnect();return;
     }
@@ -132,6 +133,18 @@ export class RoomConnection {
       return;
     }
     if(!this.paired)throw new Error("No grant");
+    if(typeof data==="string"&&/^ink-conflict:[0-9a-f]{32}$/.test(data)){
+      const key=data.slice(13),packet=this.pending.get(key);
+      if(!packet||new Uint8Array(packet)[1]!==11)throw new Error("Unexpected ink conflict");
+      // A conflict is not an ACK. Keep the durable local journal unchanged.
+      // Suspend automatic retries, including lifecycle wake-ups. An explicit
+      // reconnect can still retry after reconciliation.
+      this.wanted=false;this.stopped=true;
+      // Fence already queued messages now; the browser close event can arrive later.
+      ++this.generation;this.detach();ws.close();
+      this.onConflict?.();
+      this.report("Конфликт преобразования · локальные данные сохранены");return;
+    }
     if(data==="changed"){
       this.serverReady=false;this.replayCaughtUp=false;this.replayWake=true;this.idlePolls=0;this.progress();this.requestReplay();return;
     }
@@ -147,8 +160,12 @@ export class RoomConnection {
         // Retry through the existing bounded timer, not a tight request loop.
         return;
       }
-      if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
-        this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
+      if(this.synchronizing&&!this.pending.size){
+        const length=this.editor?(await this.packets()).length:0;
+        if(this.ws!==ws||this.generation!==generation)return;
+        if(this.serverReady&&!this.pending.size&&this.cursor>=length){
+          this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
+        }
       }
       this.progress();return;
     }
@@ -163,7 +180,11 @@ export class RoomConnection {
       await this.pump();
       if(this.ws!==ws||this.generation!==generation)return;
       if(!this.replayCaughtUp)this.requestReplay();
-      else if(!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length))this.verifyReady();
+      else if(!this.pending.size){
+        const length=this.editor?(await this.packets()).length:0;
+        if(this.ws!==ws||this.generation!==generation)return;
+        if(this.replayCaughtUp&&!this.pending.size&&this.cursor>=length)this.verifyReady();
+      }
       this.progress();return;
     }
     if(!(data instanceof ArrayBuffer)||data.byteLength<18)throw new Error("Protocol");
@@ -174,13 +195,15 @@ export class RoomConnection {
       if(data.byteLength!==34)throw new Error("ACK");
       const key=id(data);
       if(this.pending.delete(key)){this.confirmed.add(key);this.ackDeadline=this.pending.size?Date.now()+15000:0;}
-      await this.pump();this.progress();
+      await this.pump();
+      if(this.ws!==ws||this.generation!==generation)return;
+      this.progress();
       if(this.synchronizing&&!this.pending.size)this.requestReplay();
       return;
     }
     // Historical recovery must never create a transient drawing animation.
     if((kind>=3&&kind<=5)||kind===9){if(!this.synchronizing)this.preview(data);return;}
-    if(kind!==1&&kind!==6&&kind!==7&&kind!==8&&kind!==10)throw new Error("Packet");
+    if(kind!==1&&kind!==6&&kind!==7&&kind!==8&&kind!==10&&kind!==11)throw new Error("Packet");
     this.serverReady=false;this.replayCaughtUp=false;this.replayReceived=true;this.progress();
     if(this.synchronizing){this.initialStarted=Date.now();this.initialDeadline=this.initialStarted+45000;}
     this.inbound.push(data);
@@ -218,7 +241,8 @@ export class RoomConnection {
       if((this.replayDeadline&&now>=this.replayDeadline)||(this.ackDeadline&&now>=this.ackDeadline)||(this.verifyDeadline&&now>=this.verifyDeadline)){
         this.report("Синхронизация не подтверждена. Восстанавливаем связь…");this.interrupt();return;
       }
-      try{this.requestReplay();void this.pump().catch(()=>this.ws?.close());}
+      const ws=this.ws;
+      try{this.requestReplay();void this.pump().catch(()=>{if(this.ws===ws&&this.generation===generation)ws?.close();});}
       catch{this.interrupt();return;}
       this.tick(generation);
     },this.low?1000:Math.min(1000,100*2**this.idlePolls));

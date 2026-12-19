@@ -12,8 +12,8 @@ ART.mkdir(exist_ok=True)
 ORIGIN = "https://127.0.0.1:18444"
 
 # Compare the actual durable journal bytes in each browser, not just status text.
-def journal(page):
-    return page.evaluate("""async () => {
+def journal(page, *, ordered=False):
+    return page.evaluate("""async ordered => {
       const session = JSON.parse(sessionStorage.getItem('uib-board-session') || 'null');
       const local = sessionStorage.getItem('uib-local-document') || 'default';
       const name = 'uib-local-v1' + (session ? '-' + session.board : local==='default' ? '' : '-document-'+local);
@@ -25,9 +25,32 @@ def journal(page):
           const r=db.transaction('strokes').objectStore('strokes').getAll();
           r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);
         });
-        return values.map(p=>Array.from(new Uint8Array(p))).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        const packets=values.map(p=>Array.from(new Uint8Array(p)));
+        return ordered?packets:packets.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
       } finally {db.close();}
-    }""")
+    }""",ordered)
+
+def replacement_texts(packet, text_count, hide_count):
+    # Verify the durable envelope, then project its actual text records for
+    # the existing renderer assertions. Do not count projected records as
+    # independent journal operations.
+    assert packet[1]==11 and bytes(packet[34:42])==b"UIBRPL01"
+    assert int.from_bytes(bytes(packet[42:44]),"little")==text_count
+    assert int.from_bytes(bytes(packet[44:46]),"little")==hide_count
+    offset=46
+    texts=[]
+    for _ in range(text_count):
+        record=packet[offset:offset+8319]
+        assert len(record)==8319
+        texts.append([packet[0],10]+packet[2:18]+record)
+        offset+=8319
+    for _ in range(hide_count):
+        size=packet[offset]
+        assert size>0 and offset+1+size<=len(packet)
+        offset+=1+size
+    assert len(packet)-offset<16 and not any(packet[offset:])
+    assert texts[0][18:34]==packet[18:34]
+    return texts
 
 def converge(pc, phone, minimum):
     until = time.monotonic() + 40
@@ -183,18 +206,24 @@ def run():
                             smart.mouse.up()
                         smart_glyph([(1,3),(4,0),(4,10)])
                         expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1",timeout=15000)
-                        count_local(smart,3)
+                        count_local(smart,2)
+                        assert len(journal(smart))==2
+                        first=[p for p in journal(smart) if p[1]==11]
+                        assert len(first)==1
+                        assert bytes(replacement_texts(first[0],1,1)[0][103:104])==b"1"
                         expect(smart.locator("#text-dialog")).not_to_be_visible()
                         smart.locator("#undo-edit").click()
-                        count_local(smart,5)
+                        count_local(smart,3)
+                        assert replacement_texts(journal(smart, ordered=True)[-1],1,1)[0][74]==0
                         smart.locator("#redo-edit").click()
-                        count_local(smart,7)
+                        count_local(smart,4)
+                        assert replacement_texts(journal(smart, ordered=True)[-1],1,1)[0][74]==1
                         smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=100)
                         expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 5",timeout=15000)
-                        count_local(smart,10)
+                        count_local(smart,6)
                         smart.reload()
                         expect(smart.locator("#status")).to_contain_text("Готово",timeout=15000)
-                        assert len(journal(smart))==10
+                        assert len(journal(smart))==6
                         # Explicit smart mode survives reload; settings remain collapsed.
                         expect(smart.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
                         smart.locator(".handwriting-tools > summary").click()
@@ -209,11 +238,15 @@ def run():
                         smart.locator("#handwriting-model").select_option("glyph")
                         box=smart.locator("#board").bounding_box()
                         smart_glyph([(1,3),(4,0),(4,10)],offset=-65)
-                        count_local(smart,11)
+                        count_local(smart,7)
                         smart_glyph([(8,0),(0,0),(0,5),(5,5),(8,7),(6,10),(0,10)],offset=65)
                         expect(smart.locator("#smart-writing-status")).to_contain_text("Распознано: 1 5",timeout=15000)
-                        count_local(smart,16)
-                        styled=[p for p in journal(smart) if p[1]==10 and p[8296:8300]==[188,18,52,255]]
+                        count_local(smart,9)
+                        assert len(journal(smart))==9
+                        groups=[p for p in journal(smart) if p[1]==11 and p[42:44]==[2,0]]
+                        assert len(groups)==1
+                        styled=replacement_texts(groups[0],2,2)
+                        assert all(p[8296:8300]==[188,18,52,255] for p in styled)
                         assert len(styled)==2
                         assert all(p[8295]==2 and int.from_bytes(bytes(p[8308:8316]),"little")!=0 for p in styled)
                         metrics=smart.evaluate("""async packets=>{
@@ -240,9 +273,11 @@ def run():
                         for width,actual,offset in metrics:
                             assert width>0 and abs(actual-width)<=3 and abs(offset)<=3, metrics
                         smart.locator("#undo-edit").click()
-                        count_local(smart,20)
+                        count_local(smart,10)
+                        assert all(p[74]==0 for p in replacement_texts(journal(smart, ordered=True)[-1],2,2))
                         smart.locator("#redo-edit").click()
-                        count_local(smart,24)
+                        count_local(smart,11)
+                        assert all(p[74]==1 for p in replacement_texts(journal(smart, ordered=True)[-1],2,2))
                         smart.locator("#handwriting-alphabet").select_option("2")
                         expect(smart.locator("#handwriting-model")).to_have_value("sequence")
                         smart_glyph([(0,10),(4,0),(8,10)])
@@ -642,9 +677,12 @@ def run():
                             cdp.detach()
                         expect(phone.locator("#smart-writing-status")).to_contain_text("Распознано: 1",timeout=20000)
                         before_smart=n
-                        n=converge(pc,phone,n+3)
-                        assert n==before_smart+3, "duplicate recognition or missing hide/text operation"
-                        styled=[p for p in journal(pc) if p[1]==10 and p[8296:8300]==[188,18,52,255]]
+                        n=converge(pc,phone,n+2)
+                        assert n==before_smart+2, "duplicate recognition or missing atomic replacement"
+                        groups=[p for p in journal(pc) if p[1]==11]
+                        assert len(groups)==1
+                        styled=replacement_texts(groups[0],1,1)
+                        assert styled[0][8296:8300]==[188,18,52,255]
                         assert len(styled)==1 and bytes(styled[0][103:104])==b"1", styled
                         assert styled[0][8295]==2
                         assert pc.evaluate("""async bytes=>{const {decodeText}=await import("./bridge.js");return decodeText(new Uint8Array(bytes).buffer).ink.penWidth;}""",styled[0])==12
@@ -652,9 +690,11 @@ def run():
                         expect(pc.locator("#text-list option").filter(has_text="1")).to_have_count(1)
                         pc.locator("#text-list-close").click()
                         phone.locator("#undo-edit").click()
-                        n=converge(pc,phone,n+2)
+                        n=converge(pc,phone,n+1)
+                        assert replacement_texts(journal(pc, ordered=True)[-1],1,1)[0][74]==0
                         phone.locator("#redo-edit").click()
-                        n=converge(pc,phone,n+2)
+                        n=converge(pc,phone,n+1)
+                        assert replacement_texts(journal(pc, ordered=True)[-1],1,1)[0][74]==1
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
                         expect(phone.locator("#smart-writing")).to_have_attribute("aria-pressed","true")
@@ -663,8 +703,82 @@ def run():
                         phone.reload()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
                         assert len(journal(phone))==n, "owner offline recovery lost operations"
+                        # Inject a conflict response at the real socket boundary
+                        # before the host sees the new, durably stored operation.
+                        sockets=[]
+                        conflict=[False]
+                        def intercept_room(socket):
+                            upstream=socket.connect_to_server()
+                            sockets.append(socket)
+                            def forward(packet):
+                                if conflict[0] and isinstance(packet,bytes) and len(packet)>=34 and packet[1]==11:
+                                    conflict[0]=False
+                                    socket.send("ink-conflict:"+packet[18:34].hex())
+                                else:
+                                    upstream.send(packet)
+                            socket.on_message(forward)
+                        phone.route_web_socket("**/room/**",intercept_room)
+                        phone.reload()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        assert len(sockets)==1
+                        conflict[0]=True
+                        phone.locator("#undo-edit").click()
+                        expect(phone.locator("#network-status")).to_contain_text("Конфликт преобразования")
+                        pending=journal(phone,ordered=True)
+                        assert len(pending)==n+1 and pending[-1][1]==11
+                        phone.reload()
+                        expect(phone.locator("#network-status")).to_contain_text("Конфликт преобразования")
+                        phone.evaluate("window.dispatchEvent(new Event('pageshow'))")
+                        assert len(sockets)==1 and journal(phone,ordered=True)==pending
+                        # Keep a portable, byte-for-byte copy without reconnecting
+                        # or overwriting the shared room or an existing local board.
+                        phone.locator("#mobile-menu").click()
+                        with phone.expect_download() as downloaded:
+                            phone.get_by_role("button", name="Сохранить локальную копию UIB").click()
+                        backup=ART/"conflicted-board.uib"
+                        downloaded.value.save_as(backup)
+                        local_ctx=browser.new_context(ignore_https_errors=True)
+                        try:
+                            local=local_ctx.new_page()
+                            local.goto(ORIGIN)
+                            expect(local.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            archived = backup.read_bytes()
+                            broken = ART/"truncated-board.uib"
+                            broken.write_bytes(archived[:-1])
+                            local.locator("#document-import").set_input_files(broken)
+                            expect(local.locator("#status")).to_contain_text("Импорт:")
+                            assert not journal(local), "Corrupt archive wrote a partial document"
+                            local.locator("#document-import").set_input_files(backup)
+                            expect(local.locator("#status")).to_contain_text("Документ импортирован")
+                            expect(local.locator("#document-import")).to_be_disabled()
+                            assert journal(local,ordered=True)==pending, "Local copy lost or reordered operations"
+                            local.reload()
+                            expect(local.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            assert journal(local,ordered=True)==pending, "Imported copy did not survive reload"
+                            expect(local.locator("#document-import")).to_be_disabled()
+                            # The durable guard still owns the no-overwrite check.
+                            # Another tab may have stale empty UI state.
+                            local.evaluate("""async bytes=>{
+                                const {openStorage,decodeDocument,importEmptyDocument}=await import("./storage.js");
+                                const db=await openStorage();
+                                try{
+                                    await importEmptyDocument(db,decodeDocument(new Uint8Array(bytes).buffer));
+                                    throw new Error("Existing board accepted an overwrite");
+                                }catch(error){if(!String(error.message).includes("пустую"))throw error;}
+                                finally{db.close();}
+                            }""",list(archived))
+                            assert journal(local,ordered=True)==pending, "New import changed an occupied board"
+                        finally:
+                            local_ctx.close()
+                        assert len(sockets)==1 and journal(phone,ordered=True)==pending
+                        phone.locator("#reconnect-now").click()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        assert len(sockets)==2 and journal(phone,ordered=True)==pending
+                        saved=phone.evaluate('JSON.parse(sessionStorage.getItem("uib-board-session"))')
+                        assert saved["connected"] and not saved["conflicted"]
+                        expect(phone.locator("#conflict-copy")).to_be_hidden()
                         assert not errors,errors
-                        print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations")
+                        print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations; conflict pause survives reload")
                     finally:
                         for name,page in [("pc",pc),("phone",phone)]:
                             try:

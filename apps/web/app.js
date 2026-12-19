@@ -17,9 +17,10 @@ try{
   let previous=null;
   try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
   let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
-  let boardOwner=false,autoReconnect=false;
+  let boardOwner=false,autoReconnect=false,conflicted=false;
   if(!fragment&&previous&&validSecret(previous.board)){
-    boardId=previous.board;boardOwner=previous.owner===true;autoReconnect=previous.connected===true;
+    boardId=previous.board;boardOwner=previous.owner===true;
+    conflicted=previous.conflicted===true;autoReconnect=previous.connected===true&&!conflicted;
   }
   // Keep the board identity across a reload even if the join request is interrupted.
   // Never persist the bearer invitation itself.
@@ -74,14 +75,14 @@ try{
   let currentPage="1",desiredPage=null;
   try{desiredPage=sessionStorage.getItem("uib-page-"+(boardId??(localId==="default"?"local":"local-"+localId)));}catch{}
   if(!bridge.selectPage(currentPage))throw new Error("Первая страница недоступна");
-  const known=new Set();
-  let syncFailure=false;
+  const known=new Map();
+  let syncFailure=conflicted;
   // The creator owns the local document independently of the transport grant.
   // Guests must not acquire offline authority from cached role metadata.
   const editingBlocked=()=>initialSync||Boolean(boardId&&!boardOwner&&(syncFailure||!connection.paired||!connection.editor));
   const key=p=>Array.from(new Uint8Array(p,18,16)).join(",");
-  for(const p of packetCache)known.add(key(p));
-  function recordPacket(packet){known.add(key(packet));packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
+  for(const p of packetCache)known.set(key(p),p);
+  function recordPacket(packet){known.set(key(packet),packet);packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
   async function waitForWrite(predicate){
@@ -90,7 +91,7 @@ try{
   let drag=null, finishingStroke=false,panPointer=null,recognizeGesture=false;
   function remember(connected=true){
     if(!boardId)return;
-    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected,role:connection.role}));}catch{}
+    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected:connected&&!conflicted,conflicted,role:connection.role}));}catch{}
   }
   async function boardRequest(action,token){
     const headers=token?{Authorization:"Bearer "+token}:{};
@@ -112,10 +113,12 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
+    onConflict:()=>{conflicted=true;el("conflict-copy").hidden=false;remember(false);},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
       if(!pending){
+        if(conflicted){conflicted=false;el("conflict-copy").hidden=true;remember();}
         syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");
         initialSync=false;renderer.restoring=false;refreshPages();
         if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;
@@ -131,15 +134,21 @@ try{
       if(!isCurrent())throw new Error("Сеанс завершён");
       importing=true;updateEditControls();
       try{
-        const fresh=[],batchKeys=new Set();
+        const fresh=[],batchKeys=new Map();
         for(const packet of packets){
-          bridge.validate(packet);
-          const k=key(packet);
-          if(known.has(k))continue;
-          if(batchKeys.has(k))throw new Error("Повтор операции внутри пакета");
-          batchKeys.add(k);fresh.push(packet);
+          const k=key(packet),previous=known.get(k)??batchKeys.get(k);
+          if(previous){
+            if(previous.byteLength!==packet.byteLength||!new Uint8Array(previous).every((v,i)=>v===new Uint8Array(packet)[i]))throw new Error("Конфликт идентификатора операции");
+            continue;
+          }
+          batchKeys.set(k,packet);fresh.push(packet);
         }
         if(!fresh.length)return;
+        // Validate causal dependencies and aggregate limits in the same Rust engine.
+        const replica=await bridge.emptyReplica();
+        for(const packet of packetCache)replica.restore(packet);
+        for(const packet of fresh){replica.validate(packet);replica.restore(packet);}
+        if(!isCurrent())throw new Error("Сеанс завершён");
         await persistBatch(db,fresh);
         for(const packet of fresh){bridge.restore(packet);recordPacket(packet);}
         if(initialSync){
@@ -364,6 +373,11 @@ try{
   let replayingHistory=false;
   const opId=packet=>packet.slice(18,34);
   const historyLimit=4096;
+  function trimHistory(items){
+    let start=Math.max(0,items.length-historyLimit);
+    while(start>0&&start<items.length&&items[start].group&&items[start-1].group===items[start].group)start++;
+    return items.slice(start);
+  }
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
@@ -464,7 +478,7 @@ try{
           const shared=bridge.ownedFields(target,prev.operation,prev.mask&pending,segment);
           if(shared){predecessors.push({operation:prev.operation,mask:shared});pending&=~shared;}
         }
-        nextHistory={undo:[...history.undo,{target,before,after,mask,segment,operation,predecessors,page:currentPage}].slice(-historyLimit),redo:[]};
+        nextHistory={undo:trimHistory([...history.undo,{target,before,after,mask,segment,operation,predecessors,page:currentPage}]),redo:[]};
       }else if(transition){
         const {direction,item}=transition;
         const moved={...item,mask,operation};
@@ -484,7 +498,7 @@ try{
           else updated[i]={...prev,operation};
           pending&=~shared;
         }
-        nextHistory=direction==="undo"?{undo:updated.slice(-historyLimit),redo:[...history.redo,moved].slice(-historyLimit)}:{undo:[...history.undo,moved].slice(-historyLimit),redo:updated.slice(-historyLimit)};
+        nextHistory=direction==="undo"?{undo:trimHistory(updated),redo:trimHistory([...history.redo,moved])}:{undo:trimHistory([...history.undo,moved]),redo:trimHistory(updated)};
       }
       const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirmEdit();acceptHistory(nextHistory,merged);recordPacket(packet);renderer.invalidate();fitIfIdle();
       void connection.pump().catch(()=>connection.interrupt());report("Изменение сохранено");return true;
@@ -529,6 +543,19 @@ try{
     try{
       const latest=history[direction].at(-1);if(!latest||(latest.page??"1")!==currentPage)return;
       const group=latest.group;
+      // Reject a stale grouped action before persisting any of its members.
+      if(group){
+        const members=[];
+        for(let i=history[direction].length-1;i>=0&&history[direction][i].group===group;i--)members.push(history[direction][i]);
+        const owned=members.every(item=>item.kind==="text"
+          ?keyText(bridge.textWinner(item.after.object)?.operation)===keyText(item.operation)
+          :bridge.ownedFields(item.target,item.operation,item.mask,item.segment)===item.mask);
+        if(!owned){report("Группа изменена другим действием; отмена не выполнена");return;}
+        const envelope=members.some(item=>item.replacement===true||(
+          item.kind==="text"&&packetCache.some(p=>new Uint8Array(p)[1]===11&&key(p)===keyText(item.operation))
+        ));
+        if(envelope){await replayReplacement(direction,members);return;}
+      }
       do{
         const before=history[direction].at(-1);
         if(!before)break;
@@ -536,6 +563,32 @@ try{
         if(history[direction].at(-1)===before)break;
       }while(group&&history[direction].at(-1)?.group===group);
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
+  }
+  async function replayReplacement(direction,members){
+    saving=true;updateEditControls();
+    try{
+      const textMembers=members.filter(item=>item.kind==="text");
+      const inkMembers=members.filter(item=>item.kind!=="text");
+      if(!textMembers.length||!inkMembers.length||inkMembers.some(item=>item.mask!==1))throw Error("Неполная группа преобразования");
+      const texts=bridge.prepareTexts(textMembers.map(item=>direction==="undo"?item.before:item.after));
+      const edits=inkMembers.map(item=>bridge.prepareReplacementVisibility(item.target,item.operation));
+      const packet=bridge.prepareInkReplacement([...texts,...edits]);
+      const operations=new Map([...textMembers.map((item,i)=>[item,opId(texts[i])]),...inkMembers.map((item,i)=>[item,opId(edits[i])])]);
+      const remaining=history[direction].slice(0,-members.length);
+      const moved=members.map(item=>({...item,operation:operations.get(item),replacement:true}));
+      // Transfer ownership of the preceding action only for the exact field it owned.
+      for(const item of inkMembers){
+        const index=remaining.findLastIndex(prev=>prev.kind!=="text"&&prev.mask===1&&keyText(prev.target)===keyText(item.target)&&(item.predecessors??[]).some(p=>p.mask===1&&keyText(p.operation)===keyText(prev.operation)));
+        if(index>=0)remaining[index]={...remaining[index],operation:operations.get(item)};
+      }
+      const next=direction==="undo"?{undo:remaining,redo:trimHistory([...history.redo,...moved])}:{undo:trimHistory([...history.undo,...moved]),redo:remaining};
+      const merged=mergeHistory(next);
+      await persistBatch(db,[packet],merged);
+      bridge.restore(packet);recordPacket(packet);acceptHistory(next,merged);renderer.invalidate();
+      void connection.pump().catch(()=>connection.interrupt());
+      report("Преобразование сохранено");
+    }catch(error){report("Преобразование не сохранено: "+error.message);}
+    finally{saving=false;notifyWrites();updateEditControls();}
   }
   async function commitText(value,transition=null,source=null){
     if(editingBlocked()||saving||importing||active!==null||erasing||drag||(!transition&&replayingHistory))return false;
@@ -561,9 +614,9 @@ try{
           return {target,before:current,after:{...current,visible:false},mask:1,segment:0,predecessors,group,page:currentPage};
         });
         hidden=bridge.prepareHide(entries.map(e=>e.target));
-        entries.forEach((entry,i)=>entry.operation=opId(hidden[i]));
-        for(const text of afters)entries.push({kind:"text",before:{...text,visible:false},after:text,operation:text.operation,predecessor:null,group,page:currentPage});
-        next={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+        entries.forEach((entry,i)=>{entry.operation=opId(hidden[i]);entry.replacement=true;});
+        for(const text of afters)entries.push({kind:"text",before:{...text,visible:false},after:text,operation:text.operation,predecessor:null,group,replacement:true,page:currentPage});
+        next={undo:trimHistory([...history.undo,...entries]),redo:[]};
       }else if(transition){
         const {direction,item}=transition;
         const remaining=history[direction].slice(0,-1);
@@ -573,9 +626,13 @@ try{
         const moved={...item,operation};
         next=direction==="undo"?{undo:remaining,redo:[...history.redo,moved]}:{undo:[...history.undo,moved],redo:remaining};
       }else{
-        next={undo:[...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}].slice(-historyLimit),redo:[]};
+        next={undo:trimHistory([...history.undo,{kind:"text",before:before??{...after,visible:false},after,operation,predecessor:before?.operation??null,page:currentPage}]),redo:[]};
       }
-      const merged=mergeHistory(next);await persistBatch(db,[...packets,...hidden],merged);if(hidden.length)bridge.confirmEraser();for(const packet of packets)bridge.restore(packet);for(const p of [...packets,...hidden])recordPacket(p);acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
+      const durable=hidden.length?[bridge.prepareInkReplacement(packets)]:packets;
+      const merged=mergeHistory(next);await persistBatch(db,durable,merged);
+      if(hidden.length)bridge.cancelEraser();
+      for(const packet of durable){bridge.restore(packet);recordPacket(packet);}
+      acceptHistory(next,merged);renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
     }catch(error){bridge.cancelEraser();report("Текст: "+error.message);return false;}
     finally{saving=false;notifyWrites();updateEditControls();}
   }
@@ -966,7 +1023,7 @@ try{
       });
       entries.push(...textPackets.map((packet,i)=>({kind:"text",before:texts[i],after:decodeText(packet),operation:opId(packet),predecessor:texts[i].operation,group,page:currentPage})));
       // Keep the entire clear action undoable, even on a large page.
-      const nextHistory={undo:[...history.undo.slice(-Math.max(1,historyLimit-entries.length)),...entries],redo:[]};
+      const nextHistory={undo:entries.length>=historyLimit?entries:trimHistory([...history.undo,...entries]),redo:[]};
       const merged=mergeHistory(nextHistory);
       renderer.invalidate();
       await persistBatch(db,[...packets,...textPackets],merged);
@@ -1388,7 +1445,7 @@ try{
     }catch(error){report("Экспорт PDF: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
   };
-  el("document-export").onclick=async()=>{
+  el("conflict-copy").onclick=el("document-export").onclick=async()=>{
     if(pageBusy())return;
     try{
       const data=encodeDocument(await listPackets(db));
@@ -1486,7 +1543,7 @@ try{
           const before={...bridge.objectState(target),visible:true};
           return {target,segment,mask:32,before,after:{...before,visible:false},operation:opId(packet),predecessors:[],group:gesture.group,page:currentPage};
         });
-        const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]};
+        const nextHistory={undo:trimHistory([...history.undo,...entries]),redo:[]};
         const merged=mergeHistory(nextHistory);await persistBatch(db,packets,merged);
         bridge.confirmEraser();gesture.hits=[];acceptHistory(nextHistory,merged);
         for(const packet of packets)recordPacket(packet);
@@ -1579,7 +1636,7 @@ try{
         {target,before,after:{...before,visible:false},mask:1,segment:0,operation:opId(hidden),predecessors:[{operation:new ArrayBuffer(16),mask:1}],group,page:currentPage},
         {target:newTarget,before:initial,after:{...initial,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],group,page:currentPage}
       ];
-      const nextHistory={undo:[...history.undo,...entries].slice(-historyLimit),redo:[]},merged=mergeHistory(nextHistory);
+      const nextHistory={undo:trimHistory([...history.undo,...entries]),redo:[]},merged=mergeHistory(nextHistory);
       await persistBatch(db,[replacement,hidden],merged);
       bridge.confirmEdit();bridge.restore(replacement);acceptHistory(nextHistory,merged);
       recordPacket(replacement);recordPacket(hidden);
@@ -1598,7 +1655,7 @@ try{
     try{
       const packet=bridge.prepare(active,Number(el("smooth").value));
       const target=opId(packet),before={visible:false,dx:0,dy:0,scale:1,rotation:0,layer:0};
-      const nextHistory={undo:[...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}].slice(-historyLimit),redo:[]};
+      const nextHistory={undo:trimHistory([...history.undo,{target,before,after:{...before,visible:true},mask:1,segment:0,operation:new ArrayBuffer(16),predecessors:[],page:currentPage}]),redo:[]};
       const merged=mergeHistory(nextHistory);await persist(db,packet,merged);bridge.confirm();acceptHistory(nextHistory,merged);streaming=false;recordPacket(packet);active=null;if(smartWriting&&el("tool").value==="0"){if(!handwriting)handwriting={automatic:true,page:currentPage,pending:[],groups:[],ink:[],features:[]};}if(handwriting?.page===currentPage&&el("tool").value==="0"){handwriting.pending.push(target);if(handwriting.automatic){
         handwriting.ended=strokeEnded;
         const alphabet=el("handwriting-alphabet").value;
@@ -1646,6 +1703,10 @@ try{
   }else if(boardId&&autoReconnect){
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}
+  }else if(boardId&&conflicted){
+    el("conflict-copy").hidden=false;
+    el("network-status").textContent="Конфликт преобразования · локальные данные сохранены";
+    el("reconnect-now").hidden=false;
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
   // Only an explicitly connected room may wake; a local board or manual pause stays offline.
   const refreshNetwork=()=>connection.setOnline(navigator.onLine!==false);

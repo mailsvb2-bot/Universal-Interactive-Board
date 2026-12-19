@@ -306,6 +306,18 @@ pub extern "C" fn restore() -> i32 {
             return -1;
         }
         let message = Message::decode(&state.buffer);
+        if let Ok(Message::InkReplacement {
+            room: 1,
+            texts,
+            hides,
+        }) = message
+        {
+            return if state.board.apply_ink_replacement(&texts, &hides).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
         if let Ok(Message::Text { room: 1, edit }) = message {
             return if state.board.apply_text(edit).is_ok() {
                 0
@@ -389,6 +401,18 @@ pub extern "C" fn render_stroke(index: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn validate_packet() -> i32 {
     STATE.with_borrow(|state| {
+        if let Ok(Message::InkReplacement {
+            room: 1,
+            texts,
+            hides,
+        }) = Message::decode(&state.buffer)
+        {
+            return if state.board.validate_ink_replacement(&texts, &hides).is_ok() {
+                0
+            } else {
+                -1
+            };
+        }
         if let Ok(Message::Text { room: 1, edit }) = Message::decode(&state.buffer) {
             return if state.board.validate_text(&edit).is_ok() {
                 0
@@ -1480,6 +1504,102 @@ pub extern "C" fn recognize_digit(alphabet: u32) -> i32 {
             .collect::<Vec<_>>()
             .join(",")
             .into_bytes();
+        state.buffer.len() as i32
+    })
+}
+
+/// Pack prepared text and staged visibility edits using the canonical codec.
+#[no_mangle]
+pub extern "C" fn prepare_ink_replacement() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some() || state.staged_edit.is_some() || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let mut texts = Vec::new();
+        let mut hides = state.staged_eraser.clone();
+        let mut rest = state.buffer.as_slice();
+        while !rest.is_empty() {
+            let Some((size, tail)) = rest.split_at_checked(4) else {
+                return -1;
+            };
+            let size = u32::from_le_bytes(size.try_into().unwrap()) as usize;
+            let Some((packet, tail)) = tail.split_at_checked(size) else {
+                return -1;
+            };
+            match Message::decode(packet) {
+                Ok(Message::Text { room: 1, edit }) => texts.push(edit),
+                Ok(Message::Edit { room: 1, edit }) if state.staged_eraser.is_empty() => {
+                    hides.push(edit);
+                }
+                _ => return -1,
+            }
+            if texts.len() > 128 || hides.len() > 512 {
+                return -1;
+            }
+            rest = tail;
+        }
+        if state.board.validate_ink_replacement(&texts, &hides) != Ok(uib_board::Outcome::Applied) {
+            return -1;
+        }
+        let Ok(packet) = (Message::InkReplacement {
+            room: 1,
+            texts,
+            hides,
+        })
+        .encode() else {
+            return -1;
+        };
+        state.buffer = packet;
+        state.buffer.len() as i32
+    })
+}
+
+/// Prepare a visibility compensation for an envelope without staging a mutation.
+#[no_mangle]
+pub extern "C" fn prepare_replacement_visibility() -> i32 {
+    STATE.with_borrow_mut(|state| {
+        if state.staged.is_some()
+            || state.staged_edit.is_some()
+            || !state.staged_eraser.is_empty()
+            || state.input.preview().is_some()
+        {
+            return -1;
+        }
+        let Ok(bytes) = <&[u8; 64]>::try_from(state.buffer.as_slice()) else {
+            return -1;
+        };
+        let target = u128::from_le_bytes(bytes[..16].try_into().unwrap());
+        let source = u128::from_le_bytes(bytes[16..32].try_into().unwrap());
+        let id = u128::from_le_bytes(bytes[32..48].try_into().unwrap());
+        let author = u128::from_le_bytes(bytes[48..64].try_into().unwrap());
+        if !state.board.on_active_page(target)
+            || state
+                .board
+                .owned_fields(target, source, uib_board::edit::VISIBILITY, 0)
+                != uib_board::edit::VISIBILITY
+        {
+            return -1;
+        }
+        let Some(old) = state.board.edit(source) else {
+            return -1;
+        };
+        let Some(clock) = state.board.max_edit_clock().checked_add(1) else {
+            return -1;
+        };
+        let mut edit = *old;
+        edit.id = id;
+        edit.clock = clock;
+        edit.visible = !old.visible;
+        edit.author = author;
+        edit.parent = source;
+        if state.board.validate_edit(edit) != Ok(uib_board::Outcome::Applied) {
+            return -1;
+        }
+        let Ok(packet) = (Message::Edit { room: 1, edit }).encode() else {
+            return -1;
+        };
+        state.buffer = packet;
         state.buffer.len() as i32
     })
 }

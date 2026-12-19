@@ -150,7 +150,8 @@ impl RoomRuntime {
         let message =
             Message::decode(bytes).map_err(|e| RuntimeError::Sync(SyncError::Codec(e)))?;
         let room = match &message {
-            Message::Text { room, .. }
+            Message::InkReplacement { room, .. }
+            | Message::Text { room, .. }
             | Message::PageBegin { room, .. }
             | Message::PageStroke { room, .. }
             | Message::Page { room, .. }
@@ -165,6 +166,7 @@ impl RoomRuntime {
             return Err(RuntimeError::Sync(SyncError::WrongRoom));
         }
         let committed_id = match &message {
+            Message::InkReplacement { texts, .. } => texts.first().map(|text| text.id),
             Message::Text { edit, .. } => Some(edit.id),
             Message::Page { edit, .. } => Some(edit.id),
             Message::Edit { edit, .. } => Some(edit.id),
@@ -172,7 +174,10 @@ impl RoomRuntime {
             _ => None,
         };
         let completed = match &message {
-            Message::Text { .. } | Message::Page { .. } | Message::Edit { .. } => {
+            Message::InkReplacement { .. }
+            | Message::Text { .. }
+            | Message::Page { .. }
+            | Message::Edit { .. } => {
                 self.authorize(grant, true, now)?;
                 None
             }
@@ -367,7 +372,11 @@ impl RoomRuntime {
         let mut bytes = 0;
         let mut packets = Vec::new();
         for id in ids {
-            let size = if self.journal.board().text_operation(id).is_some() {
+            let size = if self.journal.replacement(id).is_some() {
+                self.journal
+                    .operation_size(id)
+                    .ok_or(RuntimeError::Sync(SyncError::UnknownStroke))?
+            } else if self.journal.board().text_operation(id).is_some() {
                 18 + crate::text::RECORD_SIZE
             } else if self.journal.board().pages().operation(id).is_some() {
                 275

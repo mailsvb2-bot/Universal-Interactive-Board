@@ -177,3 +177,89 @@ test("foreground recovery fences a cancelled timer and revocation prevents autom
   c.setOnline(false);c.setOnline(true);c.wake();
   assert.equal(c.retryTimer,null);assert.equal(c.wanted,false);
 });
+
+test("ink conflict stops automatic retransmission without acknowledging or deleting local work",async()=>{
+  const packet=new ArrayBuffer(66),v=new DataView(packet);v.setUint8(0,1);v.setUint8(1,11);v.setUint8(18,9);
+  const packets=[packet],sent=[],reports=[],conflicts=[];let closed=false;
+  const socket={readyState:1,bufferedAmount:0,send:p=>sent.push(p),close(){closed=true;}};
+  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:m=>reports.push(m),onConflict:()=>conflicts.push([c.wanted,c.paired]),endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,recover:async()=>null,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  await c.message(socket,"replay-end",c.generation);
+  const key="09"+"00".repeat(15);
+  assert(c.pending.has(key));
+  await c.message(socket,"ink-conflict:"+key,c.generation);
+  assert.deepEqual(conflicts,[[false,false]]);
+  assert.equal(closed,true);assert.equal(c.stopped,true);
+  assert.equal(c.confirmed.has(key),false);assert.deepEqual(packets,[packet]);
+  assert.match(reports.at(-1),/Конфликт/);
+  socket.onclose();
+  c.wake();
+  c.setOnline(false);
+  c.setOnline(true);
+  assert.equal(c.retryTimer,null);
+  assert.equal(c.stopped,true);
+  assert.deepEqual(packets,[packet]);
+  assert.match(reports.at(-1),/Конфликт/);
+  c.recoverConnection();
+  assert.notEqual(c.retryTimer,null);
+  c.close();
+});
+
+test("late packets from a conflicted socket cannot publish or acknowledge work",async()=>{
+  const make=(kind,n)=>{const p=new ArrayBuffer(66),v=new DataView(p);v.setUint8(0,1);v.setUint8(1,kind);v.setUint8(18,n);return p;};
+  const local=make(11,9),late=make(1,7),journal=[local],sent=[],reports=[];
+  const socket={readyState:1,bufferedAmount:0,send:p=>sent.push(p),close(){this.readyState=2;}};
+  const c=new RoomConnection({packets:()=>journal,receive:async p=>journal.push(p),preview:()=>{},report:m=>reports.push(m),
+    endpoint:()=>"wss://example.test/room",socketFactory:()=>socket,schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(socket,"paired-editor",c.generation);
+  await c.message(socket,"replay-end",c.generation);
+  const oldOnMessage=socket.onmessage;
+  await c.message(socket,"ink-conflict:09"+"00".repeat(15),c.generation);
+  const sentBefore=sent.slice();
+  oldOnMessage({data:late});await c.chain;
+  assert.deepEqual(journal,[local]);
+  assert.deepEqual(sent,sentBefore);
+  assert.match(reports.at(-1),/Конфликт/);
+  assert.equal(c.paired,false);
+});
+
+test("late readiness cannot unlock editing on a replacement room connection",async()=>{
+  let resolvePackets;
+  const transitions=[],reports=[];
+  const socket=()=>({readyState:1,bufferedAmount:0,send(){},close(){}});
+  const first=socket(),next=socket(),sockets=[first,next];
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:v=>reports.push(v),onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>sockets.shift(),schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(first,"paired-editor",c.generation);
+  await c.message(first,"replay-end",c.generation);
+  c.packets=()=>new Promise(resolve=>{resolvePackets=resolve;});
+  const pending=c.message(first,"ready",c.generation);
+  assert.equal(typeof resolvePackets,"function");
+  c.connect("b".repeat(64));await c.message(next,"paired-editor",c.generation);
+  resolvePackets([]);await pending;
+  assert.equal(c.synchronizing,true);assert.equal(c.serverReady,false);
+  assert.deepEqual(transitions,[true,true]);
+  assert.equal(reports.includes("Подключено"),false);
+  c.packets=()=>[];
+  await c.message(next,"replay-end",c.generation);
+  await c.message(next,"ready",c.generation);
+  assert.deepEqual(transitions,[true,true,false]);assert.equal(c.serverReady,true);
+  c.close();
+});
+
+test("a previous room journal failure cannot close the replacement socket",async()=>{
+  let rejectPackets;
+  const ticks=[];
+  const socket=()=>({readyState:1,bufferedAmount:0,closed:0,send(){},close(){this.closed++;}});
+  const first=socket(),next=socket(),sockets=[first,next];
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report(){},endpoint:()=>"wss://example.test/room",socketFactory:()=>sockets.shift(),schedule:(fn,delay)=>{if(delay<15000)ticks.push(fn);return ticks.length;},unschedule(){}});
+  c.connect("a".repeat(64));await c.message(first,"paired-editor",c.generation);
+  await c.message(first,"replay-end",c.generation);await c.message(first,"ready",c.generation);
+  c.packets=()=>new Promise((_resolve,reject)=>{rejectPackets=reject;});
+  ticks[0]();
+  assert.equal(typeof rejectPackets,"function");
+  c.connect("b".repeat(64));await c.message(next,"paired-editor",c.generation);
+  rejectPackets(Error("old journal read failed"));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(next.closed,0);assert.equal(c.ws,next);
+  c.close();
+});

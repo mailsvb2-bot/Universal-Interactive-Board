@@ -17,6 +17,11 @@ pub enum CodecError {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
+    InkReplacement {
+        room: u128,
+        texts: Vec<crate::text::TextEdit>,
+        hides: Vec<Edit>,
+    },
     Text {
         room: u128,
         edit: crate::text::TextEdit,
@@ -66,6 +71,7 @@ pub enum Message {
 impl Message {
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         let (kind, room) = match self {
+            Self::InkReplacement { room, .. } => (11, *room),
             Self::Text { room, .. } => (10, *room),
             Self::PageBegin { room, .. } => (9, *room),
             Self::PageStroke { room, .. } => (8, *room),
@@ -94,6 +100,9 @@ impl Message {
                 }
                 bytes.extend_from_slice(&encode(stroke));
                 bytes.extend_from_slice(&page.to_le_bytes());
+            }
+            Self::InkReplacement { texts, hides, .. } => {
+                bytes.extend_from_slice(&encode_replacement(texts, hides)?);
             }
             Self::Text { edit, .. } => bytes.extend_from_slice(&crate::text::encode(edit)?),
             Self::Page { edit, .. } => bytes.extend_from_slice(&encode_page(edit)?),
@@ -146,6 +155,10 @@ impl Message {
         }
         let payload = &bytes[PREFIX..];
         match bytes[1] {
+            11 => {
+                let (texts, hides) = decode_replacement(payload)?;
+                Ok(Self::InkReplacement { room, texts, hides })
+            }
             10 => Ok(Self::Text {
                 room,
                 edit: crate::text::decode(payload)?,
@@ -387,4 +400,75 @@ pub(crate) fn decode_page(bytes: &[u8]) -> Result<PageEdit, CodecError> {
         return Err(CodecError::InvalidRecord);
     }
     Ok(edit)
+}
+
+pub(crate) type Replacement = (Vec<crate::text::TextEdit>, Vec<Edit>);
+
+// Tagged and padded to a length distinct from every legacy journal record.
+pub(crate) fn encode_replacement(
+    texts: &[crate::text::TextEdit],
+    hides: &[Edit],
+) -> Result<Vec<u8>, CodecError> {
+    if texts.is_empty() || texts.len() > 128 || hides.is_empty() || hides.len() > 512 {
+        return Err(CodecError::InvalidRecord);
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&texts[0].id.to_le_bytes());
+    bytes.extend_from_slice(b"UIBRPL01");
+    bytes.extend_from_slice(&(texts.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&(hides.len() as u16).to_le_bytes());
+    for text in texts {
+        bytes.extend_from_slice(&crate::text::encode(text)?);
+    }
+    for &hide in hides {
+        let encoded = encode_edit(hide)?;
+        bytes.push(encoded.len() as u8);
+        bytes.extend_from_slice(&encoded);
+    }
+    let padding = (21 - bytes.len() % 16) % 16;
+    bytes.resize(bytes.len() + padding, 0);
+    if bytes.len() > MAX_RECORD {
+        return Err(CodecError::InvalidRecord);
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn decode_replacement(bytes: &[u8]) -> Result<Replacement, CodecError> {
+    if bytes.len() < 28
+        || bytes.len() > MAX_RECORD
+        || bytes.len() % 16 != 5
+        || &bytes[16..24] != b"UIBRPL01"
+    {
+        return Err(CodecError::InvalidRecord);
+    }
+    let count = u16::from_le_bytes(bytes[24..26].try_into().unwrap()) as usize;
+    let hides_count = u16::from_le_bytes(bytes[26..28].try_into().unwrap()) as usize;
+    if !(1..=128).contains(&count) || !(1..=512).contains(&hides_count) {
+        return Err(CodecError::InvalidRecord);
+    }
+    let mut rest = &bytes[28..];
+    let mut texts = Vec::with_capacity(count);
+    let mut hides = Vec::with_capacity(hides_count);
+    for _ in 0..count {
+        let (record, tail) = rest
+            .split_at_checked(crate::text::RECORD_SIZE)
+            .ok_or(CodecError::InvalidRecord)?;
+        texts.push(crate::text::decode(record)?);
+        rest = tail;
+    }
+    for _ in 0..hides_count {
+        let (&len, tail) = rest.split_first().ok_or(CodecError::InvalidRecord)?;
+        let (record, tail) = tail
+            .split_at_checked(usize::from(len))
+            .ok_or(CodecError::InvalidRecord)?;
+        hides.push(decode_edit(record)?);
+        rest = tail;
+    }
+    if bytes[..16] != texts[0].id.to_le_bytes()
+        || rest.len() >= 16
+        || rest.iter().any(|&byte| byte != 0)
+    {
+        return Err(CodecError::InvalidRecord);
+    }
+    Ok((texts, hides))
 }
