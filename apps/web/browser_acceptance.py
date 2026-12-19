@@ -730,6 +730,30 @@ def run():
                         expect(phone.locator("#network-status")).to_contain_text("Конфликт преобразования")
                         phone.evaluate("window.dispatchEvent(new Event('pageshow'))")
                         assert len(sockets)==1 and journal(phone,ordered=True)==pending
+                        # Keep a portable, byte-for-byte copy without reconnecting
+                        # or overwriting the shared room or an existing local board.
+                        phone.locator("#mobile-menu").click()
+                        phone.locator(".advanced > summary").click()
+                        with phone.expect_download() as downloaded:
+                            phone.locator("#document-export").click()
+                        backup=ART/"conflicted-board.uib"
+                        downloaded.value.save_as(backup)
+                        local_ctx=browser.new_context(ignore_https_errors=True)
+                        try:
+                            local=local_ctx.new_page()
+                            local.goto(ORIGIN)
+                            expect(local.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            local.locator("#document-import").set_input_files(backup)
+                            expect(local.locator("#status")).to_contain_text("Документ импортирован")
+                            assert journal(local,ordered=True)==pending, "Local copy lost or reordered operations"
+                            local.reload()
+                            expect(local.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            assert journal(local,ordered=True)==pending, "Imported copy did not survive reload"
+                        finally:
+                            local_ctx.close()
+                        assert len(sockets)==1 and journal(phone,ordered=True)==pending
+                        phone.locator(".advanced > summary").click()
+                        phone.locator("#mobile-menu-close").click()
                         phone.locator("#mobile-menu").click()
                         phone.locator("#reconnect-now").click()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
