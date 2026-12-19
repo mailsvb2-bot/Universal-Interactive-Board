@@ -733,9 +733,8 @@ def run():
                         # Keep a portable, byte-for-byte copy without reconnecting
                         # or overwriting the shared room or an existing local board.
                         phone.locator("#mobile-menu").click()
-                        phone.locator(".advanced > summary").click()
                         with phone.expect_download() as downloaded:
-                            phone.locator("#document-export").click()
+                            phone.get_by_role("button", name="Сохранить локальную копию UIB").click()
                         backup=ART/"conflicted-board.uib"
                         downloaded.value.save_as(backup)
                         local_ctx=browser.new_context(ignore_https_errors=True)
@@ -752,14 +751,12 @@ def run():
                         finally:
                             local_ctx.close()
                         assert len(sockets)==1 and journal(phone,ordered=True)==pending
-                        phone.locator(".advanced > summary").click()
-                        phone.locator("#mobile-menu-close").click()
-                        phone.locator("#mobile-menu").click()
                         phone.locator("#reconnect-now").click()
                         expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
                         assert len(sockets)==2 and journal(phone,ordered=True)==pending
                         saved=phone.evaluate('JSON.parse(sessionStorage.getItem("uib-board-session"))')
                         assert saved["connected"] and not saved["conflicted"]
+                        expect(phone.locator("#conflict-copy")).to_be_hidden()
                         assert not errors,errors
                         print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations; conflict pause survives reload")
                     finally:

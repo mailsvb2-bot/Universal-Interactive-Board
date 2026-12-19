@@ -113,12 +113,12 @@ try{
     packets:()=>packetCache,
     recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
     onRole:()=>{remember();updateEditControls();},
-    onConflict:()=>{conflicted=true;remember(false);},
+    onConflict:()=>{conflicted=true;el("conflict-copy").hidden=false;remember(false);},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
       if(!pending){
-        if(conflicted){conflicted=false;remember();}
+        if(conflicted){conflicted=false;el("conflict-copy").hidden=true;remember();}
         syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");
         initialSync=false;renderer.restoring=false;refreshPages();
         if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;
@@ -1445,7 +1445,7 @@ try{
     }catch(error){report("Экспорт PDF: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
   };
-  el("document-export").onclick=async()=>{
+  el("conflict-copy").onclick=el("document-export").onclick=async()=>{
     if(pageBusy())return;
     try{
       const data=encodeDocument(await listPackets(db));
@@ -1704,6 +1704,7 @@ try{
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}
   }else if(boardId&&conflicted){
+    el("conflict-copy").hidden=false;
     el("network-status").textContent="Конфликт преобразования · локальные данные сохранены";
     el("reconnect-now").hidden=false;
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
