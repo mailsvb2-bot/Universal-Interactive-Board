@@ -160,8 +160,12 @@ export class RoomConnection {
         // Retry through the existing bounded timer, not a tight request loop.
         return;
       }
-      if(this.synchronizing&&!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length)){
-        this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
+      if(this.synchronizing&&!this.pending.size){
+        const length=this.editor?(await this.packets()).length:0;
+        if(this.ws!==ws||this.generation!==generation)return;
+        if(this.serverReady&&!this.pending.size&&this.cursor>=length){
+          this.synchronizing=false;this.initialStarted=0;this.initialDeadline=0;this.retries=0;this.onSync?.(false);this.report("Подключено");
+        }
       }
       this.progress();return;
     }
@@ -176,7 +180,11 @@ export class RoomConnection {
       await this.pump();
       if(this.ws!==ws||this.generation!==generation)return;
       if(!this.replayCaughtUp)this.requestReplay();
-      else if(!this.pending.size&&(!this.editor||this.cursor>=(await this.packets()).length))this.verifyReady();
+      else if(!this.pending.size){
+        const length=this.editor?(await this.packets()).length:0;
+        if(this.ws!==ws||this.generation!==generation)return;
+        if(this.replayCaughtUp&&!this.pending.size&&this.cursor>=length)this.verifyReady();
+      }
       this.progress();return;
     }
     if(!(data instanceof ArrayBuffer)||data.byteLength<18)throw new Error("Protocol");
@@ -187,7 +195,9 @@ export class RoomConnection {
       if(data.byteLength!==34)throw new Error("ACK");
       const key=id(data);
       if(this.pending.delete(key)){this.confirmed.add(key);this.ackDeadline=this.pending.size?Date.now()+15000:0;}
-      await this.pump();this.progress();
+      await this.pump();
+      if(this.ws!==ws||this.generation!==generation)return;
+      this.progress();
       if(this.synchronizing&&!this.pending.size)this.requestReplay();
       return;
     }
@@ -231,7 +241,8 @@ export class RoomConnection {
       if((this.replayDeadline&&now>=this.replayDeadline)||(this.ackDeadline&&now>=this.ackDeadline)||(this.verifyDeadline&&now>=this.verifyDeadline)){
         this.report("Синхронизация не подтверждена. Восстанавливаем связь…");this.interrupt();return;
       }
-      try{this.requestReplay();void this.pump().catch(()=>this.ws?.close());}
+      const ws=this.ws;
+      try{this.requestReplay();void this.pump().catch(()=>{if(this.ws===ws&&this.generation===generation)ws?.close();});}
       catch{this.interrupt();return;}
       this.tick(generation);
     },this.low?1000:Math.min(1000,100*2**this.idlePolls));

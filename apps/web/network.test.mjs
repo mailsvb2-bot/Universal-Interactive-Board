@@ -222,3 +222,44 @@ test("late packets from a conflicted socket cannot publish or acknowledge work",
   assert.match(reports.at(-1),/Конфликт/);
   assert.equal(c.paired,false);
 });
+
+test("late readiness cannot unlock editing on a replacement room connection",async()=>{
+  let resolvePackets;
+  const transitions=[],reports=[];
+  const socket=()=>({readyState:1,bufferedAmount:0,send(){},close(){}});
+  const first=socket(),next=socket(),sockets=[first,next];
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:v=>reports.push(v),onSync:v=>transitions.push(v),endpoint:()=>"wss://example.test/room",socketFactory:()=>sockets.shift(),schedule:()=>1,unschedule:()=>{}});
+  c.connect("a".repeat(64));await c.message(first,"paired-editor",c.generation);
+  await c.message(first,"replay-end",c.generation);
+  c.packets=()=>new Promise(resolve=>{resolvePackets=resolve;});
+  const pending=c.message(first,"ready",c.generation);
+  assert.equal(typeof resolvePackets,"function");
+  c.connect("b".repeat(64));await c.message(next,"paired-editor",c.generation);
+  resolvePackets([]);await pending;
+  assert.equal(c.synchronizing,true);assert.equal(c.serverReady,false);
+  assert.deepEqual(transitions,[true,true]);
+  assert.equal(reports.includes("Подключено"),false);
+  c.packets=()=>[];
+  await c.message(next,"replay-end",c.generation);
+  await c.message(next,"ready",c.generation);
+  assert.deepEqual(transitions,[true,true,false]);assert.equal(c.serverReady,true);
+  c.close();
+});
+
+test("a previous room journal failure cannot close the replacement socket",async()=>{
+  let rejectPackets;
+  const ticks=[];
+  const socket=()=>({readyState:1,bufferedAmount:0,closed:0,send(){},close(){this.closed++;}});
+  const first=socket(),next=socket(),sockets=[first,next];
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report(){},endpoint:()=>"wss://example.test/room",socketFactory:()=>sockets.shift(),schedule:(fn,delay)=>{if(delay<15000)ticks.push(fn);return ticks.length;},unschedule(){}});
+  c.connect("a".repeat(64));await c.message(first,"paired-editor",c.generation);
+  await c.message(first,"replay-end",c.generation);await c.message(first,"ready",c.generation);
+  c.packets=()=>new Promise((_resolve,reject)=>{rejectPackets=reject;});
+  ticks[0]();
+  assert.equal(typeof rejectPackets,"function");
+  c.connect("b".repeat(64));await c.message(next,"paired-editor",c.generation);
+  rejectPackets(Error("old journal read failed"));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(next.closed,0);assert.equal(c.ws,next);
+  c.close();
+});
