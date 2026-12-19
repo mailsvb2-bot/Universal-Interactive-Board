@@ -742,12 +742,32 @@ def run():
                             local=local_ctx.new_page()
                             local.goto(ORIGIN)
                             expect(local.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            archived = backup.read_bytes()
+                            broken = ART/"truncated-board.uib"
+                            broken.write_bytes(archived[:-1])
+                            local.locator("#document-import").set_input_files(broken)
+                            expect(local.locator("#status")).to_contain_text("Импорт:")
+                            assert not journal(local), "Corrupt archive wrote a partial document"
                             local.locator("#document-import").set_input_files(backup)
                             expect(local.locator("#status")).to_contain_text("Документ импортирован")
+                            expect(local.locator("#document-import")).to_be_disabled()
                             assert journal(local,ordered=True)==pending, "Local copy lost or reordered operations"
                             local.reload()
                             expect(local.locator("#status")).to_contain_text("Готово",timeout=15000)
                             assert journal(local,ordered=True)==pending, "Imported copy did not survive reload"
+                            expect(local.locator("#document-import")).to_be_disabled()
+                            # The durable guard still owns the no-overwrite check.
+                            # Another tab may have stale empty UI state.
+                            local.evaluate("""async bytes=>{
+                                const {openStorage,decodeDocument,importEmptyDocument}=await import("./storage.js");
+                                const db=await openStorage();
+                                try{
+                                    await importEmptyDocument(db,decodeDocument(new Uint8Array(bytes).buffer));
+                                    throw new Error("Existing board accepted an overwrite");
+                                }catch(error){if(!String(error.message).includes("пустую"))throw error;}
+                                finally{db.close();}
+                            }""",list(archived))
+                            assert journal(local,ordered=True)==pending, "New import changed an occupied board"
                         finally:
                             local_ctx.close()
                         assert len(sockets)==1 and journal(phone,ordered=True)==pending
