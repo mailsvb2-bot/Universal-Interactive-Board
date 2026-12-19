@@ -33,8 +33,9 @@ export function restoreStorage(db, restore) {
   });
 }
 export function persist(db,packet,history=null) {return persistBatch(db,[packet],history);}
-export function persistBatch(db,packets,history=null) {
+export function persistBatch(db,packets,history=null,signal) {
   return new Promise((resolve,reject)=>{
+    signal?.throwIfAborted();
     // Strict durability where supported; transaction completion is required.
     const tx=db.transaction(["strokes","localHistory","recordings","recordingTimes"],"readwrite",{durability:"strict"});
     const records=tx.objectStore("recordings"),times=tx.objectStore("recordingTimes"),journal=tx.objectStore("strokes");
@@ -49,9 +50,13 @@ export function persistBatch(db,packets,history=null) {
       if(active){active.elapsed=elapsed;records.put(active);}
     };
     if(history)tx.objectStore("localHistory").put(history,"current");
-    tx.oncomplete=()=>resolve();
-    tx.onerror=()=>reject(tx.error);
-    tx.onabort=()=>reject(tx.error??new Error("Запись прервана"));
+    // If disconnect wins before commit, abort the whole journal transaction.
+    // Once committed, IndexedDB owns completion even if its event is queued.
+    const abort=()=>{try{tx.abort();}catch(error){if(error.name!=="InvalidStateError")throw error;}};
+    const release=()=>signal?.removeEventListener("abort",abort);
+    signal?.addEventListener("abort",abort,{once:true});
+    tx.oncomplete=()=>{release();resolve();};
+    tx.onabort=()=>{release();reject(signal?.reason??tx.error??new Error("Запись прервана"));};
   });
 }
 

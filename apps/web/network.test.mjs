@@ -263,3 +263,42 @@ test("a previous room journal failure cannot close the replacement socket",async
   assert.equal(next.closed,0);assert.equal(c.ws,next);
   c.close();
 });
+
+test("detached room aborts its pending durable write and cannot ACK or cancel its successor",async()=>{
+  const sockets=[],stored=[];
+  let entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const c=new RoomConnection({packets:()=>[],preview:()=>{},report:()=>{},
+    endpoint:()=>"wss://example.test/room",schedule:()=>1,unschedule:()=>{},
+    socketFactory:()=>{const sent=[];const ws={sent,bufferedAmount:0,readyState:1,send:v=>sent.push(v),close(){}};sockets.push(ws);return ws;},
+    receiveBatch:async(batch,current,signal)=>{
+      assert.ok(signal instanceof AbortSignal);
+      if(sockets.length===1){
+        entered(signal);
+        await new Promise((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+      }
+      assert.equal(current(),true);assert.equal(signal.aborted,false);
+      stored.push(...batch);
+    }});
+  const packet=new ArrayBuffer(66),bytes=new Uint8Array(packet);bytes[0]=1;bytes[1]=1;bytes[18]=7;
+  c.connect("a".repeat(64));
+  let ws=sockets[0];
+  await c.message(ws,"paired-viewer",c.generation);
+  await c.message(ws,packet,c.generation);
+  const old=c.message(ws,"replay-end",c.generation);
+  const startedOrError=Promise.race([started,old.then(()=>assert.fail("old write did not wait"))]);
+  const signal=await startedOrError;
+  const discarded=assert.rejects(old,{name:"AbortError"});
+  c.close();
+  assert.equal(signal.aborted,true);
+  await discarded;
+  assert.equal(ws.sent.some(p=>p instanceof Uint8Array),false);
+  c.connect("b".repeat(64));
+  ws=sockets[1];
+  await c.message(ws,"paired-viewer",c.generation);
+  await c.message(ws,packet,c.generation);
+  await c.message(ws,"replay-end",c.generation);
+  assert.deepEqual(stored,[packet]);
+  assert.equal(ws.sent.filter(p=>p instanceof Uint8Array).length,1);
+  c.close();
+});

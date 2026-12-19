@@ -10,7 +10,7 @@ export class RoomConnection {
     this.socketFactory=socketFactory??((url,protocol)=>new WebSocket(url,protocol));
     this.endpoint=endpoint??(()=>location.protocol==="https:"?"wss://"+location.host+"/room":null);
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
-    this.ws=null;this.paired=false;this.editor=false;this.role=null;
+    this.ws=null;this.receiveController=null;this.paired=false;this.editor=false;this.role=null;
     this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
     this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
     this.generation=0;this.recovering=null;this.retryIdentity=null;this.retries=0;this.pumping=null;this.replayPending=false;
@@ -71,7 +71,7 @@ export class RoomConnection {
       this.report("Ошибка защищённого соединения: "+error.message);
       this.reconnect();return;
     }
-    this.ws=ws;ws.binaryType="arraybuffer";
+    this.ws=ws;this.receiveController=new AbortController();ws.binaryType="arraybuffer";
     this.handshakeTimer=this.schedule(()=>{if(this.ws===ws&&!this.paired)ws.close();},15000);
     ws.onopen=()=>{if(this.ws===ws){try{ws.send(auth);}catch{ws.close();}}};
     ws.onmessage=e=>{
@@ -79,7 +79,7 @@ export class RoomConnection {
         if(this.ws!==ws||this.generation!==generation)return;
         await this.message(ws,e.data,generation);
       }).catch(error=>{
-        if(this.ws!==ws)return;
+        if(this.ws!==ws||this.generation!==generation)return;
         this.report("Ошибка синхронизации: "+error.message);
         ws.close();
       });
@@ -212,9 +212,10 @@ export class RoomConnection {
     if(!this.receiveBatch||this.inbound.length>=16||!this.replayPending)await this.flushInbound(ws,generation);
   }
   async flushInbound(ws,generation){
-    if(!this.inbound.length)return;
-    const batch=this.inbound.splice(0),current=()=>this.ws===ws&&this.generation===generation;
-    if(this.receiveBatch)await this.receiveBatch(batch,current);
+    if(!this.inbound.length||this.ws!==ws||this.generation!==generation)return;
+    const signal=this.receiveController.signal;
+    const batch=this.inbound.splice(0),current=()=>this.ws===ws&&this.generation===generation&&!signal.aborted;
+    if(this.receiveBatch)await this.receiveBatch(batch,current,signal);
     else for(const packet of batch)await this.receive(packet,current);
     if(!current())return;
     for(const packet of batch){
@@ -271,6 +272,7 @@ export class RoomConnection {
     }finally{if(this.pumping===ws){this.pumping=null;this.progress();}}
   }
   detach(){
+    this.receiveController?.abort();this.receiveController=null;
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.recovering=null;this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;

@@ -129,7 +129,7 @@ try{
     preview:packet=>{bridge.receivePreview(packet);renderer.request();},
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report(boardOwner?"Нет связи · изменения сохраняются локально":"Связь потеряна · локальная копия может быть неполной");}},
-    receiveBatch:async (packets,isCurrent)=>{
+    receiveBatch:async (packets,isCurrent,signal)=>{
       await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory);
       if(!isCurrent())throw new Error("Сеанс завершён");
       importing=true;updateEditControls();
@@ -149,7 +149,9 @@ try{
         for(const packet of packetCache)replica.restore(packet);
         for(const packet of fresh){replica.validate(packet);replica.restore(packet);}
         if(!isCurrent())throw new Error("Сеанс завершён");
-        await persistBatch(db,fresh);
+        await persistBatch(db,fresh,null,signal);
+        // Completion won the race with disconnect. Keep the durable local
+        // replica in step; RoomConnection still fences the outgoing ACK.
         for(const packet of fresh){bridge.restore(packet);recordPacket(packet);}
         if(initialSync){
           // Keep the live canvas unpublished while journal chunks arrive.

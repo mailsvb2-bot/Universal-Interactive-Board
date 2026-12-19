@@ -30,6 +30,51 @@ def journal(page, *, ordered=False):
       } finally {db.close();}
     }""",ordered)
 
+def verify_stale_room_write_is_atomic(page):
+    # Use a separate real IndexedDB journal. Close the room on the first add
+    # success, while the strict batch is still in the transaction.
+    result = page.evaluate("""async () => {
+      const {openStorage,persistBatch,listPackets}=await import("./storage.js");
+      const {RoomConnection}=await import("./network.js");
+      const localId=crypto.randomUUID().replaceAll("-",""),db=await openStorage(null,localId);
+      const sockets=[];
+      const room=new RoomConnection({packets:()=>[],preview:()=>{},report:()=>{},
+        endpoint:()=>location.origin.replace(/^https:/,"wss:")+"/room",
+        socketFactory:()=>{const sent=[];const ws={sent,bufferedAmount:0,readyState:1,send:v=>sent.push(v),close(){}};sockets.push(ws);return ws;},
+        schedule:()=>1,unschedule:()=>{},
+        receiveBatch:(batch,_current,signal)=>persistBatch(db,batch,null,signal)});
+      const packet=id=>{const bytes=new Uint8Array(66);bytes[0]=1;bytes[1]=1;bytes[18]=id;return bytes.buffer;};
+      const read=async ws=>{
+        await room.message(ws,"paired-viewer",room.generation);
+        for(const id of [1,2])await room.message(ws,packet(id),room.generation);
+        await room.message(ws,"replay-end",room.generation);
+      };
+      const add=IDBObjectStore.prototype.add;
+      let first=true,aborted=false;
+      try{
+        IDBObjectStore.prototype.add=function(...args){
+          const request=add.apply(this,args);
+          if(this.transaction.db===db&&this.name==="strokes"&&first){
+            first=false;
+            request.addEventListener("success",()=>room.close(),{once:true});
+          }
+          return request;
+        };
+        room.connect("a".repeat(64));
+        try{await read(sockets[0]);}catch(error){if(error.name!=="AbortError")throw error;aborted=true;}
+        const rolledBack=(await listPackets(db)).length;
+        IDBObjectStore.prototype.add=add;
+        room.connect("b".repeat(64));await read(sockets[1]);
+        const contents=(await listPackets(db)).map(p=>new Uint8Array(p)[18]);
+        const acks=sockets.map(ws=>ws.sent.filter(p=>p instanceof Uint8Array).length);
+        return {aborted,rolledBack,contents,acks};
+      }finally{
+        IDBObjectStore.prototype.add=add;room.close();db.close();indexedDB.deleteDatabase(db.name);
+      }
+    }""")
+    assert result == {"aborted":True,"rolledBack":0,"contents":[1,2],"acks":[0,2]}, result
+
+
 def replacement_texts(packet, text_count, hide_count):
     # Verify the durable envelope, then project its actual text records for
     # the existing renderer assertions. Do not count projected records as
@@ -777,6 +822,7 @@ def run():
                         saved=phone.evaluate('JSON.parse(sessionStorage.getItem("uib-board-session"))')
                         assert saved["connected"] and not saved["conflicted"]
                         expect(phone.locator("#conflict-copy")).to_be_hidden()
+                        verify_stale_room_write_is_atomic(phone)
                         assert not errors,errors
                         print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations; conflict pause survives reload")
                     finally:
