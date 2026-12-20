@@ -75,6 +75,43 @@ def verify_stale_room_write_is_atomic(page):
     assert result == {"aborted":True,"rolledBack":0,"contents":[1,2],"acks":[0,2]}, result
 
 
+
+def verify_committed_room_write_survives_disconnect(page):
+    # The durable transaction wins; the old transport still must not ACK it.
+    result = page.evaluate("""async () => {
+      const {openStorage,persistBatch,listPackets}=await import("./storage.js");
+      const {RoomConnection}=await import("./network.js");
+      const db=await openStorage(null,crypto.randomUUID().replaceAll("-",""));
+      const sockets=[];
+      const bytes=new Uint8Array(66);bytes[0]=1;bytes[1]=1;bytes[18]=7;
+      let first=true;
+      const room=new RoomConnection({packets:()=>[],preview:()=>{},report:()=>{},
+        endpoint:()=>"wss://loopback.test/room",schedule:()=>1,unschedule:()=>{},
+        socketFactory:()=>{const sent=[];const ws={sent,bufferedAmount:0,readyState:1,send:v=>sent.push(v),close(){}};sockets.push(ws);return ws;},
+        receiveBatch:async(batch,_current,signal)=>{
+          const known=new Set((await listPackets(db)).map(p=>new Uint8Array(p)[18]));
+          const fresh=batch.filter(p=>!known.has(new Uint8Array(p)[18]));
+          if(fresh.length)await persistBatch(db,fresh,null,signal);
+          if(first){first=false;room.close();}
+        }});
+      const read=async ws=>{
+        await room.message(ws,"paired-viewer",room.generation);
+        await room.message(ws,bytes.buffer,room.generation);
+        await room.message(ws,"replay-end",room.generation);
+      };
+      try{
+        room.connect("a".repeat(64));await read(sockets[0]);
+        const before=(await listPackets(db)).map(p=>new Uint8Array(p)[18]);
+        room.connect("b".repeat(64));await read(sockets[1]);
+        const after=(await listPackets(db)).map(p=>new Uint8Array(p)[18]);
+        const acks=sockets.map(ws=>ws.sent.filter(p=>p instanceof Uint8Array).length);
+        return {before,after,acks};
+      }finally{room.close();db.close();indexedDB.deleteDatabase(db.name);}
+    }""")
+    assert result == {"before":[7],"after":[7],"acks":[0,1]}, result
+
+
+
 def replacement_texts(packet, text_count, hide_count):
     # Verify the durable envelope, then project its actual text records for
     # the existing renderer assertions. Do not count projected records as
@@ -823,6 +860,7 @@ def run():
                         assert saved["connected"] and not saved["conflicted"]
                         expect(phone.locator("#conflict-copy")).to_be_hidden()
                         verify_stale_room_write_is_atomic(phone)
+                        verify_committed_room_write_survives_disconnect(phone)
                         assert not errors,errors
                         print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations; conflict pause survives reload")
                     finally:
