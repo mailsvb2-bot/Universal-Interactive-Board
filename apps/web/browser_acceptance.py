@@ -782,9 +782,25 @@ def run():
                         finally:
                             pending_context.close()
                         phone.add_init_script(offline_join)
+                        # Let the real HTTPS host accept the invitation and deliver
+                        # its session cookie, but keep the one-use reply away from UI.
+                        phone.add_init_script("""(() => {
+                          const request=window.fetch.bind(window);
+                          window.joinReplyHeld=false;
+                          window.fetch=async (url,options)=>{
+                            const response=await request(url,options);
+                            if(!new URL(url,location.href).pathname.endsWith("/join")||!response.ok)return response;
+                            window.joinReplyHeld=true;
+                            return new Promise((resolve,reject)=>{
+                              const signal=options.signal;
+                              if(signal.aborted)reject(signal.reason);
+                              else signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
+                            });
+                          };
+                        })()""")
                         invite_attempts=[]
-                        phone.on("request", lambda r: invite_attempts.append(r.url)
-                                 if r.method=="POST" and r.url.endswith("/join") else None)
+                        phone.on("request", lambda r: invite_attempts.append(r.url.rsplit("/",1)[-1])
+                                 if r.method=="POST" and r.url.endswith(("/join","/resume")) else None)
                         phone.goto(invite)
                         expect(phone.locator("#network-status")).to_contain_text("Нет сети · подключение по приглашению",timeout=15000)
                         assert not phone.evaluate("Boolean(location.hash)"), "the invitation leaked into history"
@@ -792,7 +808,14 @@ def run():
                         with phone.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/join"),timeout=15000) as joined:
                             phone.evaluate("window.releaseInviteNetwork()")
                         assert joined.value.ok
-                        assert len(invite_attempts)==1, "the invitation did not reach admission exactly once"
+                        phone.wait_for_function("() => window.joinReplyHeld")
+                        assert invite_attempts==["join"]
+                        expect(phone.locator("#board")).to_have_class("restoring")
+                        expect(phone.locator("#pen-tool")).to_be_disabled()
+                        with phone.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/resume"),timeout=15000) as resumed:
+                            phone.reload()
+                        assert resumed.value.ok, "the accepted claim did not survive reload"
+                        assert invite_attempts==["join","resume"], invite_attempts
                         expect(phone.locator("#board")).to_have_class("restoring",timeout=15000)
                         expect(phone.locator("#pen-tool")).to_be_disabled()
                         phone.wait_for_timeout(1200)
