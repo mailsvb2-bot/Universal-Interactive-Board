@@ -25,7 +25,7 @@ export class RoomConnection {
     this.schedule=schedule??((fn,ms)=>globalThis.setTimeout(fn,ms));this.unschedule=unschedule??(id=>globalThis.clearTimeout(id));
     this.ws=null;this.receiveController=null;this.paired=false;this.editor=false;this.role=null;
     this.pending=new Map();this.confirmed=new Set();this.chain=Promise.resolve();this.cursor=0;
-    this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;
+    this.timer=null;this.retryTimer=null;this.handshakeTimer=null;this.resume=null;this.unsentGrant=null;
     this.generation=0;this.recovering=null;this.retryIdentity=null;this.retries=0;this.pumping=null;this.replayPending=false;
     this.stopped=true;this.wanted=false;this.online=true;this.low=false;this.replayPackets=16;this.synchronizing=false;
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.initialDeadline=0;this.initialStarted=0;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
@@ -36,17 +36,18 @@ export class RoomConnection {
     this.close({leave:!preserveRole});
     if(preserveRole)this.role=role;
     this.wanted=true;this.stopped=false;this.retries=0;this.initialStarted=Date.now();
-    if(this.online)this.open(token);else this.report("Нет сети · повторите подключение после восстановления сети");
+    this.unsentGrant=token;
+    if(this.online)this.open(token);else this.report("Нет сети · подключение продолжится после восстановления сети");
   }
   recoverConnection(){
-    if(!this.endpoint()||!this.recover)throw new Error("Нет сохранённого подключения");
+    if(!this.endpoint()||(!this.unsentGrant&&!this.recover))throw new Error("Нет сохранённого подключения");
     if(this.paired)return;
     // Both reconnect controls feed this owner. Do not abandon an active
     // grant or close a socket that may already be redeeming that grant.
     if(this.wanted&&!this.stopped&&(this.retryTimer!==null||this.recovering!==null||
-      (this.ws&&this.ws.readyState<2)))return;
-    const resume=this.resume;
-    this.pause();this.resume=resume;this.wanted=true;this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.reconnect();
+      (this.ws&&this.ws.readyState<2)||(!this.online&&this.unsentGrant)))return;
+    const resume=this.resume,unsentGrant=this.unsentGrant;
+    this.pause();this.resume=resume;this.unsentGrant=unsentGrant;this.wanted=true;this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.reconnect();
   }
   // Browser lifecycle events feed the existing session owner; never create a second socket path.
   setOnline(online){
@@ -63,7 +64,7 @@ export class RoomConnection {
     this.wake();
   }
   wake(){
-    if(!this.wanted||!this.online||(!this.resume&&!this.recover))return;
+    if(!this.wanted||!this.online||(!this.unsentGrant&&!this.resume&&!this.recover))return;
     const now=Date.now();
     if(this.ws){
       if(this.ws.readyState>=2||(this.replayDeadline&&now>=this.replayDeadline)||(this.ackDeadline&&now>=this.ackDeadline)||(this.verifyDeadline&&now>=this.verifyDeadline)||(this.initialDeadline&&now>=this.initialDeadline)){
@@ -83,6 +84,7 @@ export class RoomConnection {
     const url=this.endpoint();
     if(!url){this.close();return;}
     const generation=++this.generation;
+    this.unsentGrant=auth;
     let ws;
     try{ws=this.socketFactory(url,ROOM_PROTOCOL);}catch(error){
       this.report("Ошибка защищённого соединения: "+error.message);
@@ -90,7 +92,13 @@ export class RoomConnection {
     }
     this.ws=ws;this.receiveController=new AbortController();ws.binaryType="arraybuffer";
     this.handshakeTimer=this.schedule(()=>{if(this.ws===ws&&!this.paired)ws.close();},15000);
-    ws.onopen=()=>{if(this.ws===ws){try{ws.send(auth);}catch{ws.close();}}};
+    ws.onopen=()=>{
+      if(this.ws!==ws||this.unsentGrant!==auth)return;
+      // Preserve a grant only before its first send. Even a failed
+      // handshake may have consumed it once sent.
+      this.unsentGrant=null;
+      try{ws.send(auth);}catch{ws.close();}
+    };
     ws.onmessage=e=>{
       this.chain=this.chain.then(async()=>{
         if(this.ws!==ws||this.generation!==generation)return;
@@ -110,7 +118,7 @@ export class RoomConnection {
   }
   reconnect(){
     if(this.stopped||!this.online||this.retryTimer!==null||this.recovering!==null)return;
-    if((!this.resume&&!this.recover)||this.retries>=MAX_RETRIES||(this.initialStarted&&Date.now()-this.initialStarted>=45000)){
+    if((!this.unsentGrant&&!this.resume&&!this.recover)||this.retries>=MAX_RETRIES||(this.initialStarted&&Date.now()-this.initialStarted>=45000)){
       this.stopped=true;this.report("Связь потеряна. Локальные данные сохранены.");return;
     }
     const generation=this.generation,attempt=++this.retries;
@@ -123,7 +131,7 @@ export class RoomConnection {
       if(this.stopped||!this.online||generation!==this.generation)return;
       this.recovering=generation;
       try{
-        const recovered=(!this.resume||attempt>1)?await this.recover?.():null;
+        const recovered=this.unsentGrant??((!this.resume||attempt>1)?await this.recover?.():null);
         if(this.stopped||generation!==this.generation)return;
         const auth=recovered??(this.resume?"resume:"+this.resume:null);
         if(!auth){this.wanted=false;this.stopped=true;this.report("Нужно новое приглашение.");return;}
@@ -297,7 +305,7 @@ export class RoomConnection {
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }
   close({leave=true}={}){
-    this.wanted=false;this.stopped=true;this.resume=null;this.role=null;this.initialStarted=0;this.initialDeadline=0;++this.generation;
+    this.wanted=false;this.stopped=true;this.resume=null;this.unsentGrant=null;this.role=null;this.initialStarted=0;this.initialDeadline=0;++this.generation;
     this.unschedule(this.retryTimer);this.retryTimer=null;this.retryIdentity=null;
     const ws=this.ws;
     if(leave&&ws&&this.paired&&ws.readyState===1){try{ws.send("leave");}catch{}}

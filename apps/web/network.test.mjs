@@ -377,3 +377,49 @@ test("repeated manual reconnect preserves the in-flight one-time room grant",asy
   assert.notEqual(c.retryTimer,null,"explicit pause still allows a new reconnect");
   c.close();
 });
+
+test("the first room grant survives an offline interval only until its first send",async()=>{
+  for(const startOffline of [true,false]){
+    let next=0;
+    const timers=new Map(),sockets=[],sent=[];
+    const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},
+      endpoint:()=>"wss://example.test/room",
+      socketFactory:()=>{const ws={readyState:0,bufferedAmount:0,send:v=>sent.push(v),close(){this.readyState=3;this.onclose?.();}};
+        sockets.push(ws);return ws;},
+      schedule:fn=>{timers.set(++next,fn);return next;},unschedule:id=>timers.delete(id)
+    });
+    if(startOffline)c.setOnline(false);
+    const grant="a".repeat(64);
+    c.connect(grant);
+    if(!startOffline)c.setOnline(false);
+    assert.deepEqual(sent,[]);
+    c.recoverConnection();
+    const discarded=startOffline?null:sockets[0];
+    c.setOnline(true);
+    assert.ok(timers.has(c.retryTimer),"unsent invitation must remain usable after the connection returns");
+    await timers.get(c.retryTimer)();
+    const ws=sockets.at(-1);
+    discarded?.onopen?.();
+    ws.readyState=1;ws.onopen();
+    assert.deepEqual(sent,[grant]);
+    c.setOnline(false);c.setOnline(true);
+    assert.equal(c.retryTimer,null,"never auto-resend a possibly consumed invitation without a continuation");
+    c.close();
+  }
+});
+
+test("an explicit pause abandons an unsent room grant",()=>{
+  let sockets=0;
+  const c=new RoomConnection({packets:()=>[],receive:async()=>{},preview:()=>{},report:()=>{},
+    endpoint:()=>"wss://example.test/room",
+    socketFactory:()=>{sockets++;throw new Error("must stay offline");}
+  });
+  c.setOnline(false);
+  c.connect("a".repeat(64));
+  c.pause();
+  c.setOnline(true);
+  c.wake();
+  assert.equal(sockets,0);
+  assert.equal(c.retryTimer,null);
+  assert.equal(c.wanted,false);
+});
