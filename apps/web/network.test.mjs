@@ -331,3 +331,13 @@ test("a local stroke waiting on another write still commits without a network si
   await pending;
   assert.equal(waiters.size,0);
 });
+
+test("the history limit keeps the one action spanning the cutoff on both stacks",async()=>{
+  const {trimHistory}=await import("./storage.js");
+  const clear=Array.from({length:4100},(_,i)=>({id:i,group:"clear",page:"1"}));
+  const later={id:4100,page:"1"};
+  assert.deepEqual(trimHistory([{id:-1},...clear,later]),[...clear,later]);
+  assert.deepEqual(trimHistory([...clear].reverse()),[...clear].reverse());
+  const newer=Array.from({length:4096},(_,i)=>({id:i+4100,page:"1"}));
+  assert.deepEqual(trimHistory([...clear,...newer]),newer);
+});

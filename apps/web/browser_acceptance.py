@@ -112,6 +112,35 @@ def verify_committed_room_write_survives_disconnect(page):
 
 
 
+def verify_large_action_survives_history_rotation(page):
+    # Exercise the history window with a complete clear group and reopen the
+    # actual IndexedDB journal after each transition. No peer is involved.
+    result = page.evaluate("""async () => {
+      const {openStorage,persistBatch,loadHistory,trimHistory}=await import("./storage.js");
+      const localId=crypto.randomUUID().replaceAll("-","");
+      let db=await openStorage(null,localId);
+      const dbName=db.name;
+      const group=Array.from({length:4100},(_,i)=>({id:i,group:"clear",page:"1"}));
+      const following={id:4100,page:"1"};
+      const save=async history=>{
+        await persistBatch(db,[],history);
+        db.close();db=await openStorage(null,localId);
+        return loadHistory(db);
+      };
+      try{
+        const afterEdit=await save({undo:trimHistory([{id:-1,page:"1"},...group,following]),redo:[]});
+        const undoClear=afterEdit.undo.slice(0,-1);
+        const afterUndo=await save({undo:[],redo:trimHistory([following,...undoClear.toReversed()])});
+        const afterRedo=await save({undo:trimHistory(afterUndo.redo.toReversed()),redo:[]});
+        return {undoAfterEdit:afterEdit.undo.map(o=>o.id),redoAfterUndo:afterUndo.redo.map(o=>o.id),
+                undoAfterRedo:afterRedo.undo.map(o=>o.id)};
+      }finally{db.close();indexedDB.deleteDatabase(dbName);}
+    }""")
+    assert result["undoAfterEdit"] == list(range(4101)), len(result["undoAfterEdit"])
+    assert result["redoAfterUndo"] == list(range(4099, -1, -1)), len(result["redoAfterUndo"])
+    assert result["undoAfterRedo"] == list(range(4100)), len(result["undoAfterRedo"])
+
+
 def replacement_texts(packet, text_count, hide_count):
     # Verify the durable envelope, then project its actual text records for
     # the existing renderer assertions. Do not count projected records as
@@ -861,6 +890,7 @@ def run():
                         expect(phone.locator("#conflict-copy")).to_be_hidden()
                         verify_stale_room_write_is_atomic(phone)
                         verify_committed_room_write_survives_disconnect(phone)
+                        verify_large_action_survives_history_rotation(phone)
                         assert not errors,errors
                         print("BROWSER_ACCEPTANCE_OK",n,"identical durable operations; conflict pause survives reload")
                     finally:

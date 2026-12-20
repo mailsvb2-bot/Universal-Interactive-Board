@@ -4,7 +4,7 @@ import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection,waitForLocalWrite} from "./network.js";
 import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf,fitInkText} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,trimHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -372,12 +372,6 @@ try{
 
   let replayingHistory=false;
   const opId=packet=>packet.slice(18,34);
-  const historyLimit=4096;
-  function trimHistory(items){
-    let start=Math.max(0,items.length-historyLimit);
-    while(start>0&&start<items.length&&items[start].group&&items[start-1].group===items[start].group)start++;
-    return items.slice(start);
-  }
   const transformIds=["move-left","move-right","move-up","move-down","grow","shrink","rotate-left","rotate-right","layer-up","layer-down"];
   const updateEditControls=()=>{
     const busy=active!==null||saving||importing||Boolean(erasing)||Boolean(drag)||replayingHistory,readonly=editingBlocked();
@@ -1022,8 +1016,7 @@ try{
         return {target,before,after:{...before,visible:false},mask:1,segment:0,operation,predecessors,group,page:currentPage};
       });
       entries.push(...textPackets.map((packet,i)=>({kind:"text",before:texts[i],after:decodeText(packet),operation:opId(packet),predecessor:texts[i].operation,group,page:currentPage})));
-      // Keep the entire clear action undoable, even on a large page.
-      const nextHistory={undo:entries.length>=historyLimit?entries:trimHistory([...history.undo,...entries]),redo:[]};
+      const nextHistory={undo:trimHistory([...history.undo,...entries]),redo:[]};
       const merged=mergeHistory(nextHistory);
       renderer.invalidate();
       await persistBatch(db,[...packets,...textPackets],merged);

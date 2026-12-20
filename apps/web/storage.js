@@ -69,6 +69,15 @@ export async function listPackets(db) {
   });
 }
 
+// The limit is a number of entries, not a cut through an action. Keep the
+// one group overlapping the cutoff whole; once it is entirely outside
+// the window it is discarded together. Both undo and redo use this rule.
+export function trimHistory(items){
+  let start=Math.max(0,items.length-4096);
+  while(start>0&&items[start].group&&items[start-1].group===items[start].group)start--;
+  return items.slice(start);
+}
+
 export function loadHistory(db){
   return new Promise((resolve,reject)=>{
     const tx=db.transaction("localHistory","readonly"),req=tx.objectStore("localHistory").get("current");
