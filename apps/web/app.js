@@ -22,10 +22,10 @@ try{
     boardId=previous.board;boardOwner=previous.owner===true;
     conflicted=previous.conflicted===true;autoReconnect=previous.connected===true&&!conflicted;
   }
-  // Keep the board identity across a reload even if the join request is interrupted.
+  // Keep the board identity, but do not recover an invitation we never sent.
   // Never persist the bearer invitation itself.
   if(boardId&&fragment){
-    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:true,role:"viewer"}));}catch{}
+    try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:false,connected:false,role:"viewer"}));}catch{}
   }
   if(fragment||incoming)window.history.replaceState(null,"",location.pathname);
   let recordingActive=false,voiceCapture=null,voiceRecord=null;
@@ -1719,6 +1719,9 @@ try{
       }
       clearTimeout(timeout);
       if(!attempt.signal.aborted){
+        // If the request reaches the host but its reply is lost, recover via
+        // the scoped cookie. Waiting offline never enables this recovery.
+        remember(true);
         const token=await transportToken("join",fragment,attempt.signal);
         if(!attempt.signal.aborted){connection.connect(token,{preserveRole:true});remember();}
       }else if(waitExpired){

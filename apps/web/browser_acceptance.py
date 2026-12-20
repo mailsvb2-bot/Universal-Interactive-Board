@@ -733,6 +733,23 @@ def run():
                             assert not post_cancel_requests, "a cancelled initial admission sent a request after reconnect"
                         finally:
                             cancelled_context.close()
+                        reload_context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+                        try:
+                            before_claim=reload_context.new_page()
+                            before_claim.add_init_script(offline_join)
+                            after_reload_requests=[]
+                            before_claim.on("request", lambda r: after_reload_requests.append(r.url)
+                                            if r.method=="POST" and r.url.endswith(("/join","/resume")) else None)
+                            before_claim.goto(invite)
+                            expect(before_claim.locator("#network-status")).to_contain_text("Нет сети · подключение по приглашению",timeout=15000)
+                            assert not after_reload_requests
+                            before_claim.reload()
+                            expect(before_claim.locator("#connect")).to_have_text("Восстановить связь",timeout=15000)
+                            before_claim.wait_for_timeout(450)
+                            assert not after_reload_requests, "reload recovered a claim that was never sent"
+                            expect(before_claim.locator("#pen-tool")).to_be_disabled()
+                        finally:
+                            reload_context.close()
                         pending_context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
                         try:
                             pending=pending_context.new_page()
@@ -753,10 +770,11 @@ def run():
                               };
                             })()""")
                             pending.goto(invite)
-                            pending.wait_for_function("window.joinProbe.count === 1",timeout=15000)
+                            pending.wait_for_function("() => window.joinProbe.count === 1",timeout=15000)
+                            assert pending.evaluate("JSON.parse(sessionStorage.getItem('uib-board-session')).connected"), "an issued claim must remain recoverable on reload"
                             pending.locator(".advanced > summary").click()
                             pending.get_by_role("button",name="Отключить",exact=True).click()
-                            pending.wait_for_function("window.joinProbe.aborted",timeout=3000)
+                            pending.wait_for_function("() => window.joinProbe.aborted",timeout=3000)
                             pending.evaluate("window.dispatchEvent(new Event('online'))")
                             expect(pending.locator("#network-status")).to_contain_text("Связь приостановлена")
                             pending.wait_for_timeout(450)
