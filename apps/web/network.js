@@ -4,6 +4,19 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const id=packet=>hex(new Uint8Array(packet,18,16));
 const MAX_RETRIES=40;
 export const ROOM_PROTOCOL="uib-room-ink-v1";
+export async function waitForLocalWrite(waiters,ready,signal){
+  for(;;){
+    signal.throwIfAborted();
+    if(ready())return;
+    await new Promise((resolve,reject)=>{
+      const release=()=>{waiters.delete(wake);signal.removeEventListener("abort",cancel);};
+      const wake=()=>{release();resolve();};
+      const cancel=()=>{release();reject(signal.reason);};
+      waiters.add(wake);
+      signal.addEventListener("abort",cancel,{once:true});
+    });
+  }
+}
 export class RoomConnection {
   constructor({packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict, socketFactory, endpoint, schedule, unschedule}){
     Object.assign(this,{packets,receive,receiveBatch,preview,resetPreviews,report,recover,onRole,onSync,onProgress,onConflict});

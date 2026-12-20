@@ -302,3 +302,20 @@ test("detached room aborts its pending durable write and cannot ACK or cancel it
   assert.equal(ws.sent.filter(p=>p instanceof Uint8Array).length,1);
   c.close();
 });
+
+test("disconnect removes an old write waiter while local editing is still busy",async()=>{
+  const {waitForLocalWrite}=await import("./network.js");
+  const waiters=new Set(), stale=new AbortController(), live=new AbortController();
+  let ready=false;
+  const old=waitForLocalWrite(waiters,()=>ready,stale.signal);
+  const oldCancelled=assert.rejects(old,{name:"AbortError"});
+  const current=waitForLocalWrite(waiters,()=>ready,live.signal);
+  assert.equal(waiters.size,2);
+  stale.abort();
+  await oldCancelled;
+  assert.equal(waiters.size,1);
+  ready=true;
+  for(const wake of waiters)wake();
+  await current;
+  assert.equal(waiters.size,0);
+});

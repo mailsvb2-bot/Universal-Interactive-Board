@@ -1,7 +1,7 @@
 import {HandwritingProviders,HandwritingProfile,acceptsAutomaticCandidate} from "./handwriting-model.js";
 import {MODEL_SPECS,ModelPacks} from "./handwriting-pack.js";
 import {LessonVoiceCapture} from "./voice.js";
-import {RoomConnection} from "./network.js";
+import {RoomConnection,waitForLocalWrite} from "./network.js";
 import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf,fitInkText} from "./renderer.js";
 import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
@@ -85,9 +85,6 @@ try{
   function recordPacket(packet){known.set(key(packet),packet);packetCache.push(packet);if(boardId)canvas.dataset.sync="pending";}
   const writeWaiters=new Set();
   function notifyWrites(){for(const wake of writeWaiters)wake();writeWaiters.clear();}
-  async function waitForWrite(predicate){
-    while(!predicate())await new Promise(resolve=>writeWaiters.add(resolve));
-  }
   let drag=null, finishingStroke=false,panPointer=null,recognizeGesture=false;
   function remember(connected=true){
     if(!boardId)return;
@@ -130,7 +127,7 @@ try{
     resetPreviews:()=>{bridge.clearPreviews();renderer.request();},
     report:message=>{el("network-status").textContent=message;if(connection.stopped&&boardId){syncFailure=true;el("reconnect-now").hidden=false;if(initialSync){initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.invalidate();renderer.fit();}updateEditControls();report(boardOwner?"Нет связи · изменения сохраняются локально":"Связь потеряна · локальная копия может быть неполной");}},
     receiveBatch:async (packets,isCurrent,signal)=>{
-      await waitForWrite(()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory);
+      await waitForLocalWrite(writeWaiters,()=>!saving&&!erasing&&!drag&&!importing&&!replayingHistory,signal);
       if(!isCurrent())throw new Error("Сеанс завершён");
       importing=true;updateEditControls();
       try{
@@ -146,6 +143,7 @@ try{
         if(!fresh.length)return;
         // Validate causal dependencies and aggregate limits in the same Rust engine.
         const replica=await bridge.emptyReplica();
+        if(!isCurrent())throw new Error("Сеанс завершён");
         for(const packet of packetCache)replica.restore(packet);
         for(const packet of fresh){replica.validate(packet);replica.restore(packet);}
         if(!isCurrent())throw new Error("Сеанс завершён");
