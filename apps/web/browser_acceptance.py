@@ -868,6 +868,25 @@ def run():
                         phone.reload()
                         expect(phone.locator("#pen-tool")).to_be_enabled(timeout=45000)
                         converge(pc,phone,n)
+                        # Keep drawing on the owner device while it is truly
+                        # offline. The guest must not see an edit until transport
+                        # returns, and must then receive it without duplication.
+                        before_offline=journal(phone)
+                        pcctx.set_offline(True)
+                        expect(pc.locator("#board")).to_have_attribute("data-sync","offline",timeout=10000)
+                        expect(pc.locator("#pen-tool")).to_be_enabled()
+                        pc.locator("#pen-tool").click()
+                        stroke(pc,.34,.29,.62,.40)
+                        count_local(pc,n+1)
+                        assert len(journal(pc))==n+1
+                        assert journal(phone)==before_offline
+                        pcctx.set_offline(False)
+                        expect(pc.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        n=converge(pc,phone,n+1)
+                        owner_recovered=journal(pc)
+                        phone.reload()
+                        expect(phone.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+                        assert journal(phone)==owner_recovered
                         # The writing device owns recognition; the other peer
                         # must display the canonical text without re-recognizing.
                         phone.set_viewport_size({"width":844,"height":390})
