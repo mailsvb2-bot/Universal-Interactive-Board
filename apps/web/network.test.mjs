@@ -341,3 +341,39 @@ test("the history limit keeps the one action spanning the cutoff on both stacks"
   const newer=Array.from({length:4096},(_,i)=>({id:i+4100,page:"1"}));
   assert.deepEqual(trimHistory([...clear,...newer]),newer);
 });
+
+test("repeated manual reconnect preserves the in-flight one-time room grant",async()=>{
+  const timers=new Map(),sockets=[],packets=[],tokens=[];
+  let next=0,resolveGrant,calls=0;
+  const c=new RoomConnection({packets:()=>packets,receive:async p=>packets.push(p),preview:()=>{},report:()=>{},
+    recover:()=>{calls++;return new Promise(resolve=>{resolveGrant=resolve;});},
+    endpoint:()=>"wss://example.test/room",
+    socketFactory:()=>{
+      const ws={readyState:0,bufferedAmount:0,send:v=>tokens.push(v),close(){this.readyState=3;}};
+      sockets.push(ws);return ws;
+    },
+    schedule:fn=>{timers.set(++next,fn);return next;},unschedule:id=>timers.delete(id)
+  });
+  c.recoverConnection();
+  const ticket=c.retryTimer;
+  c.recoverConnection();
+  assert.equal(c.retryTimer,ticket,"second click must not reschedule the active retry");
+  const task=timers.get(ticket)();await Promise.resolve();
+  c.recoverConnection();
+  assert.equal(calls,1);
+  assert.equal(c.retryTimer,null,"second click must not supersede a pending grant");
+  resolveGrant("a".repeat(64));await task;
+  const ws=sockets[0];
+  c.recoverConnection();
+  assert.equal(c.ws,ws,"second click during handshake must keep the original socket");
+  ws.readyState=1;ws.onopen();
+  await c.message(ws,"paired-editor",c.generation);
+  await c.message(ws,"replay-end",c.generation);
+  await c.message(ws,"ready",c.generation);
+  assert.deepEqual(tokens,["a".repeat(64),"replay","replay-ready"]);
+  assert.equal(c.paired,true);assert.equal(c.serverReady,true);
+  c.pause();
+  c.recoverConnection();
+  assert.notEqual(c.retryTimer,null,"explicit pause still allows a new reconnect");
+  c.close();
+});

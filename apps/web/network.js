@@ -41,6 +41,10 @@ export class RoomConnection {
   recoverConnection(){
     if(!this.endpoint()||!this.recover)throw new Error("Нет сохранённого подключения");
     if(this.paired)return;
+    // Both reconnect controls feed this owner. Do not abandon an active
+    // grant or close a socket that may already be redeeming that grant.
+    if(this.wanted&&!this.stopped&&(this.retryTimer!==null||this.recovering!==null||
+      (this.ws&&this.ws.readyState<2)))return;
     const resume=this.resume;
     this.pause();this.resume=resume;this.wanted=true;this.stopped=false;this.retries=0;this.initialStarted=Date.now();this.reconnect();
   }
