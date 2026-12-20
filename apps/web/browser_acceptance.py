@@ -706,7 +706,7 @@ def run():
                         # The document is loaded from loopback, but the browser
                         # reports offline before the first invite admission request.
                         # Returning online must claim the original link once.
-                        phone.add_init_script("""(() => {
+                        offline_join="""(() => {
                           if(!new URLSearchParams(location.hash.slice(1)).has("pair"))return;
                           let available=false;
                           Object.defineProperty(navigator,"onLine",{get:()=>available});
@@ -714,7 +714,26 @@ def run():
                             available=true;
                             window.dispatchEvent(new Event("online"));
                           };
-                        })()""")
+                        })()"""
+                        cancelled_context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+                        try:
+                            cancelled=cancelled_context.new_page()
+                            cancelled.add_init_script(offline_join)
+                            post_cancel_requests=[]
+                            cancelled.on("request", lambda r: post_cancel_requests.append(r.url)
+                                         if r.method=="POST" and r.url.endswith(("/join","/resume")) else None)
+                            cancelled.goto(invite)
+                            expect(cancelled.locator("#network-status")).to_contain_text("Нет сети · подключение по приглашению",timeout=15000)
+                            cancelled.locator(".advanced > summary").click()
+                            cancelled.get_by_role("button",name="Отключить",exact=True).click()
+                            expect(cancelled.locator("#network-status")).to_contain_text("Связь приостановлена")
+                            cancelled.evaluate("window.releaseInviteNetwork()")
+                            # Observe the online event and the first retry interval.
+                            cancelled.wait_for_timeout(450)
+                            assert not post_cancel_requests, "a cancelled initial admission sent a request after reconnect"
+                        finally:
+                            cancelled_context.close()
+                        phone.add_init_script(offline_join)
                         invite_attempts=[]
                         phone.on("request", lambda r: invite_attempts.append(r.url)
                                  if r.method=="POST" and r.url.endswith("/join") else None)
