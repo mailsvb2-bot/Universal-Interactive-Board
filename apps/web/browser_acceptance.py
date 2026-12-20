@@ -703,7 +703,29 @@ def run():
                         invite=response.value.json()["invite"]["url"]
                         expect(pc.locator("#pair-result")).to_be_visible(timeout=5000)
                         assert time.monotonic()-qr_start<5, "QR waited for owner transport"
+                        # The document is loaded from loopback, but the browser
+                        # reports offline before the first invite admission request.
+                        # Returning online must claim the original link once.
+                        phone.add_init_script("""(() => {
+                          if(!new URLSearchParams(location.hash.slice(1)).has("pair"))return;
+                          let available=false;
+                          Object.defineProperty(navigator,"onLine",{get:()=>available});
+                          window.releaseInviteNetwork=()=>{
+                            available=true;
+                            window.dispatchEvent(new Event("online"));
+                          };
+                        })()""")
+                        invite_attempts=[]
+                        phone.on("request", lambda r: invite_attempts.append(r.url)
+                                 if r.method=="POST" and r.url.endswith("/join") else None)
                         phone.goto(invite)
+                        expect(phone.locator("#network-status")).to_contain_text("Нет сети · подключение по приглашению",timeout=15000)
+                        assert not phone.evaluate("Boolean(location.hash)"), "the invitation leaked into history"
+                        assert not invite_attempts, "the offline preflight consumed or sent the invitation"
+                        with phone.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/join"),timeout=15000) as joined:
+                            phone.evaluate("window.releaseInviteNetwork()")
+                        assert joined.value.ok
+                        assert len(invite_attempts)==1, "the invitation did not reach admission exactly once"
                         expect(phone.locator("#board")).to_have_class("restoring",timeout=15000)
                         expect(phone.locator("#pen-tool")).to_be_disabled()
                         phone.wait_for_timeout(1200)

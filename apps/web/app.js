@@ -17,7 +17,7 @@ try{
   let previous=null;
   try{previous=JSON.parse(sessionStorage.getItem("uib-board-session")??"null");}catch{}
   let boardId=validSecret(incoming)&&validSecret(fragment)?incoming:null;
-  let boardOwner=false,autoReconnect=false,conflicted=false;
+  let boardOwner=false,autoReconnect=false,conflicted=false,initialJoin=null;
   if(!fragment&&previous&&validSecret(previous.board)){
     boardId=previous.board;boardOwner=previous.owner===true;
     conflicted=previous.conflicted===true;autoReconnect=previous.connected===true&&!conflicted;
@@ -176,11 +176,12 @@ try{
     el("library-open").hidden=Boolean(boardId);
   }
   el("connect").onclick=()=>{try{
-    if(boardId){connection.recoverConnection();remember();return;}
+    if(boardId){if(!initialJoin){connection.recoverConnection();remember();}return;}
     joinRoom(el("pair").value.trim());
   }catch(error){el("network-status").textContent=error.message;}};
-  el("reconnect-now").onclick=()=>{try{connection.recoverConnection();remember();}catch(error){el("network-status").textContent=error.message;}};
+  el("reconnect-now").onclick=()=>{try{if(!initialJoin){connection.recoverConnection();remember();}}catch(error){el("network-status").textContent=error.message;}};
   el("disconnect").onclick=()=>{
+    initialJoin?.abort();
     if(boardId)connection.pause();else connection.close();
     initialSync=false;renderer.restoring=false;canvas.classList.remove("restoring");renderer.fit();remember(false);updateEditControls();el("network-status").textContent=boardId?"Связь приостановлена · данные сохранены":"Локально";
   };
@@ -1683,15 +1684,54 @@ try{
     observer.observe(el("smart-writing"),{attributes:true,attributeFilter:["disabled"]});
     restore();
   }
+  // Only an explicitly connected room may wake; a local board or manual pause stays offline.
+  const refreshNetwork=()=>connection.setOnline(navigator.onLine!==false);
+  window.addEventListener("online",refreshNetwork);
+  window.addEventListener("offline",refreshNetwork);
+  window.addEventListener("pageshow",()=>{refreshNetwork();connection.wake();});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshNetwork();connection.wake();}});
+  refreshNetwork();
+  function waitForJoinNetwork(signal){
+    if(signal.aborted||navigator.onLine!==false)return Promise.resolve();
+    return new Promise(resolve=>{
+      const done=()=>{
+        window.removeEventListener("online",online);
+        signal.removeEventListener("abort",done);
+        resolve();
+      };
+      const online=()=>{if(navigator.onLine!==false)done();};
+      window.addEventListener("online",online);
+      signal.addEventListener("abort",done,{once:true});
+    });
+  }
   if(boardId&&fragment){
+    const attempt=initialJoin=new AbortController();
+    const waiting=navigator.onLine===false;
+    let waitExpired=false;
+    const timeout=waiting?setTimeout(()=>{waitExpired=true;attempt.abort();},120000):null;
     try{
-      connection.connect(await transportToken("join",fragment),{preserveRole:true});
-      remember();
+      if(waiting){
+        el("network-status").textContent="Нет сети · подключение по приглашению продолжится после восстановления связи";
+        await waitForJoinNetwork(attempt.signal);
+      }
+      clearTimeout(timeout);
+      if(!attempt.signal.aborted){
+        const token=await transportToken("join",fragment);
+        if(!attempt.signal.aborted){connection.connect(token,{preserveRole:true});remember();}
+      }else if(waitExpired){
+        remember(false);
+        el("network-status").textContent="Связь не восстановилась · нужно новое приглашение";
+      }
     }catch(error){
-      // A claim may have succeeded before its response or socket was interrupted.
-      // Recover via the scoped cookie rather than discard the saved board.
-      remember(true);
-      try{connection.recoverConnection();}catch{el("network-status").textContent=error.message;}
+      if(!attempt.signal.aborted){
+        // A claim may have succeeded before its response or socket was interrupted.
+        // Recover via the scoped cookie rather than sending the invitation again.
+        remember(true);
+        try{connection.recoverConnection();}catch{el("network-status").textContent=error.message;}
+      }
+    }finally{
+      clearTimeout(timeout);
+      if(initialJoin===attempt)initialJoin=null;
     }
   }else if(boardId&&autoReconnect){
     try{connection.recoverConnection();remember();}
@@ -1701,12 +1741,5 @@ try{
     el("network-status").textContent="Конфликт преобразования · локальные данные сохранены";
     el("reconnect-now").hidden=false;
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
-  // Only an explicitly connected room may wake; a local board or manual pause stays offline.
-  const refreshNetwork=()=>connection.setOnline(navigator.onLine!==false);
-  window.addEventListener("online",refreshNetwork);
-  window.addEventListener("offline",refreshNetwork);
-  window.addEventListener("pageshow",()=>{refreshNetwork();connection.wake();});
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshNetwork();connection.wake();}});
-  refreshNetwork();
   window.addEventListener("beforeunload",e=>{if(active!==null||erasing||saving){e.preventDefault();e.returnValue="";}});
 }catch(error){report("Ошибка запуска: "+error.message);}
