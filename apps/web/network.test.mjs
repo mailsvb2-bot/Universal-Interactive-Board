@@ -319,3 +319,15 @@ test("disconnect removes an old write waiter while local editing is still busy",
   await current;
   assert.equal(waiters.size,0);
 });
+
+test("a local stroke waiting on another write still commits without a network signal",async()=>{
+  const {waitForLocalWrite}=await import("./network.js");
+  const waiters=new Set();
+  let ready=false;
+  const pending=waitForLocalWrite(waiters,()=>ready);
+  assert.equal(waiters.size,1);
+  ready=true;
+  for(const wake of waiters)wake();
+  await pending;
+  assert.equal(waiters.size,0);
+});

@@ -1647,7 +1647,7 @@ try{
     if(active===null||saving||invalidStroke||finishingStroke)return;
     const strokeEnded=performance.now();
     finishingStroke=true;
-    try{await waitForWrite(()=>!importing);}finally{finishingStroke=false;}
+    try{await waitForLocalWrite(writeWaiters,()=>!importing);}finally{finishingStroke=false;}
     if(active===null||saving||invalidStroke)return;
     if(editingBlocked()){cancel();return;}
     if(!flush())return;

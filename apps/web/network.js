@@ -6,14 +6,14 @@ const MAX_RETRIES=40;
 export const ROOM_PROTOCOL="uib-room-ink-v1";
 export async function waitForLocalWrite(waiters,ready,signal){
   for(;;){
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     if(ready())return;
     await new Promise((resolve,reject)=>{
-      const release=()=>{waiters.delete(wake);signal.removeEventListener("abort",cancel);};
+      const release=()=>{waiters.delete(wake);signal?.removeEventListener("abort",cancel);};
       const wake=()=>{release();resolve();};
-      const cancel=()=>{release();reject(signal.reason);};
+      const cancel=()=>{release();reject(signal?.reason);};
       waiters.add(wake);
-      signal.addEventListener("abort",cancel,{once:true});
+      signal?.addEventListener("abort",cancel,{once:true});
     });
   }
 }
