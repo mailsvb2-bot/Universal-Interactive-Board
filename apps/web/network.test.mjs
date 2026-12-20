@@ -423,3 +423,35 @@ test("an explicit pause abandons an unsent room grant",()=>{
   assert.equal(c.retryTimer,null);
   assert.equal(c.wanted,false);
 });
+
+test("pausing a room aborts a pending recovery and fences off its late grant", async()=>{
+  const timers=new Map(),reports=[],sockets=[];
+  let timer=0, signal, deliver;
+  const c=new RoomConnection({
+    packets:()=>[],receive:async()=>{},preview:()=>{},report:v=>reports.push(v),
+    endpoint:()=>"wss://example.test/room",
+    socketFactory:()=>{const ws={readyState:1,send(){},close(){}};sockets.push(ws);return ws;},
+    schedule:(fn,ms)=>{timers.set(++timer,{fn,ms});return timer;},
+    unschedule:id=>timers.delete(id),
+    recover:nextSignal=>{signal=nextSignal;return new Promise(resolve=>{deliver=resolve;});}
+  });
+  const start=()=>{const [key,entry]=timers.entries().next().value;timers.delete(key);return entry.fn();};
+  c.recoverConnection();
+  const old=start();
+  assert(signal instanceof AbortSignal);
+  c.pause();
+  assert.equal(signal.aborted,true);
+  c.setOnline(false);c.setOnline(true);
+  assert.equal(timers.size,0);
+  deliver("b".repeat(64));
+  await old;
+  assert.equal(sockets.length,0);
+  c.recoverConnection();
+  const next=start();
+  assert.equal(signal.aborted,false);
+  deliver("c".repeat(64));
+  await next;
+  assert.equal(sockets.length,1);
+  assert.equal(c.unsentGrant,"c".repeat(64));
+  c.close();
+});

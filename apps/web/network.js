@@ -129,9 +129,10 @@ export class RoomConnection {
       if(this.retryIdentity!==identity)return;
       this.retryTimer=null;this.retryIdentity=null;
       if(this.stopped||!this.online||generation!==this.generation)return;
-      this.recovering=generation;
+      const recovery=new AbortController();
+      this.recovering=recovery;
       try{
-        const recovered=this.unsentGrant??((!this.resume||attempt>1)?await this.recover?.():null);
+        const recovered=this.unsentGrant??((!this.resume||attempt>1)?await this.recover?.(recovery.signal):null);
         if(this.stopped||generation!==this.generation)return;
         const auth=recovered??(this.resume?"resume:"+this.resume:null);
         if(!auth){this.wanted=false;this.stopped=true;this.report("Нужно новое приглашение.");return;}
@@ -141,7 +142,7 @@ export class RoomConnection {
         if(this.stopped||generation!==this.generation)return;
         if([401,403,404].includes(error.status)){this.wanted=false;this.stopped=true;this.report("Доступ к доске завершён. Локальные данные сохранены.");return;}
         this.recovering=null;this.reconnect();
-      }finally{if(this.recovering===generation)this.recovering=null;}
+      }finally{if(this.recovering===recovery)this.recovering=null;}
     },delay);
   }
   interrupt(){this.ws?.close();}
@@ -300,7 +301,7 @@ export class RoomConnection {
     this.receiveController?.abort();this.receiveController=null;
     this.unschedule(this.timer);this.timer=null;
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
-    this.recovering=null;this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
+    this.recovering?.abort();this.recovering=null;this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
     this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }

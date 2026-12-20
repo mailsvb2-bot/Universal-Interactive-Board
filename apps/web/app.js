@@ -90,25 +90,28 @@ try{
     if(!boardId)return;
     try{sessionStorage.setItem("uib-board-session",JSON.stringify({board:boardId,owner:boardOwner,connected:connected&&!conflicted,conflicted,role:connection.role}));}catch{}
   }
-  async function boardRequest(action,token){
+  async function boardRequest(action,token,signal){
+    signal?.throwIfAborted();
     const headers=token?{Authorization:"Bearer "+token}:{};
     const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),10000);
+    const abort=()=>controller.abort();
+    signal?.addEventListener("abort",abort,{once:true});
+    const timeout=setTimeout(abort,10000);
     try{
     const response=await fetch("./operator/board"+(boardId?"/"+boardId+"/"+action:""),{method:"POST",headers,credentials:"same-origin",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:controller.signal});
     if(!response.ok){const error=new Error(response.status===401?"Доступ к доске завершён":response.status===429?"Лимит подключений. Попробуйте позже.":"Сеанс доски недоступен");error.status=response.status;throw error;}
     return await response.json();
-    }finally{clearTimeout(timeout);}
+    }finally{clearTimeout(timeout);signal?.removeEventListener("abort",abort);}
   }
-  async function transportToken(action,token){
-    const data=await boardRequest(action,token);
+  async function transportToken(action,token,signal){
+    const data=await boardRequest(action,token,signal);
     if(typeof data.token!=="string"||!/^(?:resume:)?[0-9a-f]{64}$/.test(data.token))throw new Error("Некорректное подключение");
     return data.token;
   }
   const connection=new RoomConnection({
     endpoint:()=>location.protocol==="https:"?"wss://"+location.host+"/room"+(boardId?"/"+boardId:""):null,
     packets:()=>packetCache,
-    recover:()=>boardId?transportToken(boardOwner?"connect":"resume"):null,
+    recover:signal=>boardId?transportToken(boardOwner?"connect":"resume",undefined,signal):null,
     onRole:()=>{remember();updateEditControls();},
     onConflict:()=>{conflicted=true;el("conflict-copy").hidden=false;remember(false);},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
@@ -1716,7 +1719,7 @@ try{
       }
       clearTimeout(timeout);
       if(!attempt.signal.aborted){
-        const token=await transportToken("join",fragment);
+        const token=await transportToken("join",fragment,attempt.signal);
         if(!attempt.signal.aborted){connection.connect(token,{preserveRole:true});remember();}
       }else if(waitExpired){
         remember(false);

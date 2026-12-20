@@ -733,6 +733,36 @@ def run():
                             assert not post_cancel_requests, "a cancelled initial admission sent a request after reconnect"
                         finally:
                             cancelled_context.close()
+                        pending_context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+                        try:
+                            pending=pending_context.new_page()
+                            pending.add_init_script("""(() => {
+                              const request=window.fetch.bind(window);
+                              window.joinProbe={count:0,aborted:false,recoveries:0};
+                              window.fetch=(url,options)=>{
+                                const path=new URL(url,location.href).pathname;
+                                if(path.endsWith("/resume"))window.joinProbe.recoveries++;
+                                if(!path.endsWith("/join"))return request(url,options);
+                                window.joinProbe.count++;
+                                return new Promise((resolve,reject)=>{
+                                  options.signal.addEventListener("abort",()=>{
+                                    window.joinProbe.aborted=true;
+                                    reject(options.signal.reason);
+                                  },{once:true});
+                                });
+                              };
+                            })()""")
+                            pending.goto(invite)
+                            pending.wait_for_function("window.joinProbe.count === 1",timeout=15000)
+                            pending.locator(".advanced > summary").click()
+                            pending.get_by_role("button",name="Отключить",exact=True).click()
+                            pending.wait_for_function("window.joinProbe.aborted",timeout=3000)
+                            pending.evaluate("window.dispatchEvent(new Event('online'))")
+                            expect(pending.locator("#network-status")).to_contain_text("Связь приостановлена")
+                            pending.wait_for_timeout(450)
+                            assert pending.evaluate("window.joinProbe") == {"count":1,"aborted":True,"recoveries":0}
+                        finally:
+                            pending_context.close()
                         phone.add_init_script(offline_join)
                         invite_attempts=[]
                         phone.on("request", lambda r: invite_attempts.append(r.url)
