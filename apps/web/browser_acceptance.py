@@ -193,6 +193,53 @@ def stroke(page, x1, y1, x2, y2, touch=False):
     else:
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(xx,yy,steps=8);page.mouse.up()
 
+def verify_stale_group_does_not_lock_older_undo(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    try:
+        page=context.new_page()
+        page.goto(ORIGIN)
+        expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stroke(page,.36,.41,.62,.53)
+        count_local(page,1)
+        original=journal(page,ordered=True)
+        assert len(original)==1
+        # Model a stored group whose operation was superseded elsewhere:
+        # only local history changes here; the current stroke/version is real.
+        page.evaluate("""async () => {
+          const {openStorage,loadHistory,saveHistory}=await import("./storage.js");
+          const db=await openStorage(null,"default");
+          try{
+            const h=await loadHistory(db),entry=h.undo.at(-1);
+            if(!entry)throw Error("missing user stroke history");
+            const stale={...entry,group:"superseded-group",operation:new Uint8Array(16).fill(173).buffer};
+            await saveHistory(db,{undo:[...h.undo,stale,{...stale}],redo:[]});
+          }finally{db.close();}
+        }""")
+        page.reload()
+        expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        undo=page.locator("#undo-edit")
+        seen=[]
+        def dismiss(dialog):
+            seen.append(dialog.message)
+            dialog.dismiss()
+        page.once("dialog",dismiss)
+        undo.click()
+        expect(page.locator("#status")).to_contain_text("Группа оставлена в истории")
+        assert seen and "Сама доска не изменится" in seen[0]
+        assert journal(page,ordered=True)==original
+        page.once("dialog",lambda dialog:dialog.accept())
+        undo.click()
+        expect(page.locator("#status")).to_contain_text("Группа пропущена в истории")
+        assert journal(page,ordered=True)==original
+        page.reload()
+        expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        undo.click()
+        count_local(page,2)
+        assert journal(page,ordered=True)[:1]==original
+    finally:
+        context.close()
+
+
 def wait_voice_position(page, minimum, timeout=10):
     # Playwright's string predicate uses eval in the page and is forbidden
     # by the production CSP. Use a callable DOM probe, not a CSP bypass.
@@ -247,6 +294,7 @@ def run():
                                 if host.poll() is not None:raise
                                 time.sleep(.1)
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
+                        verify_stale_group_does_not_lock_older_undo(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)

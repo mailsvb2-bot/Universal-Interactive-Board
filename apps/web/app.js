@@ -548,7 +548,19 @@ try{
         const owned=members.every(item=>item.kind==="text"
           ?keyText(bridge.textWinner(item.after.object)?.operation)===keyText(item.operation)
           :bridge.ownedFields(item.target,item.operation,item.mask,item.segment)===item.mask);
-        if(!owned){report("Группа изменена другим действием; отмена не выполнена");return;}
+        if(!owned){
+          // A stale group must never be applied in part. Let the user remove
+          // only its local history entry so earlier actions remain reachable.
+          if(confirm("Группа уже изменена. Пропустить её в истории? Сама доска не изменится.")){
+            const next={...history,[direction]:history[direction].slice(0,-members.length)};
+            const merged=mergeHistory(next);
+            try{
+              await saveHistory(db,merged);acceptHistory(next,merged);
+              report("Группа пропущена в истории · доска не изменена");
+            }catch(error){report("Не удалось сохранить историю: "+error.message);}
+          }else report("Группа оставлена в истории · доска не изменена");
+          return;
+        }
         const envelope=members.some(item=>item.replacement===true||(
           item.kind==="text"&&packetCache.some(p=>new Uint8Array(p)[1]===11&&key(p)===keyText(item.operation))
         ));
