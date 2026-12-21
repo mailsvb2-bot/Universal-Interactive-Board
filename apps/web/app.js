@@ -33,8 +33,8 @@ try{
   try{const saved=sessionStorage.getItem("uib-local-document");if(validLocalId(saved))localId=saved;}catch{}
   let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId,localId)]);
   let db=openedDb;
-  const {packets:packetCache,history:openedHistory}=await loadDocumentSnapshot(db);
-  recordingActive=Boolean((await listRecordings(db)).active);
+  const {packets:packetCache,history:openedHistory,recordingActive:openedRecording}=await loadDocumentSnapshot(db);
+  recordingActive=openedRecording;
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
   const touchBoard=matchMedia("(pointer: coarse)");
@@ -208,6 +208,13 @@ try{
     importing=true;updateEditControls();
     let nextDb=null;
     try{
+      // Pin the publication to one committed local snapshot before asking the
+      // host for a room. Another tab may already have edited or begun a lesson.
+      const snapshot=await loadDocumentSnapshot(db);
+      if(snapshot.recordingActive)throw new Error("Сначала завершите запись занятия в другой вкладке");
+      if(snapshot.packets.length!==packetCache.length||(snapshot.history.revision??0)!==(allHistory.revision??0)){
+        throw new Error("Доска изменена в другой вкладке. Перезагрузите страницу и повторите подключение.");
+      }
       const data=await boardRequest("");
       if(!validSecret(data.board)||!validSecret(data.token)||!data.invite)throw new Error("Некорректный сеанс");
       // Display the validated invitation immediately. The server publication
@@ -217,8 +224,8 @@ try{
       nextDb=await openStorage(data.board);
       // A room is a new journal. Copy the cursor contents, not its old
       // database's revision, and adopt the committed revision for this room.
-      const {undo,redo}=allHistory;
-      allHistory=await persistBatch(nextDb,packetCache,{undo,redo,revision:1});
+      const {undo,redo}=snapshot.history;
+      allHistory=await persistBatch(nextDb,snapshot.packets,{undo,redo,revision:1});
       const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
       boardId=data.board;boardOwner=true;
       updateConnectionControls();remember();

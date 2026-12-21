@@ -89,10 +89,13 @@ export async function listPackets(db) {
 // Replay and its undo cursor must come from the same IndexedDB snapshot.
 export function loadDocumentSnapshot(db){
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(["strokes","localHistory"],"readonly");
+    const tx=db.transaction(["strokes","localHistory","recordings"],"readonly");
     const journal=tx.objectStore("strokes").getAll();
     const history=tx.objectStore("localHistory").get("current");
-    tx.oncomplete=()=>resolve({packets:journal.result,history:history.result??{undo:[],redo:[]}});
+    const active=tx.objectStore("recordings").get("active");
+    tx.oncomplete=()=>resolve({
+      packets:journal.result,history:history.result??{undo:[],redo:[]},recordingActive:Boolean(active.result)
+    });
     tx.onabort=tx.onerror=()=>reject(tx.error??new Error("Документ не восстановлен"));
   });
 }

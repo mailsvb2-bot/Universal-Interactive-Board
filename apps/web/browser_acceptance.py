@@ -428,6 +428,56 @@ def verify_import_cannot_enter_recording_in_another_tab(browser):
         context.close()
 
 
+def verify_stale_publication_keeps_other_tabs_ink(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    guest_context=browser.new_context(ignore_https_errors=True,viewport={"width":844,"height":390})
+    try:
+        first,stale=context.new_page(),context.new_page()
+        for tab in [first,stale]:
+            tab.goto(ORIGIN)
+            expect(tab.locator("#status")).to_contain_text("Готово",timeout=15000)
+        creates=[]
+        stale.on("request",lambda req: creates.append(req.url) if
+                 req.method=="POST" and req.url==ORIGIN+"/operator/board" else None)
+        first.bring_to_front()
+        first.locator("details.advanced > summary").click()
+        first.once("dialog",lambda dialog:dialog.accept("Локальная запись"))
+        first.locator("#recording-toggle").click()
+        expect(first.locator("#status")).to_contain_text("Запись занятия начата")
+        stale.bring_to_front()
+        stale.locator("#pair-create").click()
+        expect(stale.locator("#pair-feedback")).to_contain_text("Сначала завершите запись занятия в другой вкладке")
+        assert not creates, "Publishing from a stale tab allocated a new room during recording"
+        stale.locator("#pair-close").click()
+        first.bring_to_front()
+        stroke(first,.26,.42,.41,.53)
+        count_local(first,1)
+        first.locator("#recording-toggle").click()
+        expect(first.locator("#status")).to_contain_text("Запись занятия сохранена")
+        committed=journal(first,ordered=True)
+
+        stale.bring_to_front()
+        stale.locator("#pair-create").click()
+        expect(stale.locator("#pair-feedback")).to_contain_text("Перезагрузите страницу")
+        assert not creates, "A stale local journal was published before reload"
+        stale.reload()
+        expect(stale.locator("#status")).to_contain_text("Готово",timeout=15000)
+        with stale.expect_response(lambda response: response.url==ORIGIN+"/operator/board" and
+                                   response.request.method=="POST") as created:
+            stale.locator("#pair-create").click()
+        expect(stale.locator("#pair-result")).to_be_visible(timeout=15000)
+        expect(stale.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+        assert len(creates)==1 and journal(stale,ordered=True)==committed
+        invite=created.value.json()["invite"]["url"]
+        guest=guest_context.new_page()
+        guest.goto(invite)
+        expect(guest.locator("#board")).to_have_attribute("data-sync","ready",timeout=45000)
+        assert journal(guest,ordered=True)==committed==journal(first,ordered=True)
+    finally:
+        guest_context.close()
+        context.close()
+
+
 def verify_deleted_page_rejects_stale_stroke(browser):
     context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
     try:
@@ -521,6 +571,7 @@ def run():
                         verify_deleted_page_rejects_stale_stroke(browser)
                         verify_concurrent_open_keeps_journal_and_undo_together(browser)
                         verify_import_cannot_enter_recording_in_another_tab(browser)
+                        verify_stale_publication_keeps_other_tabs_ink(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)
