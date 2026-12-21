@@ -455,3 +455,41 @@ test("pausing a room aborts a pending recovery and fences off its late grant", a
   assert.equal(c.unsentGrant,"c".repeat(64));
   c.close();
 });
+
+test("returning to the tab during a fresh room handshake cannot interrupt durable recovery",async()=>{
+  const timers=new Map(),sockets=[],packets=[],sent=[];
+  let next=0;
+  const c=new RoomConnection({packets:()=>packets,receive:async p=>packets.push(p),preview:()=>{},report:()=>{},
+    endpoint:()=>"wss://example.test/room",
+    socketFactory:()=>{const ws={readyState:0,bufferedAmount:0,send:v=>sent.push(v),close(){this.readyState=3;this.onclose?.();}};
+      sockets.push(ws);return ws;},
+    schedule:fn=>{timers.set(++next,fn);return next;},unschedule:id=>timers.delete(id)});
+  function opened(ws){ws.readyState=1;ws.onopen();}
+  c.connect("a".repeat(64));
+  opened(sockets[0]);
+  await c.message(sockets[0],"resume:"+"b".repeat(64),c.generation);
+  await c.message(sockets[0],"paired-editor",c.generation);
+  c.initialDeadline=Date.now()-1; // backgrounded past the first sync deadline
+  c.setOnline(false);
+  const local=new ArrayBuffer(66),view=new DataView(local);
+  view.setUint8(0,1);view.setUint8(1,1);view.setUint8(18,9);
+  packets.push(local);
+  c.setOnline(true);
+  await timers.get(c.retryTimer)();
+  const recovered=sockets[1];
+  c.wake(); // visibility event during the valid new handshake
+  assert.equal(c.ws,recovered,"the previous socket's deadline no longer applies");
+  assert.equal(recovered.readyState,0);
+  opened(recovered);
+  await c.message(recovered,"paired-editor",c.generation);
+  await c.message(recovered,"replay-end",c.generation);
+  const ack=local.slice(0,34);
+  new DataView(ack).setUint8(1,2);
+  await c.message(recovered,ack,c.generation);
+  await c.message(recovered,"replay-end",c.generation);
+  await c.message(recovered,"ready",c.generation);
+  assert.equal(c.synchronizing,false);
+  assert.equal(sent.filter(item=>item===local).length,1);
+  assert.deepEqual(packets,[local]);
+  c.close();
+});

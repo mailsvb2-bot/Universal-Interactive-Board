@@ -303,6 +303,9 @@ export class RoomConnection {
     this.unschedule(this.handshakeTimer);this.handshakeTimer=null;
     this.recovering?.abort();this.recovering=null;this.ws=null;this.paired=false;this.editor=false;this.replayPending=false;this.synchronizing=false;this.replayCaughtUp=false;this.initialInboundDone=false;this.inbound=[];this.verifying=false;this.serverReady=false;this.verifyDeadline=0;
     this.pending.clear();this.confirmed.clear();this.cursor=0;this.pumping=null;this.chain=Promise.resolve();
+    // This deadline belongs to the old socket; the next handshake still
+    // has its own timer and respects the overall initialStarted budget.
+    this.initialDeadline=0;
     this.replayDeadline=0;this.ackDeadline=0;this.idlePolls=0;this.replayReceived=false;this.replayWake=false;this.resetPreviews?.();this.progress();
   }
   close({leave=true}={}){
