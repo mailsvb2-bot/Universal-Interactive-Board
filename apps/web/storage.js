@@ -86,6 +86,17 @@ export async function listPackets(db) {
   });
 }
 
+// Replay and its undo cursor must come from the same IndexedDB snapshot.
+export function loadDocumentSnapshot(db){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(["strokes","localHistory"],"readonly");
+    const journal=tx.objectStore("strokes").getAll();
+    const history=tx.objectStore("localHistory").get("current");
+    tx.oncomplete=()=>resolve({packets:journal.result,history:history.result??{undo:[],redo:[]}});
+    tx.onabort=tx.onerror=()=>reject(tx.error??new Error("Документ не восстановлен"));
+  });
+}
+
 // The limit is a number of entries, not a cut through an action. Keep the
 // one group overlapping the cutoff whole; once it is entirely outside
 // the window it is discarded together. Both undo and redo use this rule.

@@ -4,7 +4,7 @@ import {LessonVoiceCapture} from "./voice.js";
 import {RoomConnection,waitForLocalWrite} from "./network.js";
 import {BoardBridge,JournalPlayback,decodeText} from "./bridge.js";
 import {Renderer,canvasPoint,PAGE_WIDTH,PAGE_HEIGHT,exportPageSvg,exportPagePng,exportDocumentPdf,fitInkText} from "./renderer.js";
-import {openStorage,persist,persistBatch,listPackets,loadHistory,saveHistory,trimHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
+import {openStorage,persist,persistBatch,listPackets,loadDocumentSnapshot,saveHistory,trimHistory,encodeDocument,readDocument,importEmptyDocument,validLocalId,listDocuments,createLocalDocument,updateLocalDocument,startRecording,stopRecording,listRecordings,loadRecording,encodeRecording,encodeLesson,voiceSegments,voicePosition,readRecording,addRecordingChapter,chapterPosition,editRecording,suggestRecordingCuts,saveMontageVersion,deleteMontageVersion,deleteRecording,setRecordingRetention,purgeExpiredRecordings,beginVoiceTrack,appendVoiceChunk,finishVoiceTrack,interruptVoiceTrack} from "./storage.js";
 const el=id=>document.getElementById(id);
 const canvas=el("board"), status=el("status");
 let erasing=null;
@@ -33,7 +33,7 @@ try{
   try{const saved=sessionStorage.getItem("uib-local-document");if(validLocalId(saved))localId=saved;}catch{}
   let [bridge,openedDb]=await Promise.all([BoardBridge.load(),openStorage(boardId,localId)]);
   let db=openedDb;
-  const packetCache=await listPackets(db);
+  const {packets:packetCache,history:openedHistory}=await loadDocumentSnapshot(db);
   recordingActive=Boolean((await listRecordings(db)).active);
   for(const packet of packetCache)bridge.restore(packet);
   const renderer=new Renderer(canvas,bridge);
@@ -361,7 +361,7 @@ try{
   let editMode=null,selected=null;
   // Only locally created actions enter this history; received peer packets never do.
   // The packet and cursor are persisted in the same IndexedDB transaction.
-  let allHistory=await loadHistory(db);
+  let allHistory=openedHistory;
   const pageOf=item=>item.page??"1";
   const historyForPage=(value,page)=>({
     undo:value.undo.filter(item=>pageOf(item)===page),

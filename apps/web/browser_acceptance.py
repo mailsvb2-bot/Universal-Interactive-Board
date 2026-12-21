@@ -327,6 +327,50 @@ def verify_stale_tab_cannot_overwrite_undo(browser):
         context.close()
 
 
+def verify_concurrent_open_keeps_journal_and_undo_together(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    try:
+        first, opening=context.new_page(),context.new_page()
+        first.goto(ORIGIN)
+        expect(first.locator("#status")).to_contain_text("Готово",timeout=15000)
+        # Freeze the opening tab just after it has loaded its journal, allowing
+        # an actual second tab to commit a stroke and advance the undo cursor.
+        boundary="  recordingActive=Boolean((await listRecordings(db)).active);"
+        def pause_startup(route):
+            response=route.fetch()
+            source=response.text()
+            assert source.count(boundary)==1
+            hold='''  await new Promise(resolve=>{
+    window.uibResumeStartup=resolve;
+    document.documentElement.dataset.uibStartupHold="true";
+  });
+'''
+            headers={k:v for k,v in response.headers.items() if k not in {"etag","last-modified","content-length"}}
+            headers["cache-control"]="no-store"
+            route.fulfill(response=response,headers=headers,body=source.replace(boundary,hold+boundary,1))
+        opening.route("**/app.js",pause_startup)
+        opening.goto(ORIGIN,wait_until="commit")
+        expect(opening.locator("html")).to_have_attribute("data-uib-startup-hold","true",timeout=15000)
+        first.bring_to_front();stroke(first,.33,.41,.61,.47)
+        count_local(first,1)
+        committed=journal(first,ordered=True)
+        opening.evaluate("() => window.uibResumeStartup()")
+        expect(opening.locator("#status")).to_contain_text("Готово",timeout=15000)
+        opening.bring_to_front();stroke(opening,.35,.55,.63,.62)
+        expect(opening.locator("#status")).to_contain_text("Лист изменён в другой вкладке",timeout=3500)
+        assert journal(first,ordered=True)==committed
+        opening.unroute("**/app.js",pause_startup)
+        opening.reload()
+        expect(opening.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stroke(opening,.35,.55,.63,.62)
+        count_local(opening,2)
+        opening.locator("#undo-edit").click();count_local(opening,3)
+        opening.locator("#undo-edit").click();count_local(opening,4)
+        assert journal(opening,ordered=True)[:1]==committed
+    finally:
+        context.close()
+
+
 def verify_deleted_page_rejects_stale_stroke(browser):
     context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
     try:
@@ -418,6 +462,7 @@ def run():
                         verify_clear_history_is_atomic(browser)
                         verify_stale_tab_cannot_overwrite_undo(browser)
                         verify_deleted_page_rejects_stale_stroke(browser)
+                        verify_concurrent_open_keeps_journal_and_undo_together(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)
