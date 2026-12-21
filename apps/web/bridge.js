@@ -77,6 +77,18 @@ export class BoardBridge {
     this.write(bytes.buffer);
     return this.decodeBatch(this.w.prepare_hide(),targets.length);
   }
+  prepareReplacementVisibility(target,source){
+    const bytes=new Uint8Array(64);
+    bytes.set(new Uint8Array(target),0);bytes.set(new Uint8Array(source),16);
+    bytes.set(crypto.getRandomValues(new Uint8Array(32)),32);
+    this.write(bytes.buffer);return this.read(this.w.prepare_replacement_visibility());
+  }
+  prepareInkReplacement(packets){
+    const data=new ArrayBuffer(packets.reduce((n,p)=>n+4+p.byteLength,0)),v=new DataView(data),bytes=new Uint8Array(data);
+    let offset=0;
+    for(const packet of packets){v.setUint32(offset,packet.byteLength,true);offset+=4;bytes.set(new Uint8Array(packet),offset);offset+=packet.byteLength;}
+    this.write(data);return this.read(this.w.prepare_ink_replacement());
+  }
   prepareClear(){return this.prepareBatch(this.w.clear_target_count(),()=>this.w.prepare_clear());}
   prepareEraser(count){return this.prepareBatch(count,()=>this.w.prepare_eraser());}
   prepareBatch(count,prepare){

@@ -12,7 +12,7 @@ use std::{
 use tungstenite::{
     accept_hdr_with_config,
     handshake::server::{ErrorResponse, Request, Response},
-    http::StatusCode,
+    http::{header::SEC_WEBSOCKET_PROTOCOL, HeaderValue, StatusCode},
     protocol::WebSocketConfig,
     Message as WsMessage,
 };
@@ -23,6 +23,7 @@ use uib_board::{
 };
 use uib_lan::pairing::Invitations;
 
+const ROOM_PROTOCOL: &str = "uib-room-ink-v1";
 const MAX_PACKET: usize = 300_000;
 const INVITE_TTL: u64 = 120_000;
 const LEASE: u64 = 3_600_000;
@@ -111,7 +112,10 @@ impl State {
                     seen.remove(&stroke.id);
                     true
                 }
-                Message::Text { .. } | Message::Page { .. } | Message::Edit { .. } => true,
+                Message::InkReplacement { .. }
+                | Message::Text { .. }
+                | Message::Page { .. }
+                | Message::Edit { .. } => true,
                 _ => false,
             };
             if !deliver {
@@ -126,6 +130,7 @@ impl State {
                     | Message::Edit { .. }
                     | Message::Page { .. }
                     | Message::Text { .. }
+                    | Message::InkReplacement { .. }
                     | Message::PageStroke { .. }
             );
             match sender.try_send(if durable { Vec::new() } else { packet.to_vec() }) {
@@ -375,7 +380,7 @@ impl Gateway {
             .max_write_buffer_size(MAX_PACKET * 4);
         let mut ws = accept_hdr_with_config(
             stream,
-            |req: &Request, response: Response| {
+            |req: &Request, mut response: Response| {
                 let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
                 if req.uri().path() != self.route
                     || req.uri().query().is_some()
@@ -384,7 +389,27 @@ impl Gateway {
                     let mut denied = ErrorResponse::new(Some("Forbidden".into()));
                     *denied.status_mut() = StatusCode::FORBIDDEN;
                     Err(denied)
+                } else if !req
+                    .headers()
+                    .get_all(SEC_WEBSOCKET_PROTOCOL)
+                    .iter()
+                    .any(|value| {
+                        value.to_str().is_ok_and(|value| {
+                            value
+                                .split(',')
+                                .any(|protocol| protocol.trim() == ROOM_PROTOCOL)
+                        })
+                    })
+                {
+                    let mut denied =
+                        ErrorResponse::new(Some("Reload using the current board client".into()));
+                    *denied.status_mut() = StatusCode::BAD_REQUEST;
+                    Err(denied)
                 } else {
+                    response.headers_mut().insert(
+                        SEC_WEBSOCKET_PROTOCOL,
+                        HeaderValue::from_static(ROOM_PROTOCOL),
+                    );
                     Ok(response)
                 }
             },
@@ -451,10 +476,26 @@ impl Gateway {
                     WsMessage::Binary(bytes) => {
                         let response = {
                             let mut state = self.state.lock().map_err(|_| Error::Lock)?;
-                            let response = state
-                                .room
-                                .receive(grant, &bytes, self.now())
-                                .map_err(Error::Runtime)?;
+                            let response = match state.room.receive(grant, &bytes, self.now()) {
+                                Ok(response) => response,
+                                Err(uib_board::runtime::RuntimeError::Sync(
+                                    uib_board::sync::SyncError::Journal(
+                                        uib_board::journal::JournalError::Document(
+                                            uib_board::ApplyError::ConflictingId,
+                                        ),
+                                    ),
+                                )) if bytes.get(1) == Some(&11) => {
+                                    // A rejected envelope has no durable ACK and must
+                                    // never be advertised as a committed operation.
+                                    let id: String =
+                                        bytes[18..34].iter().map(|b| format!("{b:02x}")).collect();
+                                    drop(state);
+                                    ws.send(WsMessage::Text(format!("ink-conflict:{id}").into()))
+                                        .map_err(Error::WebSocket)?;
+                                    continue;
+                                }
+                                Err(error) => return Err(Error::Runtime(error)),
+                            };
                             // Only validated transient packets are broadcast. Durable delivery
                             // continues to use the journal and replay/ACK path.
                             match Message::decode(&bytes).map_err(|_| Error::Protocol)? {
@@ -466,6 +507,7 @@ impl Gateway {
                                 | Message::Edit { .. }
                                 | Message::Page { .. }
                                 | Message::Text { .. }
+                                | Message::InkReplacement { .. }
                                 | Message::PageStroke { .. } => {
                                     state.broadcast(grant.peer, &bytes);
                                 }

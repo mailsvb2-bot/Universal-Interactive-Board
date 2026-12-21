@@ -35,6 +35,7 @@ pub struct JournaledBoard {
     bytes: u64,
     poisoned: bool,
     operations: Vec<(u128, usize)>,
+    replacements: std::collections::BTreeMap<u128, crate::protocol::Replacement>,
 }
 
 impl JournaledBoard {
@@ -63,6 +64,7 @@ impl JournaledBoard {
         }
         let mut board = Board::default();
         let mut operations = Vec::new();
+        let mut replacements = std::collections::BTreeMap::new();
         if bytes == 0 {
             file.write_all(MAGIC)?;
             file.sync_all()?;
@@ -95,7 +97,20 @@ impl JournaledBoard {
                 if crc32(&payload) != checksum {
                     return Err(JournalError::InvalidRecord);
                 }
-                if payload.len() == crate::text::RECORD_SIZE {
+                if payload.len() % 16 == 5 && payload.get(16..24) == Some(b"UIBRPL01") {
+                    let (texts, hides) = crate::protocol::decode_replacement(&payload)
+                        .map_err(|_| JournalError::InvalidRecord)?;
+                    let id = texts[0].id;
+                    if board
+                        .apply_ink_replacement(&texts, &hides)
+                        .map_err(JournalError::Document)?
+                        != Outcome::Applied
+                    {
+                        return Err(JournalError::InvalidRecord);
+                    }
+                    operations.push((id, 18 + payload.len()));
+                    replacements.insert(id, (texts, hides));
+                } else if payload.len() == crate::text::RECORD_SIZE {
                     let edit =
                         crate::text::decode(&payload).map_err(|_| JournalError::InvalidRecord)?;
                     let id = edit.id;
@@ -157,6 +172,7 @@ impl JournaledBoard {
             bytes,
             poisoned: false,
             operations,
+            replacements,
         })
     }
 
@@ -192,6 +208,13 @@ impl JournaledBoard {
         Ok(outcome)
     }
     pub fn commit_edit(&mut self, edit: Edit) -> Result<Outcome, JournalError> {
+        if self
+            .replacements
+            .values()
+            .any(|(_, hides)| hides.iter().any(|hide| hide.id == edit.id))
+        {
+            return Err(JournalError::InvalidRecord);
+        }
         if self.poisoned {
             return Err(JournalError::Poisoned);
         }
@@ -266,6 +289,13 @@ impl JournaledBoard {
     }
 
     pub fn commit_text(&mut self, edit: crate::text::TextEdit) -> Result<Outcome, JournalError> {
+        if self
+            .replacements
+            .values()
+            .any(|(texts, _)| texts.iter().any(|text| text.id == edit.id))
+        {
+            return Err(JournalError::InvalidRecord);
+        }
         if self.poisoned {
             return Err(JournalError::Poisoned);
         }
@@ -284,6 +314,53 @@ impl JournaledBoard {
             .apply_text(edit)
             .map_err(JournalError::Document)?;
         self.operations.push((id, 18 + crate::text::RECORD_SIZE));
+        Ok(outcome)
+    }
+
+    pub(crate) fn replacement(&self, id: u128) -> Option<&crate::protocol::Replacement> {
+        self.replacements.get(&id)
+    }
+
+    pub(crate) fn operation_size(&self, id: u128) -> Option<usize> {
+        self.operations
+            .iter()
+            .find(|entry| entry.0 == id)
+            .map(|entry| entry.1)
+    }
+
+    pub fn commit_replacement(
+        &mut self,
+        texts: Vec<crate::text::TextEdit>,
+        hides: Vec<Edit>,
+    ) -> Result<Outcome, JournalError> {
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        let payload = crate::protocol::encode_replacement(&texts, &hides)
+            .map_err(|_| JournalError::InvalidRecord)?;
+        let id = texts[0].id;
+        if let Some((old_texts, old_hides)) = self.replacement(id) {
+            return if old_texts == &texts && old_hides == &hides {
+                Ok(Outcome::Duplicate)
+            } else {
+                Err(JournalError::InvalidRecord)
+            };
+        }
+        if self
+            .board
+            .validate_ink_replacement(&texts, &hides)
+            .map_err(JournalError::Document)?
+            != Outcome::Applied
+        {
+            return Err(JournalError::InvalidRecord);
+        }
+        self.append_record(&payload)?;
+        let outcome = self
+            .board
+            .apply_ink_replacement(&texts, &hides)
+            .map_err(JournalError::Document)?;
+        self.operations.push((id, 18 + payload.len()));
+        self.replacements.insert(id, (texts, hides));
         Ok(outcome)
     }
 

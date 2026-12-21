@@ -42,7 +42,16 @@ impl SyncSession {
         if self.in_flight.len() >= MAX_IN_FLIGHT && !self.in_flight.contains(&id) {
             return Err(SyncError::Backpressure);
         }
-        let message = if let Some(edit) = board.board().text_operation(id) {
+        if board.operation_size(id).is_none() {
+            return Err(SyncError::UnknownStroke);
+        }
+        let message = if let Some((texts, hides)) = board.replacement(id) {
+            Message::InkReplacement {
+                room: self.room,
+                texts: texts.clone(),
+                hides: hides.clone(),
+            }
+        } else if let Some(edit) = board.board().text_operation(id) {
             Message::Text {
                 room: self.room,
                 edit: edit.clone(),
@@ -108,6 +117,23 @@ impl SyncSession {
         message: Message,
     ) -> Result<Option<Vec<u8>>, SyncError> {
         match message {
+            Message::InkReplacement { room, texts, hides } => {
+                if room != self.room {
+                    return Err(SyncError::WrongRoom);
+                }
+                if !self.peer_can_write {
+                    return Err(SyncError::ReadOnly);
+                }
+                let stroke_id = texts.first().ok_or(SyncError::UnexpectedMessage)?.id;
+                board
+                    .commit_replacement(texts, hides)
+                    .map_err(SyncError::Journal)?;
+                Ok(Some(
+                    Message::DurableAck { room, stroke_id }
+                        .encode()
+                        .map_err(SyncError::Codec)?,
+                ))
+            }
             Message::Text { room, edit } => {
                 if room != self.room {
                     return Err(SyncError::WrongRoom);

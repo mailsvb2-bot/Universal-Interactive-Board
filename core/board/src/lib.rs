@@ -64,6 +64,8 @@ pub struct Board {
     pages: pages::Pages,
     text_operations: BTreeMap<u128, text::TextEdit>,
     text_winners: BTreeMap<u128, u128>,
+    replacement_members: BTreeMap<u128, u128>,
+    replacement_ids: BTreeMap<u128, Vec<u128>>,
     stroke_pages: BTreeMap<u128, u128>,
     active_page: Option<u128>,
     strokes: BTreeMap<u128, Stroke>,
@@ -104,6 +106,9 @@ impl Board {
         if !edit.valid() {
             return Err(ApplyError::InvalidStroke);
         }
+        if self.replacement_members.contains_key(&edit.id) {
+            return Err(ApplyError::ConflictingId);
+        }
         if self.strokes.contains_key(&edit.id)
             || self.edits.contains_key(&edit.id)
             || self.pages.operation(edit.id).is_some()
@@ -138,6 +143,175 @@ impl Board {
             self.text_operations.insert(edit.id, edit);
         }
         Ok(outcome)
+    }
+
+    /// Validate the complete ink replacement before modifying either register.
+    /// This is a document primitive; persistence and transport must preserve
+    /// the same transaction boundary.
+    pub fn validate_ink_replacement(
+        &self,
+        texts: &[text::TextEdit],
+        hides: &[edit::Edit],
+    ) -> Result<Outcome, ApplyError> {
+        if texts.is_empty() || hides.is_empty() || texts.len() > 128 || hides.len() > 512 {
+            return Err(ApplyError::InvalidStroke);
+        }
+        let transaction = texts[0].id;
+        let members: Vec<_> = texts
+            .iter()
+            .map(|text| text.id)
+            .chain(hides.iter().map(|hide| hide.id))
+            .collect();
+        let retry = self.replacement_ids.get(&transaction);
+        if retry.is_some_and(|old| old != &members) {
+            return Err(ApplyError::ConflictingId);
+        }
+        let page = texts[0].page;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut objects = std::collections::BTreeSet::new();
+        let mut targets = std::collections::BTreeSet::new();
+        let mut fresh_texts = 0;
+        let mut fresh_hides = 0;
+        for text in texts {
+            if text.visible != texts[0].visible || text.page != page || !objects.insert(text.object)
+            {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if !ids.insert(text.id) {
+                return Err(ApplyError::ConflictingId);
+            }
+            if retry.is_some() {
+                if self.text_operation(text.id) != Some(text) {
+                    return Err(ApplyError::ConflictingId);
+                }
+            } else if self.validate_text(text)? == Outcome::Applied {
+                fresh_texts += 1;
+            }
+        }
+        for &hide in hides {
+            if hide.mask != edit::VISIBILITY
+                || hide.visible == texts[0].visible
+                || !targets.insert(hide.target)
+            {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if !ids.insert(hide.id) {
+                return Err(ApplyError::ConflictingId);
+            }
+            if self.stroke(hide.target).is_none() || self.stroke_page(hide.target) != page {
+                return Err(ApplyError::InvalidStroke);
+            }
+            if retry.is_some() {
+                if self.edit(hide.id) != Some(&hide) {
+                    return Err(ApplyError::ConflictingId);
+                }
+            } else if self.validate_edit(hide)? == Outcome::Applied {
+                fresh_hides += 1;
+            }
+        }
+        if retry.is_some() {
+            return Ok(Outcome::Duplicate);
+        }
+        // A partial duplicate is not an atomic retry.
+        if fresh_texts != texts.len() || fresh_hides != hides.len() {
+            return Err(ApplyError::ConflictingId);
+        }
+        if fresh_texts > self.remaining_text_capacity() || self.edits.len() + fresh_hides > 100_000
+        {
+            return Err(ApplyError::Capacity);
+        }
+        // A reversal must own every member of one previous envelope. A
+        // new recognition has no preceding text winner and hides visible ink.
+        let previous = self.text_winner(texts[0].object);
+        let preceding = previous
+            .and_then(|op| self.replacement_members.get(&op.id))
+            .copied();
+        if previous.is_some() && preceding.is_none() {
+            return Err(ApplyError::ConflictingId);
+        }
+        if let Some(transaction) = preceding {
+            let members = &self.replacement_ids[&transaction];
+            if members.len() != texts.len() + hides.len() {
+                return Err(ApplyError::ConflictingId);
+            }
+            for text in texts {
+                let old = self
+                    .text_winner(text.object)
+                    .ok_or(ApplyError::ConflictingId)?;
+                if self.replacement_members.get(&old.id) != Some(&transaction)
+                    || old.visible == text.visible
+                    || old.page != text.page
+                    || (old.clock, old.id) >= (text.clock, text.id)
+                {
+                    return Err(ApplyError::ConflictingId);
+                }
+            }
+            for hide in hides {
+                if self.replacement_members.get(&hide.parent) != Some(&transaction)
+                    || self.owned_fields(hide.target, hide.parent, edit::VISIBILITY, 0)
+                        != edit::VISIBILITY
+                    || self
+                        .winner(hide.target)
+                        .is_none_or(|old| old.visible == hide.visible)
+                {
+                    return Err(ApplyError::ConflictingId);
+                }
+            }
+        } else if !texts[0].visible
+            || texts
+                .iter()
+                .any(|text| self.text_winner(text.object).is_some())
+        {
+            return Err(ApplyError::ConflictingId);
+        }
+        for hide in hides {
+            if (preceding.is_none()
+                && (hide.parent != 0 || self.winner(hide.target).is_some_and(|op| !op.visible)))
+                || self
+                    .field_versions
+                    .get(&hide.target)
+                    .is_some_and(|versions| versions[0] >= hide.order())
+            {
+                return Err(ApplyError::ConflictingId);
+            }
+        }
+        Ok(Outcome::Applied)
+    }
+
+    pub fn apply_ink_replacement(
+        &mut self,
+        texts: &[text::TextEdit],
+        hides: &[edit::Edit],
+    ) -> Result<Outcome, ApplyError> {
+        let outcome = self.validate_ink_replacement(texts, hides)?;
+        if outcome == Outcome::Duplicate {
+            return Ok(outcome);
+        }
+        let transaction = texts[0].id;
+        let members: Vec<_> = texts
+            .iter()
+            .map(|text| text.id)
+            .chain(hides.iter().map(|hide| hide.id))
+            .collect();
+        for &id in &members {
+            self.replacement_members.insert(id, transaction);
+        }
+        self.replacement_ids.insert(transaction, members);
+        // Preflight covers aggregate capacity and cross-register IDs. No
+        // fallible validation remains between the two register updates.
+        for text in texts {
+            self.text_winners.insert(text.object, text.id);
+            self.max_clock = self.max_clock.max(text.clock);
+            self.text_operations.insert(text.id, text.clone());
+        }
+        let mut dirty = BTreeMap::new();
+        for &hide in hides {
+            self.apply_validated_edit(hide, &mut dirty, true);
+        }
+        for (target, old_layer) in dirty {
+            self.refresh_edit(target, old_layer);
+        }
+        Ok(Outcome::Applied)
     }
 
     pub fn pages(&self) -> &pages::Pages {
@@ -291,6 +465,9 @@ impl Board {
     pub fn validate_edit(&self, op: edit::Edit) -> Result<Outcome, ApplyError> {
         if !op.valid() {
             return Err(ApplyError::InvalidStroke);
+        }
+        if self.replacement_members.contains_key(&op.id) {
+            return Err(ApplyError::ConflictingId);
         }
         if self.text_operations.contains_key(&op.id)
             || self.strokes.contains_key(&op.id)

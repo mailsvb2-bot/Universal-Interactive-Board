@@ -5,6 +5,7 @@ import {readFile,mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {randomBytes} from "node:crypto";
+import {ROOM_PROTOCOL} from "./network.js";
 import {BoardBridge} from "./bridge.js";
 const dir=await mkdtemp(join(tmpdir(),"uib-stand-"));
 const cert=join(dir,"cert.pem"),key=join(dir,"key.pem");
@@ -31,10 +32,10 @@ try {
   const makeBoard=async()=>new BoardBridge((await WebAssembly.instantiate(wasm,{})).instance.exports);
   const {WebSocket}=await import("undici");
   async function connect(token,board=""){
-    const ws=new WebSocket(origin.replace("https:","wss:")+"/room"+(board?"/"+board:""),{dispatcher,headers:{origin}});
+    const ws=new WebSocket(origin.replace("https:","wss:")+"/room"+(board?"/"+board:""),{dispatcher,headers:{origin},protocols:[ROOM_PROTOCOL]});
     clients.push(ws);const inbox=[];ws.binaryType="arraybuffer";
     ws.addEventListener("message",e=>inbox.push(e.data));
-    await Promise.race([once(ws,"open"),once(ws,"error").then(()=>{throw new Error("WSS handshake failed");}),new Promise((_,reject)=>setTimeout(()=>reject(new Error("WSS timeout")),5000))]);ws.send(token);
+    await Promise.race([once(ws,"open"),once(ws,"error").then(()=>{throw new Error("WSS handshake failed");}),new Promise((_,reject)=>setTimeout(()=>reject(new Error("WSS timeout")),5000))]);assert.equal(ws.protocol,ROOM_PROTOCOL);ws.send(token);
     return {ws,inbox,next:()=>waitFor(()=>inbox.shift())};
   }
   async function issue(role,key=ownerKey,requestOrigin=origin){
@@ -53,6 +54,12 @@ try {
     assert.match(url.hash,/^#pair=[0-9a-f]{64}$/);invitations.push(url.hash.slice(6));
   }
   const tokens=invitations;
+  // Reject a previous browser before it can redeem the existing invitation.
+  const legacy=new WebSocket(origin.replace("https:","wss:")+"/room",{dispatcher,headers:{origin}});
+  clients.push(legacy);
+  await Promise.race([once(legacy,"error"),once(legacy,"open").then(()=>{throw new Error("Old browser was allowed to pair");}),new Promise((_,reject)=>setTimeout(()=>reject(new Error("Legacy handshake did not finish")),5000))]);
+  assert.notEqual(legacy.readyState,1);
+
   const editor=await connect(tokens[0]),viewer=await connect(tokens[1]);
   const editorResume=await editor.next(),viewerResume=await viewer.next();
   assert.match(editorResume,/^resume:[0-9a-f]{64}$/);assert.match(viewerResume,/^resume:[0-9a-f]{64}$/);
