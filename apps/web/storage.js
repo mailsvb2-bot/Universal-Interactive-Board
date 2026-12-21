@@ -160,16 +160,21 @@ export async function readDocument(file){
   if(file.size>MAX_ARCHIVE)throw new Error("Документ превышает 64 МиБ");
   return decodeDocument(await file.arrayBuffer());
 }
-// Empty-document requirement is checked inside the same transaction, including other tabs.
+// A stale tab may still look empty while another is recording. Check both
+// invariants in the same transaction so an import cannot skip lesson timing.
 export function importEmptyDocument(db,packets){
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(["strokes","localHistory"],"readwrite",{durability:"strict"});
+    const tx=db.transaction(["strokes","localHistory","recordings"],"readwrite",{durability:"strict"});
     const store=tx.objectStore("strokes"),req=store.count();
     let failure,current;
     req.onsuccess=()=>{
       if(req.result!==0){failure=new Error("Импорт возможен только в пустую локальную доску");tx.abort();return;}
-      try{for(const p of packets)store.add(p);storeHistory(tx,{undo:[],redo:[]},error=>{failure=error;tx.abort();},value=>{current=value;});}
-      catch(error){failure=error;tx.abort();}
+      const active=tx.objectStore("recordings").get("active");
+      active.onsuccess=()=>{
+        if(active.result){failure=new Error("Сначала завершите запись занятия в другой вкладке");tx.abort();return;}
+        try{for(const p of packets)store.add(p);storeHistory(tx,{undo:[],redo:[]},error=>{failure=error;tx.abort();},value=>{current=value;});}
+        catch(error){failure=error;tx.abort();}
+      };
     };
     tx.oncomplete=()=>resolve(current);
     tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Импорт не сохранён"));

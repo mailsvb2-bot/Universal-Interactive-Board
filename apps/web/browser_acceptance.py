@@ -371,6 +371,63 @@ def verify_concurrent_open_keeps_journal_and_undo_together(browser):
         context.close()
 
 
+def verify_import_cannot_enter_recording_in_another_tab(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    source_ctx=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    try:
+        source=source_ctx.new_page()
+        source.goto(ORIGIN)
+        expect(source.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stroke(source,.22,.35,.37,.45)
+        count_local(source,1)
+        source.locator("details.advanced > summary").click()
+        with source.expect_download() as downloaded:
+            source.locator("#document-export").click()
+        archive=downloaded.value.path().read_bytes()
+
+        recorder,importer=context.new_page(),context.new_page()
+        for page in [recorder,importer]:
+            page.goto(ORIGIN)
+            expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        recorder.bring_to_front()
+        recorder.locator("details.advanced > summary").click()
+        recorder.once("dialog",lambda dialog:dialog.accept("Запись в первой вкладке"))
+        recorder.locator("#recording-toggle").click()
+        expect(recorder.locator("#status")).to_contain_text("Запись занятия начата")
+        importer.bring_to_front()
+        importer.locator("details.advanced > summary").click()
+        expect(importer.locator("#document-import")).to_be_enabled()
+        importer.locator("#document-import").set_input_files({
+            "name":"import-during-recording.uib","mimeType":"application/octet-stream","buffer":archive,
+        })
+        expect(importer.locator("#status")).to_contain_text("Сначала завершите запись занятия в другой вкладке")
+        assert not journal(recorder,ordered=True), "Rejected import added untimed ink to the lesson"
+
+        recorder.bring_to_front()
+        stroke(recorder,.45,.55,.65,.68)
+        count_local(recorder,1)
+        recorded=journal(recorder,ordered=True)
+        recorder.locator("#recording-toggle").click()
+        expect(recorder.locator("#status")).to_contain_text("Запись занятия сохранена")
+        recorder.reload()
+        expect(recorder.locator("#status")).to_contain_text("Готово",timeout=15000)
+        assert journal(recorder,ordered=True)==recorded
+        lesson=recorder.evaluate("""async ()=>{
+          const {openStorage,listRecordings,loadRecording}=await import("./storage.js");
+          const db=await openStorage();
+          try{
+            const all=await listRecordings(db);
+            const item=all.recordings.find(r=>r.name==="Запись в первой вкладке");
+            const playback=await loadRecording(db,item.id);
+            return {active:all.active, timed:playback.elapsed.length-playback.baseline, ink:playback.packets.length};
+          }finally{db.close();}
+        }""")
+        assert lesson=={"active":None,"timed":1,"ink":1}, lesson
+    finally:
+        source_ctx.close()
+        context.close()
+
+
 def verify_deleted_page_rejects_stale_stroke(browser):
     context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
     try:
@@ -463,6 +520,7 @@ def run():
                         verify_stale_tab_cannot_overwrite_undo(browser)
                         verify_deleted_page_rejects_stale_stroke(browser)
                         verify_concurrent_open_keeps_journal_and_undo_together(browser)
+                        verify_import_cannot_enter_recording_in_another_tab(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)
