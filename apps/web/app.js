@@ -440,7 +440,11 @@ try{
     saving=true;updateEditControls();
     try{
       const packet=bridge.preparePage(page.id,page.order,name,visible);
-      bridge.validate(packet);await persist(db,packet);bridge.restore(packet);recordPacket(packet);
+      // Page structure belongs to the same durable editing snapshot. A
+      // second tab must not keep drawing into a page just deleted here.
+      const merged=mergeHistory(history);
+      bridge.validate(packet);await persist(db,packet,merged);acceptHistory(history,merged);
+      bridge.restore(packet);recordPacket(packet);
       renderer.invalidate();void connection.pump().catch(()=>connection.interrupt());return true;
     }catch(error){report("Страница: "+error.message);return false;}
     finally{saving=false;notifyWrites();refreshPages();updateEditControls();}

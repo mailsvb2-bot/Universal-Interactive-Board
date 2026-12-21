@@ -327,6 +327,39 @@ def verify_stale_tab_cannot_overwrite_undo(browser):
         context.close()
 
 
+def verify_deleted_page_rejects_stale_stroke(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    try:
+        first, stale=context.new_page(),context.new_page()
+        first.goto(ORIGIN)
+        expect(first.locator("#status")).to_contain_text("Готово",timeout=15000)
+        first.once("dialog",lambda dialog:dialog.accept("Черновик"))
+        first.locator("#page-add").click()
+        expect(first.locator("#page-list")).not_to_have_value("1")
+        removed=first.locator("#page-list").input_value()
+        stale.goto(ORIGIN)
+        expect(stale.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stale.locator("#page-list").select_option(removed)
+        expect(stale.locator("#page-list")).to_have_value(removed)
+        first.bring_to_front()
+        first.once("dialog",lambda dialog:dialog.accept())
+        first.locator("#page-delete").click()
+        expect(first.locator("#page-list")).to_have_value("1")
+        committed=journal(first,ordered=True)
+        assert len(committed)==2
+        stale.bring_to_front()
+        stroke(stale,.35,.55,.63,.62)
+        expect(stale.locator("#status")).to_contain_text("Лист изменён в другой вкладке",timeout=3500)
+        assert journal(first,ordered=True)==committed
+        stale.reload()
+        expect(stale.locator("#page-list")).to_have_value("1")
+        expect(stale.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stroke(stale,.35,.55,.63,.62)
+        count_local(stale,3)
+    finally:
+        context.close()
+
+
 def wait_voice_position(page, minimum, timeout=10):
     # Playwright's string predicate uses eval in the page and is forbidden
     # by the production CSP. Use a callable DOM probe, not a CSP bypass.
@@ -384,6 +417,7 @@ def run():
                         verify_stale_group_does_not_lock_older_undo(browser)
                         verify_clear_history_is_atomic(browser)
                         verify_stale_tab_cannot_overwrite_undo(browser)
+                        verify_deleted_page_rejects_stale_stroke(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)
