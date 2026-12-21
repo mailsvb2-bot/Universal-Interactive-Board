@@ -333,9 +333,9 @@ def verify_concurrent_open_keeps_journal_and_undo_together(browser):
         first, opening=context.new_page(),context.new_page()
         first.goto(ORIGIN)
         expect(first.locator("#status")).to_contain_text("Готово",timeout=15000)
-        # Freeze the opening tab just after it has loaded its journal, allowing
-        # an actual second tab to commit a stroke and advance the undo cursor.
-        boundary="  recordingActive=Boolean((await listRecordings(db)).active);"
+        # Freeze the opening tab just after the atomic snapshot read, before
+        # initializing the canvas; the first tab then advances journal and undo.
+        boundary="  recordingActive=openedRecording;"
         def pause_startup(route):
             response=route.fetch()
             source=response.text()
