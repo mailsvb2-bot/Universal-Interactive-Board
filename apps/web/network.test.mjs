@@ -493,3 +493,45 @@ test("returning to the tab during a fresh room handshake cannot interrupt durabl
   assert.deepEqual(packets,[local]);
   c.close();
 });
+
+test("manual reconnect expires a frozen acknowledgement without disturbing healthy synchronization",async()=>{
+  const timers=new Map(),sockets=[],packets=[],sent=[];
+  let next=0;
+  const local=new ArrayBuffer(66),view=new DataView(local);view.setUint8(0,1);view.setUint8(1,1);view.setUint8(18,9);
+  const c=new RoomConnection({packets:()=>packets,receive:async()=>{},preview:()=>{},report:()=>{},
+    endpoint:()=>"wss://example.test/room",recover:async()=>null,
+    socketFactory:()=>{const ws={readyState:1,bufferedAmount:0,send:v=>sent.push([ws,v]),close(){this.readyState=3;this.onclose?.();}};
+      sockets.push(ws);return ws;},
+    schedule:fn=>{timers.set(++next,fn);return next;},unschedule:id=>timers.delete(id)});
+  c.connect("a".repeat(64));
+  let ws=sockets[0];
+  ws.onopen();
+  await c.message(ws,"resume:"+"b".repeat(64),c.generation);
+  await c.message(ws,"paired-editor",c.generation);
+  await c.message(ws,"replay-end",c.generation);
+  await c.message(ws,"ready",c.generation);
+  packets.push(local);
+  await c.pump();
+  assert.equal(c.pending.size,1);
+  c.recoverConnection();
+  assert.equal(c.ws,ws,"a normal pending acknowledgement does not justify closing the room");
+  c.ackDeadline=Date.now()-1; // timer throttled while browser was backgrounded
+  c.recoverConnection();
+  assert.equal(ws.readyState,3,"the button must recover a paired but wedged socket");
+  assert.deepEqual(packets,[local],"the unconfirmed stroke remains durable");
+  const retry=c.retryTimer;
+  c.recoverConnection();
+  assert.equal(c.retryTimer,retry,"repeated clicks cannot restart the new attempt");
+  await timers.get(retry)();
+  ws=sockets[1];ws.onopen();
+  await c.message(ws,"paired-editor",c.generation);
+  await c.message(ws,"replay-end",c.generation);
+  const ack=local.slice(0,34);new DataView(ack).setUint8(1,2);
+  await c.message(ws,ack,c.generation);
+  await c.message(ws,"replay-end",c.generation);
+  await c.message(ws,"ready",c.generation);
+  assert.equal(c.synchronizing,false);
+  assert.equal(sent.filter(([socket,packet])=>socket===ws&&packet===local).length,1);
+  assert.deepEqual(packets,[local]);
+  c.close();
+});

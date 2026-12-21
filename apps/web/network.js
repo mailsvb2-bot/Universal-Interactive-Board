@@ -40,8 +40,10 @@ export class RoomConnection {
     if(this.online)this.open(token);else this.report("Нет сети · подключение продолжится после восстановления сети");
   }
   recoverConnection(){
-    if(!this.endpoint()||(!this.unsentGrant&&!this.recover))throw new Error("Нет сохранённого подключения");
-    if(this.paired)return;
+    if(!this.endpoint()||(!this.unsentGrant&&!this.resume&&!this.recover))throw new Error("Нет сохранённого подключения");
+    // A mobile browser can defer the timer while its socket still looks paired.
+    // Reuse the foreground deadline check without closing a progressing sync.
+    if(this.paired){this.wake();return;}
     // Both reconnect controls feed this owner. Do not abandon an active
     // grant or close a socket that may already be redeeming that grant.
     if(this.wanted&&!this.stopped&&(this.retryTimer!==null||this.recovering!==null||
