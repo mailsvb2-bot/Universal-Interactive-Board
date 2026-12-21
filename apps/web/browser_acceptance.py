@@ -240,6 +240,69 @@ def verify_stale_group_does_not_lock_older_undo(browser):
         context.close()
 
 
+def verify_clear_history_is_atomic(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    try:
+        page=context.new_page()
+        page.goto(ORIGIN)
+        expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stroke(page,.36,.41,.62,.47)
+        count_local(page,1)
+        stroke(page,.37,.57,.60,.63)
+        count_local(page,2)
+        page.locator("#text-new").click()
+        page.locator("#text-content").fill("Текст на листе")
+        page.locator("#text-save").click()
+        count_local(page,3)
+        def svg():
+            advanced=page.locator(".advanced")
+            if advanced.get_attribute("open") is None:
+                page.locator(".advanced > summary").click()
+            with page.expect_download() as exported:
+                page.locator("#page-export-svg").click()
+            return exported.value.path().read_bytes()
+        drawn=svg()
+        assert "Текст на листе".encode() in drawn
+        page.once("dialog",lambda dialog:dialog.accept())
+        page.locator("#clear-board").click()
+        expect(page.locator("#status")).to_contain_text("Лист очищен")
+        original=journal(page,ordered=True)
+        assert len(original)==6
+        empty=svg()
+        assert drawn!=empty
+        page.evaluate("""() => {
+          const add=IDBObjectStore.prototype.add;
+          let writes=0;
+          IDBObjectStore.prototype.add=function(...args){
+            const request=add.apply(this,args);
+            if(this.name==="strokes"&&++writes===2){
+              request.addEventListener("success",()=>this.transaction.abort(),{once:true});
+            }
+            return request;
+          };
+        }""")
+        page.locator("#undo-edit").click()
+        expect(page.locator("#status")).to_contain_text("не сохранен")
+        assert journal(page,ordered=True)==original, "aborted Undo committed only part of the clear group"
+        assert svg()==empty
+        page.reload()
+        expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        page.locator("#undo-edit").click()
+        count_local(page,9)
+        restored=journal(page,ordered=True)
+        assert len(restored)==9 and restored[:6]==original
+        assert svg()==drawn
+        page.reload()
+        expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        page.locator("#redo-edit").click()
+        count_local(page,12)
+        redone=journal(page,ordered=True)
+        assert len(redone)==12 and redone[:9]==restored
+        assert svg()==empty
+    finally:
+        context.close()
+
+
 def wait_voice_position(page, minimum, timeout=10):
     # Playwright's string predicate uses eval in the page and is forbidden
     # by the production CSP. Use a callable DOM probe, not a CSP bypass.
@@ -295,6 +358,7 @@ def run():
                                 time.sleep(.1)
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
                         verify_stale_group_does_not_lock_older_undo(browser)
+                        verify_clear_history_is_atomic(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)

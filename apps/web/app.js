@@ -564,7 +564,11 @@ try{
         const envelope=members.some(item=>item.replacement===true||(
           item.kind==="text"&&packetCache.some(p=>new Uint8Array(p)[1]===11&&key(p)===keyText(item.operation))
         ));
-        if(envelope){await replayReplacement(direction,members);return;}
+        // Mixed clear/restore changes disjoint visibility fields or text
+        // objects. Their journal and history must commit as one local action.
+        const clearGroup=members.every(item=>(item.kind==="text"||item.mask===1)&&
+          item.before?.visible===true&&item.after?.visible===false);
+        if(envelope||clearGroup){await replayVisibilityGroup(direction,members,envelope);return;}
       }
       do{
         const before=history[direction].at(-1);
@@ -574,30 +578,38 @@ try{
       }while(group&&history[direction].at(-1)?.group===group);
     }finally{replayingHistory=false;notifyWrites();updateEditControls();}
   }
-  async function replayReplacement(direction,members){
+  async function replayVisibilityGroup(direction,members,envelope){
     saving=true;updateEditControls();
     try{
       const textMembers=members.filter(item=>item.kind==="text");
       const inkMembers=members.filter(item=>item.kind!=="text");
-      if(!textMembers.length||!inkMembers.length||inkMembers.some(item=>item.mask!==1))throw Error("Неполная группа преобразования");
+      if((envelope&&(!textMembers.length||!inkMembers.length))||inkMembers.some(item=>item.mask!==1))throw Error("Неполная группа преобразования");
+      if(new Set(textMembers.map(item=>keyText(item.after.object))).size!==textMembers.length||
+         new Set(inkMembers.map(item=>keyText(item.target))).size!==inkMembers.length)throw Error("Группа содержит повторяющиеся объекты");
       const texts=bridge.prepareTexts(textMembers.map(item=>direction==="undo"?item.before:item.after));
       const edits=inkMembers.map(item=>bridge.prepareReplacementVisibility(item.target,item.operation));
-      const packet=bridge.prepareInkReplacement([...texts,...edits]);
+      const packets=envelope?[bridge.prepareInkReplacement([...texts,...edits])]:[...texts,...edits];
       const operations=new Map([...textMembers.map((item,i)=>[item,opId(texts[i])]),...inkMembers.map((item,i)=>[item,opId(edits[i])])]);
       const remaining=history[direction].slice(0,-members.length);
-      const moved=members.map(item=>({...item,operation:operations.get(item),replacement:true}));
+      const moved=members.map(item=>({...item,operation:operations.get(item),replacement:envelope}));
       // Transfer ownership of the preceding action only for the exact field it owned.
       for(const item of inkMembers){
         const index=remaining.findLastIndex(prev=>prev.kind!=="text"&&prev.mask===1&&keyText(prev.target)===keyText(item.target)&&(item.predecessors??[]).some(p=>p.mask===1&&keyText(p.operation)===keyText(prev.operation)));
         if(index>=0)remaining[index]={...remaining[index],operation:operations.get(item)};
       }
+      for(const item of textMembers){
+        if(!item.predecessor)continue;
+        const index=remaining.findLastIndex(prev=>prev.kind==="text"&&keyText(prev.operation)===keyText(item.predecessor));
+        if(index>=0)remaining[index]={...remaining[index],operation:operations.get(item)};
+      }
       const next=direction==="undo"?{undo:remaining,redo:trimHistory([...history.redo,...moved])}:{undo:trimHistory([...history.undo,...moved]),redo:remaining};
       const merged=mergeHistory(next);
-      await persistBatch(db,[packet],merged);
-      bridge.restore(packet);recordPacket(packet);acceptHistory(next,merged);renderer.invalidate();
+      await persistBatch(db,packets,merged);
+      for(const packet of packets){bridge.restore(packet);recordPacket(packet);}
+      acceptHistory(next,merged);renderer.invalidate();
       void connection.pump().catch(()=>connection.interrupt());
-      report("Преобразование сохранено");
-    }catch(error){report("Преобразование не сохранено: "+error.message);}
+      report(envelope?"Преобразование сохранено":"Группа сохранена");
+    }catch(error){report((envelope?"Преобразование не сохранено: ":"Группа не сохранена: ")+error.message);}
     finally{saving=false;notifyWrites();updateEditControls();}
   }
   async function commitText(value,transition=null,source=null){
