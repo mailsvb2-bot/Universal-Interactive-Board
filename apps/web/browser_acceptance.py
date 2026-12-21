@@ -1300,6 +1300,33 @@ def run():
                         # Keep a portable, byte-for-byte copy without reconnecting
                         # or overwriting the shared room or an existing local board.
                         phone.locator("#mobile-menu").click()
+                        phone.locator("#conflict-library-copy").click()
+                        expect(phone.locator("#status")).to_contain_text("Копия сохранена")
+                        copied=phone.evaluate("""async () => {
+                            const {listDocuments,openStorage,listPackets}=await import("./storage.js");
+                            const copies=(await listDocuments()).filter(d=>d.name==="Копия после конфликта");
+                            if(copies.length!==1)throw new Error("expected one independent document");
+                            const db=await openStorage(null,copies[0].id);
+                            try{return (await listPackets(db)).map(p=>Array.from(new Uint8Array(p)));}
+                            finally{db.close();}
+                        }""")
+                        assert copied==pending, "Library copy changed the durable packet bytes"
+                        assert len(sockets)==1 and journal(phone,ordered=True)==pending
+                        recovered=phone.context.new_page()
+                        try:
+                            recovered.goto(ORIGIN)
+                            expect(recovered.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            recovered.locator("#mobile-menu").click()
+                            recovered.locator(".advanced > summary").click()
+                            recovered.locator("#library-open").click()
+                            recovered.locator("#library-list").select_option(label="Копия после конфликта")
+                            with recovered.expect_navigation():
+                                recovered.locator("#library-select").click()
+                            expect(recovered.locator("#status")).to_contain_text("Готово",timeout=15000)
+                            assert journal(recovered,ordered=True)==pending, "Library could not reopen the conflict copy"
+                            assert recovered.evaluate("!sessionStorage.getItem('uib-board-session')")
+                        finally:
+                            recovered.close()
                         with phone.expect_download() as downloaded:
                             phone.get_by_role("button", name="Сохранить локальную копию UIB").click()
                         backup=ART/"conflicted-board.uib"
@@ -1344,6 +1371,7 @@ def run():
                         saved=phone.evaluate('JSON.parse(sessionStorage.getItem("uib-board-session"))')
                         assert saved["connected"] and not saved["conflicted"]
                         expect(phone.locator("#conflict-copy")).to_be_hidden()
+                        expect(phone.locator("#conflict-library-copy")).to_be_hidden()
                         verify_stale_room_write_is_atomic(phone)
                         verify_committed_room_write_survives_disconnect(phone)
                         verify_large_action_survives_history_rotation(phone)

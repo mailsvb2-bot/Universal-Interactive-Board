@@ -108,17 +108,20 @@ try{
     if(typeof data.token!=="string"||!/^(?:resume:)?[0-9a-f]{64}$/.test(data.token))throw new Error("Некорректное подключение");
     return data.token;
   }
+  function showConflictActions(){
+    for(const id of ["conflict-copy","conflict-library-copy"])el(id).hidden=!conflicted;
+  }
   const connection=new RoomConnection({
     endpoint:()=>location.protocol==="https:"?"wss://"+location.host+"/room"+(boardId?"/"+boardId:""):null,
     packets:()=>packetCache,
     recover:signal=>boardId?transportToken(boardOwner?"connect":"resume",undefined,signal):null,
     onRole:()=>{remember();updateEditControls();},
-    onConflict:()=>{conflicted=true;el("conflict-copy").hidden=false;remember(false);},
+    onConflict:()=>{conflicted=true;showConflictActions();remember(false);},
     onProgress:state=>{if(!boardId)return;const ready=state.paired&&!state.synchronizing&&state.caughtUp&&!state.pending&&(!state.editor||state.cursor>=packetCache.length);canvas.dataset.sync=ready?"ready":state.paired?"pending":"offline";el("network-status").textContent=ready?"Синхронизировано":state.paired?"Синхронизация…":"Нет связи";canvas.parentElement.dataset.sync=canvas.dataset.sync;updateEditControls();},
     onSync:pending=>{
       if(pending&&!boardOwner){initialSync=true;canvas.parentElement.dataset.sync="pending";renderer.restoring=true;canvas.classList.add("restoring");}
       if(!pending){
-        if(conflicted){conflicted=false;el("conflict-copy").hidden=true;remember();}
+        if(conflicted){conflicted=false;showConflictActions();remember();}
         syncFailure=false;el("reconnect-now").hidden=true;report("Доска синхронизирована");
         initialSync=false;renderer.restoring=false;refreshPages();
         if(active===null&&!erasing&&!drag&&!panPointer&&renderer.zoom===1)renderer.fit();else renderer.resizePending=true;
@@ -1481,6 +1484,17 @@ try{
     }catch(error){report("Экспорт PDF: "+error.message);}
     finally{importing=false;notifyWrites();updateEditControls();}
   };
+  el("conflict-library-copy").onclick=async()=>{
+    if(!boardId||!conflicted||pageBusy())return;
+    importing=true;updateEditControls();
+    try{
+      // Fork through the existing library and journal owners. Keep the
+      // suspended shared session and its unacknowledged edits untouched.
+      await createLocalDocument("Копия после конфликта",await listPackets(db));
+      report("Копия сохранена. Откройте доску в новой вкладке → «Мои доски». Общая доска не изменена.");
+    }catch(error){report("Не удалось сохранить копию: "+error.message);}
+    finally{importing=false;notifyWrites();updateEditControls();}
+  };
   el("conflict-copy").onclick=el("document-export").onclick=async()=>{
     if(pageBusy())return;
     try{
@@ -1782,7 +1796,7 @@ try{
     try{connection.recoverConnection();remember();}
     catch(error){el("network-status").textContent=error.message;}
   }else if(boardId&&conflicted){
-    el("conflict-copy").hidden=false;
+    showConflictActions();
     el("network-status").textContent="Конфликт преобразования · локальные данные сохранены";
     el("reconnect-now").hidden=false;
   }else if(fragment){try{joinRoom(fragment);}catch(error){el("network-status").textContent=error.message;}}
