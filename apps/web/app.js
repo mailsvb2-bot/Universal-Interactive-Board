@@ -215,7 +215,10 @@ try{
       onInvitation(data.invite,data.board);
       // Do not switch local identity until the copy transaction commits.
       nextDb=await openStorage(data.board);
-      await persistBatch(nextDb,packetCache,allHistory);
+      // A room is a new journal. Copy the cursor contents, not its old
+      // database's revision, and adopt the committed revision for this room.
+      const {undo,redo}=allHistory;
+      allHistory=await persistBatch(nextDb,packetCache,{undo,redo,revision:1});
       const oldDb=db;db=nextDb;nextDb=null;oldDb.close();
       boardId=data.board;boardOwner=true;
       updateConnectionControls();remember();
@@ -370,7 +373,7 @@ try{
       ...allHistory[direction].filter(item=>pageOf(item)!==currentPage),
       ...next[direction].map(item=>({...item,page:currentPage}))
     ];
-    return {undo:merge("undo"),redo:merge("redo")};
+    return {undo:merge("undo"),redo:merge("redo"),revision:(allHistory.revision??0)+1};
   }
   function acceptHistory(next,merged){allHistory=merged;history=next;}
 
@@ -576,7 +579,8 @@ try{
         await replayHistoryItem(direction);
         if(history[direction].at(-1)===before)break;
       }while(group&&history[direction].at(-1)?.group===group);
-    }finally{replayingHistory=false;notifyWrites();updateEditControls();}
+    }catch(error){report("История: "+error.message);}
+    finally{replayingHistory=false;notifyWrites();updateEditControls();}
   }
   async function replayVisibilityGroup(direction,members,envelope){
     saving=true;updateEditControls();
@@ -1486,10 +1490,10 @@ try{
       }
       const budget=replica.configureResources(el("low").checked);
       if(!replica.selectPage("1"))throw new Error("Первая страница недоступна");
-      await importEmptyDocument(db,packets);
+      const importedHistory=await importEmptyDocument(db,packets);
       stopSmartWriting();bridge=replica;renderer.bridge=replica;
       for(const packet of packets)recordPacket(packet);
-      allHistory={undo:[],redo:[]};history=historyForPage(allHistory,"1");
+      allHistory=importedHistory;history=historyForPage(allHistory,"1");
       currentPage="1";desiredPage="1";selected=null;renderer.selection=null;renderer.dragOffset=null;
       renderer.renderFps=budget.renderFps;connection.setResourceBudget(budget);
       renderer.invalidate();renderer.fit();report("Документ импортирован");

@@ -32,6 +32,22 @@ export function restoreStorage(db, restore) {
     tx.onabort=()=>reject(tx.error??new Error("Восстановление прервано"));
   });
 }
+// Two tabs may hold different undo snapshots of the same document. The
+// cursor and its journal operations must win or lose in the same transaction.
+function storeHistory(tx, history, fail, setStored=()=>{}) {
+  const store=tx.objectStore("localHistory"),read=store.get("current");
+  read.onsuccess=()=>{
+    const revision=read.result?.revision??0;
+    if(history.revision!==undefined&&history.revision!==revision+1){
+      fail(new Error("Лист изменён в другой вкладке. Перезагрузите страницу и повторите действие."));
+      return;
+    }
+    const current={...history,revision:revision+1};
+    store.put(current,"current");
+    setStored(current);
+  };
+}
+
 export function persist(db,packet,history=null) {return persistBatch(db,[packet],history);}
 export function persistBatch(db,packets,history=null,signal) {
   return new Promise((resolve,reject)=>{
@@ -49,14 +65,15 @@ export function persistBatch(db,packets,history=null,signal) {
       }
       if(active){active.elapsed=elapsed;records.put(active);}
     };
-    if(history)tx.objectStore("localHistory").put(history,"current");
+    let historyError,storedHistory;
+    if(history)storeHistory(tx,history,error=>{historyError=error;tx.abort();},value=>{storedHistory=value;});
     // If disconnect wins before commit, abort the whole journal transaction.
     // Once committed, IndexedDB owns completion even if its event is queued.
     const abort=()=>{try{tx.abort();}catch(error){if(error.name!=="InvalidStateError")throw error;}};
     const release=()=>signal?.removeEventListener("abort",abort);
     signal?.addEventListener("abort",abort,{once:true});
-    tx.oncomplete=()=>{release();resolve();};
-    tx.onabort=()=>{release();reject(signal?.reason??tx.error??new Error("Запись прервана"));};
+    tx.oncomplete=()=>{release();resolve(storedHistory);};
+    tx.onabort=()=>{release();reject(signal?.reason??historyError??tx.error??new Error("Запись прервана"));};
   });
 }
 
@@ -90,9 +107,10 @@ export function loadHistory(db){
 export function saveHistory(db,history){
   return new Promise((resolve,reject)=>{
     const tx=db.transaction("localHistory","readwrite",{durability:"strict"});
-    tx.objectStore("localHistory").put(history,"current");
+    let failure;
+    storeHistory(tx,history,error=>{failure=error;tx.abort();});
     tx.oncomplete=()=>resolve();
-    tx.onabort=tx.onerror=()=>reject(tx.error??new Error("История не сохранена"));
+    tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("История не сохранена"));
   });
 }
 
@@ -136,13 +154,13 @@ export function importEmptyDocument(db,packets){
   return new Promise((resolve,reject)=>{
     const tx=db.transaction(["strokes","localHistory"],"readwrite",{durability:"strict"});
     const store=tx.objectStore("strokes"),req=store.count();
-    let failure;
+    let failure,current;
     req.onsuccess=()=>{
       if(req.result!==0){failure=new Error("Импорт возможен только в пустую локальную доску");tx.abort();return;}
-      try{for(const p of packets)store.add(p);tx.objectStore("localHistory").put({undo:[],redo:[]},"current");}
+      try{for(const p of packets)store.add(p);storeHistory(tx,{undo:[],redo:[]},error=>{failure=error;tx.abort();},value=>{current=value;});}
       catch(error){failure=error;tx.abort();}
     };
-    tx.oncomplete=()=>resolve();
+    tx.oncomplete=()=>resolve(current);
     tx.onabort=tx.onerror=()=>reject(failure??tx.error??new Error("Импорт не сохранён"));
   });
 }

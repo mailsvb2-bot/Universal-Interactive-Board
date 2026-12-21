@@ -303,6 +303,30 @@ def verify_clear_history_is_atomic(browser):
         context.close()
 
 
+def verify_stale_tab_cannot_overwrite_undo(browser):
+    context=browser.new_context(ignore_https_errors=True,viewport={"width":1440,"height":900})
+    try:
+        first, stale=context.new_page(),context.new_page()
+        for page in [first, stale]:
+            page.goto(ORIGIN)
+            expect(page.locator("#status")).to_contain_text("Готово",timeout=15000)
+        first.bring_to_front();stroke(first,.33,.41,.61,.47)
+        count_local(first,1)
+        original=journal(first,ordered=True)
+        stale.bring_to_front();stroke(stale,.35,.55,.63,.62)
+        expect(stale.locator("#status")).to_contain_text("Лист изменён в другой вкладке",timeout=3500)
+        assert journal(first,ordered=True)==original
+        stale.reload()
+        expect(stale.locator("#status")).to_contain_text("Готово",timeout=15000)
+        stroke(stale,.35,.55,.63,.62)
+        count_local(stale,2)
+        stale.locator("#undo-edit").click();count_local(stale,3)
+        stale.locator("#undo-edit").click();count_local(stale,4)
+        assert journal(stale,ordered=True)[:1]==original
+    finally:
+        context.close()
+
+
 def wait_voice_position(page, minimum, timeout=10):
     # Playwright's string predicate uses eval in the page and is forbidden
     # by the production CSP. Use a callable DOM probe, not a CSP bypass.
@@ -359,6 +383,7 @@ def run():
                         expect(pc.locator("#status")).to_contain_text("Готово",timeout=15000)
                         verify_stale_group_does_not_lock_older_undo(browser)
                         verify_clear_history_is_atomic(browser)
+                        verify_stale_tab_cannot_overwrite_undo(browser)
                         # Every static ES module in the release must be served by the host.
                         for module in sorted((ROOT/"dist/web").glob("*.js")):
                             response=pc.request.get(ORIGIN+"/"+module.name)
